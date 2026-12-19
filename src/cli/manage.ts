@@ -21,16 +21,35 @@ export async function manage(v: Flags, root: string, path: string, positionals: 
   if (v.revision !== undefined && v.fork === undefined) throw Error('--revision requires --fork')
   const action = requested[0]
   if (!action) return false
-  if (requested.length !== 1 || positionals.length || v.rpc || v.acp || v.web || v.desktop || v.tui)
+  const maxArgs = action === 'list-models' ? 1 : 0
+  if (
+    requested.length !== 1 ||
+    positionals.length > maxArgs ||
+    v.rpc ||
+    v.acp ||
+    v.web ||
+    v.desktop ||
+    v.tui
+  )
     throw Error('Choose one management operation without a task')
-  console.log(JSON.stringify(await operation(action, v, root, path)))
+  console.log(JSON.stringify(await operation(action, v, root, path, positionals[0])))
   return true
 }
 
-async function operation(action: (typeof actions)[number], v: Flags, root: string, path: string) {
+async function operation(
+  action: (typeof actions)[number],
+  v: Flags,
+  root: string,
+  path: string,
+  query?: string,
+) {
   if (action === 'list-models') {
     const { switchableModelFromEnv } = await import('../plugins/model/index.ts')
-    return switchableModelFromEnv().models.snapshot()
+    const snapshot = switchableModelFromEnv().models.snapshot()
+    const search = query?.trim().toLowerCase()
+    if (search)
+      snapshot.available = snapshot.available.filter((id) => id.toLowerCase().includes(search))
+    return snapshot
   }
   if (action === 'doctor') {
     const details = {

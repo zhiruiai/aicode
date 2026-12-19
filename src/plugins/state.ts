@@ -4,6 +4,7 @@ import { dirname } from 'node:path'
 import type { Plugin } from '../core/index.ts'
 import { positive } from '../shared.ts'
 import type { Exchange } from './context.ts'
+import { historyMask, redactor } from './redaction.ts'
 import { summaries } from './compaction/store.ts'
 import { lineage, type Branch } from './sessions/lineage.ts'
 import { journal } from './sessions/journal.ts'
@@ -22,6 +23,14 @@ interface Sessions {
   tree(name: string): Branch[]
   nodes(name: string, revision: number): ToolNode[]
   toolCounts(name: string, offset: number, limit: number): Map<number, number>
+  labels(name: string, offset: number, limit: number): Map<number, { text: string; at: number }>
+  label(
+    name: string,
+    revision: number,
+    text: string,
+    expectedId: number,
+    expectedAt: number | null,
+  ): void
   forkAt(
     source: string,
     target: string,
@@ -193,6 +202,28 @@ export function sessionStore(temporary = false, recall = false): Plugin {
         toolCounts(name, offset, limit) {
           checkPage(offset, limit)
           return records.counts(branches.identity(checked(name)) ?? -1, offset, limit)
+        },
+        labels(name, offset, limit) {
+          checkPage(offset, limit)
+          return records.labels(branches.identity(checked(name)) ?? -1, offset, limit)
+        },
+        label(name, revision, text, expectedId, expectedAt) {
+          idle(name)
+          positive(revision, 'revision')
+          const value = historyMask(redactor().mask)(text.trim())
+          if (
+            value.length > 128 ||
+            /[\p{Cc}\p{Bidi_Control}\p{Zl}\p{Zp}]/u.test(text) ||
+            !text.isWellFormed()
+          )
+            throw Error('Expected a single-line label up to 128 characters')
+          branches.transaction(() => {
+            if (branches.identity(name) !== expectedId || revision > service.revision(name))
+              throw Error('Session changed')
+            const current = records.labels(expectedId, revision - 1, 1).get(revision)
+            if ((current?.at ?? null) !== expectedAt) throw Error('Label changed. Reopen the tree.')
+            records.label(expectedId, revision, value, Math.max(Date.now(), (expectedAt ?? 0) + 1))
+          })
         },
         usage: (name) => records.usage(branches.identity(checked(name)) ?? -1),
         revision: (name) => Number(last.get(checked(name))?.value ?? 0),

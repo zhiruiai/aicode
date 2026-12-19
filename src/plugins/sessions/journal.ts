@@ -15,6 +15,10 @@ export function journal(db: DatabaseSync) {
   ) STRICT;
   CREATE TABLE IF NOT EXISTS pi_sources(
     node INTEGER PRIMARY KEY REFERENCES session_nodes(id),id TEXT NOT NULL,cwd TEXT NOT NULL
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS turn_labels(
+    node INTEGER REFERENCES session_nodes(id),revision INTEGER,text TEXT NOT NULL,at INTEGER NOT NULL,
+    PRIMARY KEY(node,revision)
   ) STRICT`)
   const source = db.prepare('SELECT id,cwd FROM pi_sources WHERE node=?')
   const copySource = db.prepare(
@@ -91,10 +95,28 @@ export function journal(db: DatabaseSync) {
           .map((row) => [Number(row.revision), Number(row.count)]),
       )
     },
+    labels(id: number, offset: number, limit: number) {
+      const rows = db
+        .prepare(
+          'SELECT revision,text,at FROM turn_labels WHERE node=? AND revision>? AND revision<=? ORDER BY revision',
+        )
+        .all(id, offset, offset + limit)
+      return new Map(
+        rows.map((row) => [Number(row.revision), { text: String(row.text), at: Number(row.at) }]),
+      )
+    },
+    label(id: number, revision: number, text: string, at: number) {
+      if (text)
+        db.prepare('INSERT OR REPLACE INTO turn_labels VALUES(?,?,?,?)').run(id, revision, text, at)
+      else db.prepare('DELETE FROM turn_labels WHERE node=? AND revision=?').run(id, revision)
+    },
     copy(source: number, target: number, end: number) {
       copySource.run(target, source)
       copyPairs.run(target, source, end)
       copyUsage.run(target, source, end)
+      db.prepare(
+        'INSERT INTO turn_labels SELECT ?,revision,text,at FROM turn_labels WHERE node=? AND revision<=?',
+      ).run(target, source, end)
     },
     cut(id: number, revision: number, index: number) {
       const all = pairs(id, revision)

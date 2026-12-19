@@ -12,7 +12,7 @@ export const help = `aicode [options] [task]    Omit task for interactive use or
   --provider NAME     Select the configured provider for this process
   --model ID          Override the literal model ID for this process
   --thinking LEVEL    Override the model's reasoning level
-  --list-models       List local model choices for configured providers and exit
+  --list-models [query]  Search local model choices for configured providers and exit
   --plain             Line editor instead of full-screen UI
   --tui               Require full-screen UI (default on supported terminals)
   --setup             Configure a model for this TUI process only, without saving keys

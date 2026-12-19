@@ -13,8 +13,9 @@ export interface Choice {
 export interface MenuControls {
   hint: string
   hidden: ReadonlySet<number>
-  // The index belongs to the original list, including when search is active.
-  key(key: Key, index?: number): string | undefined
+  initial?: { index: number; query: string }
+  // Return true to select the original row and continue in a different panel.
+  key(key: Key, index: number | undefined, query: string): string | true | undefined
 }
 
 const segmenter = new Intl.Segmenter()
@@ -49,7 +50,8 @@ export class Picker {
     this.all = items
     this.controls = controls
     this.view = { title, items: [], selected: 0, query: '', hint: controls?.hint ?? shortcut }
-    this.filter(query)
+    const initial = controls?.initial
+    this.filter(initial?.query ?? query, initial && items[initial.index])
   }
 
   // A new key or an approval must not be overwritten by a late filesystem scan.
@@ -87,7 +89,7 @@ export class Picker {
     )
   }
 
-  private filter(query: string) {
+  private filter(query: string, selected?: Choice) {
     if (!this.view) return
     this.view.query = query.slice(0, 160)
     const pattern = this.view.query.toLowerCase().trim().split(/\s+/).filter(Boolean)
@@ -101,7 +103,7 @@ export class Picker {
           })
         : this.all
     this.view.items = this.matches.map((x) => x.label)
-    this.view.selected = 0
+    this.view.selected = selected ? Math.max(0, this.matches.indexOf(selected)) : 0
   }
 
   paste(value: string) {
@@ -118,18 +120,20 @@ export class Picker {
     }
     const { name, ctrl, meta, shift } = key
     const count = this.matches.length
+    let accept = name === 'return' || name === 'enter'
     if (this.controls && (ctrl || meta || shift || /^f\d+$/.test(name ?? ''))) {
       const selected = this.matches[view.selected]
-      const hint = this.controls.key(key, selected && this.all.indexOf(selected))
-      if (hint !== undefined) {
-        view.hint = hint
-        this.filter(view.query ?? '')
-        if (selected) view.selected = Math.max(0, this.matches.indexOf(selected))
+      const query = view.query ?? ''
+      const action = this.controls.key(key, selected && this.all.indexOf(selected), query)
+      if (action === true) accept = true
+      else if (action !== undefined) {
+        view.hint = action
+        this.filter(query, selected)
         return true
       }
     }
     if (name === 'escape') this.close()
-    else if (name === 'return' || name === 'enter') {
+    else if (accept) {
       const item = this.matches[view.selected]
       if (item) {
         this.close(true)

@@ -7,7 +7,7 @@ import { recalledPrompt } from './editor.ts'
 import { historyMask } from '../redaction.ts'
 import { keyName, type TreeAction } from './settings.ts'
 
-type SessionUI = Pick<TerminalUI, 'select' | 'setDraft'>
+type SessionUI = Pick<TerminalUI, 'select' | 'setDraft'> & Partial<Pick<TerminalUI, 'input'>>
 interface SessionActions {
   copy(text: string): string
   keys(): ReadonlyMap<string, TreeAction>
@@ -63,24 +63,35 @@ export function registerSessions(
     let end = total
     const keys = !questionsOnly && actions?.keys()
     const shortcuts = keys && Array.from(keys, ([key, name]) => key + ' ' + name).join(' · ')
-    const modes = ['全部', '问答', '问题'] as const
+    const modes = ['全部', '问答', '问题', '有标签'] as const
     let mode: (typeof modes)[number] = modes[0]
+    const clean = historyMask(mask)
+    let showTime = false
+    let cursor: { index: number; query: string } | undefined
     for (;;) {
       const offset = Math.max(0, end - page)
       const rows = sessions.range(source, offset, page).slice(0, end - offset)
       const counts = questionsOnly ? undefined : sessions.toolCounts(source, offset, page)
+      const tags = questionsOnly ? undefined : sessions.labels(source, offset, page)
       const choices: { label: string; revision: number; draft?: string; tools?: boolean }[] = []
       if (!questionsOnly) choices.push({ label: '继续会话 · 最新', revision: 0 })
       for (let i = rows.length - 1; i >= 0; i--) {
         const { prompt, answer } = rows[i]!
         const revision = offset + i + 1
         const draft = recalledPrompt(mask(prompt))
+        const tag = tags?.get(revision)
+        const time = tag && showTime ? new Date(tag.at).toLocaleString('zh-CN') + ' · ' : ''
+        const mark = tag ? ' [' + time + clean(tag.text) + ']' : ''
         if (!questionsOnly)
-          choices.push({ label: '#' + revision + ' 回复后 · ' + preview(mask(answer)), revision })
+          choices.push({ label: `#${revision} 回复后${mark} · ` + preview(mask(answer)), revision })
         const count = counts?.get(revision)
         if (count)
-          choices.push({ label: `#${revision} 工具记录 · ${count} 次`, revision, tools: true })
-        choices.push({ label: '#' + revision + ' 修改问题 · ' + preview(draft), revision, draft })
+          choices.push({
+            label: `#${revision} 工具记录 · ${count} 次${mark}`,
+            revision,
+            tools: true,
+          })
+        choices.push({ label: `#${revision} 修改问题${mark} · ` + preview(draft), revision, draft })
       }
       const labels = choices.map((x) => x.label)
       const older = offset ? labels.push('更早的消息') - 1 : -1
@@ -89,30 +100,41 @@ export function registerSessions(
       function applyFilter() {
         hidden.clear()
         for (const [i, point] of choices.entries()) {
-          if (mode === '问题' ? point.draft === undefined : mode === '问答' && point.tools)
+          if (
+            (mode === '问题' && point.draft === undefined) ||
+            (mode === '问答' && point.tools) ||
+            (mode === '有标签' && !tags?.has(point.revision))
+          )
             hidden.add(i)
         }
         return mode + ' · ' + shortcuts
       }
+      let change: '标记' | '时间' | undefined
       const selected = await ui.select(
         (questionsOnly ? '选择分支起点' : '选择续写位置') + ' · ' + mask(source),
         labels,
         keys && actions
           ? {
               hidden,
+              initial: cursor,
               hint: applyFilter(),
-              key(key, i) {
+              key(key, i, query) {
                 const action = keys.get(keyName(key))
                 if (!action) return
+                if (action === '标记' || action === '时间') {
+                  if (i === undefined || (action === '标记' && !choices[i]?.revision))
+                    return '请选择一条问答或工具记录'
+                  cursor = { index: i, query }
+                  change = action
+                  return true
+                }
                 if (action === '复制') {
                   const point = i === undefined ? undefined : choices[i]
                   if (!point?.revision || point.tools) return '请选择问题或回复'
                   signal.throwIfAborted()
                   checkUnchanged()
                   const row = rows[point.revision - offset - 1]!
-                  return actions.copy(
-                    historyMask(mask)(point.draft === undefined ? row.answer : row.prompt),
-                  )
+                  return actions.copy(clean(point.draft === undefined ? row.answer : row.prompt))
                 }
                 if (action === '切换') mode = modes[(modes.indexOf(mode) + 1) % modes.length]!
                 else mode = mode === action ? modes[0] : action
@@ -123,6 +145,25 @@ export function registerSessions(
       )
       if (selected === undefined || signal.aborted) return ''
       checkUnchanged()
+      if (change === '时间') {
+        showTime = !showTime
+        continue
+      }
+      if (change === '标记') {
+        if (!ui.input || id === undefined) throw Error('无法编辑标签')
+        const { revision } = choices[selected]!
+        const prev = tags?.get(revision)
+        const original = clean(prev?.text ?? '')
+        const value = await ui.input(`#${revision} 标签 · 单行 128 字符 · 清空删除`, {
+          initial: original,
+        })
+        if (signal.aborted) return ''
+        checkUnchanged()
+        if (value !== undefined && value.trim() !== original)
+          sessions.label(source, revision, clean(value), id, prev?.at ?? null)
+        continue
+      }
+      cursor = undefined
       if (selected === older) {
         end = offset
         continue

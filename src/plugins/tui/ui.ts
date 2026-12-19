@@ -116,10 +116,11 @@ export function terminalUI(
           controls && {
             hint: mask(controls.hint),
             hidden: controls.hidden,
-            key(key, i) {
+            initial: controls.initial,
+            key(key, i, query) {
               try {
-                const status = controls.key(key, i)
-                return status && mask(status)
+                const status = controls.key(key, i, query)
+                return typeof status === 'string' ? mask(status) : status
               } catch (error) {
                 return mask(errorText(error))
               }
