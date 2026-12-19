@@ -2,13 +2,17 @@ import { parseArgs } from 'node:util'
 import { readFile } from 'node:fs/promises'
 import { realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { join, posix } from 'node:path'
 import { createHash } from 'node:crypto'
 import { positive } from '../shared.ts'
 export const help = `aicode [options] [task]    Omit task for interactive use or pipe a prompt on stdin.
 
   --version           Show package version
   --doctor            Check local configuration (no network)
+  --provider NAME     Select the configured provider for this process
+  --model ID          Override the literal model ID for this process
+  --thinking LEVEL    Override the model's reasoning level
+  --list-models       List local model choices for configured providers and exit
   --plain             Line editor instead of full-screen UI
   --tui               Require full-screen UI (default on supported terminals)
   --setup             Configure a model for this TUI process only, without saving keys
@@ -21,6 +25,7 @@ export const help = `aicode [options] [task]    Omit task for interactive use or
   --acp-files         Offer editor buffer tools when advertised by the client
   --acp-audio         Accept WAV/MP3 prompts for audio-capable Chat Completions models
   --rpc               Serve JSON-RPC 2.0 over stdio
+  -p, --print         Print only the final answer. Combine piped input with a task.
   --sessions          List saved sessions in this workspace
   --export NAME       Export completed exchanges as JSON
   --fork NAME         Fork --session into NAME, optionally up to --revision N
@@ -35,6 +40,9 @@ export const help = `aicode [options] [task]    Omit task for interactive use or
   --task-notes        Include redacted checkpoints and failed checks in drafts (implies --tasks)
   --recall            Retain and recall masked tool details in this session (plaintext)
   --team              Enable parallel workers in disposable workspace copies
+  -t, --tools LIST    Limit tools to comma-separated names or * patterns
+  --exclude-tools LIST  Remove matching tools after selection
+  --no-tools          Disable all tool calls
   --write             Enable create and edit tools
   --snapshots         Store change history for file tools (plaintext)
   --history           List recorded changes and exit
@@ -48,6 +56,8 @@ export const help = `aicode [options] [task]    Omit task for interactive use or
   --session-processes Allow jobs across turns of the same live session (--exec, no --verify)
   --pty DIR           Trusted node-pty package directory (implies --processes, needs --exec)
   --session NAME      Save and resume completed exchanges for this workspace
+  -c, --continue      Continue the last session written in this workspace
+  -r, --resume        Start the TUI with the saved session picker
   --no-learn          Disable learning from project verification commands
   --lessons           Show learned project checks and exit
   --strategies        Show candidate and active verification sequences
@@ -86,6 +96,7 @@ export function parse() {
     options: {
       help: { ...flag, short: 'h' },
       json: flag,
+      print: { ...flag, short: 'p' },
       plain: flag,
       tui: flag,
       setup: flag,
@@ -100,6 +111,10 @@ export function parse() {
       desktop: flag,
       version: { ...flag, short: 'v' },
       doctor: flag,
+      provider: value,
+      model: value,
+      thinking: value,
+      'list-models': flag,
       sessions: flag,
       export: value,
       fork: value,
@@ -113,6 +128,9 @@ export function parse() {
       recall: flag,
       write: flag,
       team: flag,
+      tools: { ...value, short: 't' },
+      'exclude-tools': value,
+      'no-tools': flag,
       code: flag,
       snapshots: flag,
       history: flag,
@@ -137,6 +155,8 @@ export function parse() {
       lessons: flag,
       root: value,
       session: value,
+      continue: { ...flag, short: 'c' },
+      resume: { ...flag, short: 'r' },
       steps: value,
       budget: value,
       'max-output': value,
@@ -160,6 +180,28 @@ export function workspace(dir = process.cwd()) {
 }
 
 export type Flags = ReturnType<typeof parse>['v']
+
+export function toolFilter(v: Flags) {
+  if (v['no-tools']) {
+    if (v.tools !== undefined || v['exclude-tools'] !== undefined)
+      throw Error('--no-tools cannot be combined with tool lists')
+    return () => false
+  }
+  function patterns(list?: string) {
+    return list?.split(',').map((item) => {
+      const pattern = item.trim()
+      if (!/^[a-zA-Z0-9_*-]{1,128}$/.test(pattern)) throw Error('Invalid tool pattern')
+      return pattern
+    })
+  }
+  const include = patterns(v.tools)
+  const exclude = patterns(v['exclude-tools'])
+  if (!include && !exclude) return
+  return (name: string) => {
+    const matches = (pattern: string) => posix.matchesGlob(name, pattern)
+    return (!include || include.some(matches)) && !exclude?.some(matches)
+  }
+}
 
 export function number(raw: string | undefined, label: string) {
   return raw === undefined ? undefined : positive(Number(raw), label)

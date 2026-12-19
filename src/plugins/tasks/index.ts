@@ -135,11 +135,21 @@ export function taskJournal(root: string, temporary = false, taskNotes = false):
         const verifier = ctx.bail('verification/current')
         if (task?.plan?.verify && !verifier)
           throw Error('This plan requires --verify. Resume with the trusted project check.')
+        if (
+          task?.plan &&
+          nextStage(task.plan) &&
+          !ctx.tools.specs().some((tool) => tool.name === 'plan')
+        )
+          throw Error('This plan requires the plan tool. Include it when resuming.')
         const result = await review(signal)
         if (result?.note) data?.push(result.note)
         if (!taskNotes || !task?.row?.resumed || !initial) return
         const { checkpoint, failure } = task.row.data
-        if (task.row.data.trace?.length && ctx.get('memory'))
+        if (
+          task.row.data.trace?.length &&
+          ctx.get('memory') &&
+          ctx.tools.specs().some((tool) => tool.name === 'recall')
+        )
           data?.push('Interrupted tool history available via recall({turn:-1}).')
         const attach = (label: string, text?: string) => {
           if (!text) return

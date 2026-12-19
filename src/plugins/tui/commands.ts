@@ -52,7 +52,7 @@ export function commands({
 }: Terminal) {
   const { dialog, sessions } = ctx
   function copy(text: string) {
-    if (Buffer.byteLength(text) > 64000) throw Error('回复超过 64000 字节，无法通过终端复制')
+    if (Buffer.byteLength(text) > 64000) throw Error('内容超过 64000 字节，无法通过终端复制')
     output.write('\x1b]52;c;' + Buffer.from(text).toString('base64') + '\x07')
     return '已请求复制 · 需要终端支持 OSC 52'
   }
@@ -128,14 +128,19 @@ export function commands({
     cleanups.push(registerMcp(ctx, ctx.ui, signal, copy))
     selection.register()
     cleanups.push(
-      registerSessions(ctx, ctx.ui, options.root, mask, () => {
-        const usage = perSession.get(sessions.identity(dialog.name) ?? -1)
-        return usage ? '本次打开以来 · ' + describe(usage) : ''
+      registerSessions(ctx, ctx.ui, options.root, mask, {
+        copy,
+        keys: prefs.treeKeys,
+        usage() {
+          const usage = perSession.get(sessions.identity(dialog.name) ?? -1)
+          return usage ? '本次打开以来 · ' + describe(usage) : ''
+        },
       }),
     )
     command('changelog', '查看终端版本更新', () =>
       [
         'AICode ' + version,
+        'rc.28 · 启动时续聊、会话树筛选与复制、分层技能、工具筛选和 RPC 纠偏',
         'rc.27 · 大仓库检索、精简工具说明、中断草稿恢复与验证详情、后台等待清理',
         'rc.26 · 代码插件按需加载、统一会话工具编号、静默作业等待与子任务草稿交接修复',
         'rc.25 · 编辑器附件与缓冲区、跨轮后台任务、多 Agent 交接、MCP 续传和多文件插件',

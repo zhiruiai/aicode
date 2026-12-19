@@ -28,6 +28,7 @@ export interface TuiOptions {
   model: string
   access: string
   persistent: boolean
+  resume?: boolean
   contextTokens?: number
   theme?: Theme
   preferences?: Preferences
@@ -547,6 +548,7 @@ export function tui(options: TuiOptions) {
       output.on('resize', size).once('error', fail)
       screen.open()
       welcome()
+      if (options.resume) composer.browseSessions()
       paint()
       ask = async (title, body, sig) => {
         if (review || signal.aborted || sig.aborted || !current || !canReview()) return false

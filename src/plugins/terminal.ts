@@ -22,7 +22,7 @@ export function alternativeLabel(outcome: AlternativeResult) {
     : '候选改法在内存中通过了失败的示例，尚未写入'
 }
 
-export function terminal(json: boolean) {
+export function terminal(json: boolean, finalOnly = false) {
   let streamed = false
   function finishLine() {
     if (streamed) process.stdout.write('\n')
@@ -66,6 +66,7 @@ export function terminal(json: boolean) {
       ctx.on('agent/event', (event: AgentEvent) => {
         if (json) return line(event)
         if (event.type === 'text') {
+          if (finalOnly) return
           process.stdout.write(printable(event.text))
           streamed = true
         } else if (event.type === 'tools') {

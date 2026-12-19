@@ -38,6 +38,7 @@ interface Sessions {
   import(name: string, turns: readonly Archive[], source?: PiSource): void
   source(name: string): PiSource | undefined
   list(): { name: string; turns: number }[]
+  latest(): string | undefined
   fork(source: string, target: string, revision?: number, mode?: 'before' | 'clone'): void
   turn<T extends { answer: string }>(
     name: string | undefined,
@@ -218,6 +219,11 @@ export function sessionStore(temporary = false, recall = false): Plugin {
             }
             if (source) records.setSource(branches.identity(name)!, source)
           })
+        },
+        latest() {
+          // Exchanges are append-only. Fork and import also publish new rows.
+          const row = db.prepare('SELECT session FROM exchanges ORDER BY rowid DESC LIMIT 1').get()
+          return row && String(row.session)
         },
         list() {
           shutdown.signal.throwIfAborted()

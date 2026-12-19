@@ -4,7 +4,7 @@
 
 [安装与交付验证](docs/release.md) · [终端与会话](docs/terminal.md) · [Web 与桌面](docs/web.md) · [ACP 编辑器](docs/acp.md) · [模型接入](docs/models.md) · [编程与扩展](docs/workflows.md) · [JSON-RPC](docs/rpc.md) · [模型实测](docs/evaluation.md) · [容器验收](docs/sandbox.md)
 
-当前为候选版，适合在有人工复核的工作区试用。默认模型工具只读，不持久化对话。用户仍可主动保存设置、导出会话或策略、准备问题报告和分享问答。请参阅[终端手册](docs/terminal.md)。源码目录中的 `bench/pi-tui.md` 记录与 Pi 的逐项对照。
+当前为候选版，适合在有人工复核的工作区试用。默认模型工具只读，不持久化对话。用户仍可主动保存设置、导出会话或策略、准备问题报告和分享问答。请参阅[终端手册](docs/terminal.md)和[与 Pi 的能力对照](docs/pi.md)。
 
 可用 `--focus` 附上点名的小文件，或用 `--repo-map` 提供 TS/JS 项目地图。模型从首轮就能自由选择已授权的工具。开启 `--check-code` 后，编辑结果带有编译诊断。长任务可用 `--tasks` 配合 `--session` 恢复草稿。详见[写入和检查范围](docs/workflows.md)、[任务恢复](docs/terminal.md)和[版本评测](docs/evaluation.md)。
 
@@ -15,7 +15,7 @@
 交付包有两个版本。标准包通过 npm 解析依赖，离线包包含锁定版本的运行依赖和 TypeScript。两者都需要 Node.js。下面的示例在放有离线包的空目录运行。校验、标准包安装、升级与回退见[交付指南](docs/release.md)。
 
 ```powershell
-npm.cmd install --offline --ignore-scripts --no-audit --no-fund .\aicode-harness-0.2.0-rc.27-offline.tgz
+npm.cmd install --offline --ignore-scripts --no-audit --no-fund .\aicode-harness-0.2.0-rc.28-offline.tgz
 .\node_modules\.bin\aicode.cmd --version
 # 首次打开可以使用本次会话的交互式配置
 .\node_modules\.bin\aicode.cmd --setup --root D:\project --check-code --tasks --write --snapshots --session main
@@ -34,6 +34,20 @@ npm.cmd start -- --help
 ```
 
 前两条命令安装依赖并运行类型检查、静态分析、格式校验、测试和构建。测试和离线基准都不需要密钥。只想看一次完整的读文件、改代码、跑测试和失败后继续修复，可运行 `node --test test/harness.test.ts`。它使用脚本模型与真实的临时工程。
+
+### 用最少的工具完成任务
+
+配置模型并构建后，按本次任务选择工具。以下命令都在源码根目录运行。
+
+```powershell
+node dist/cli.js --tools list,read,search -p "找出入口文件，说明会话在哪里保存"
+git diff | node dist/cli.js --no-tools -p "检查这份差异中会导致用户数据丢失的改动"
+node dist/cli.js --session review "阅读最近修改的模块"
+node dist/cli.js -c "接着列出需要人工确认的风险"
+node dist/cli.js -r
+```
+
+请先确认差异内容可以发给模型。想在独立窗口查看本地 ACP 连接，可运行 `node examples/acp-reader/server.mjs --desktop`。这个只读示例随源码提供，默认离线。
 
 ### 连接模型
 

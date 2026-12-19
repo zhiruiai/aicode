@@ -14,9 +14,9 @@ export class HttpError extends Error {
   }
 }
 
-async function assets() {
-  const load = (name: string) => readFile(new URL('./' + name, import.meta.url), 'utf8')
-  const script = import.meta.url.endsWith('.ts')
+async function assets(base: string) {
+  const load = (name: string) => readFile(new URL('./' + name, base), 'utf8')
+  const script = base.endsWith('.ts')
     ? stripTypeScriptTypes(await load('client.ts'))
     : await load('client.js')
   return new Map<string, [string, string]>([
@@ -44,10 +44,10 @@ async function readBody(req: IncomingMessage) {
 
 type Action = (path: string, data: unknown, res: ServerResponse) => Promise<unknown>
 
-export async function serve(action: Action) {
+export async function serve(action: Action, base = import.meta.url) {
   const host = '127.0.0.1'
   const secret = randomBytes(32).toString('hex')
-  const files = await assets()
+  const files = await assets(base)
   let authority = ''
   const server = createServer(
     { requestTimeout: 15000, headersTimeout: 10000 },

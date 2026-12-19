@@ -10,6 +10,13 @@ export interface Choice {
   choose: () => void
 }
 
+export interface MenuControls {
+  hint: string
+  hidden: ReadonlySet<number>
+  // The index belongs to the original list, including when search is active.
+  key(key: Key, index?: number): string | undefined
+}
+
 const segmenter = new Intl.Segmenter()
 const shortcut = '↑↓ 选择 · 输入筛选 · Enter 确认 · Esc 返回'
 
@@ -18,6 +25,7 @@ export class Picker {
   private matches: Choice[] = []
   private pending?: AbortController
   private cancel?: () => void
+  private controls?: MenuControls
   view?: MenuView
 
   get scanning() {
@@ -27,6 +35,7 @@ export class Picker {
   close(chosen = false) {
     if (!chosen) this.cancel?.()
     this.cancel = undefined
+    this.controls = undefined
     this.pending?.abort()
     this.pending = undefined
     this.view = undefined
@@ -34,11 +43,12 @@ export class Picker {
     this.all = []
   }
 
-  open(title: string, items: Choice[], query = '', hint = shortcut, cancel?: () => void) {
+  open(title: string, items: Choice[], query = '', controls?: MenuControls, cancel?: () => void) {
     this.close()
     this.cancel = cancel
     this.all = items
-    this.view = { title, items: [], selected: 0, query: '', hint }
+    this.controls = controls
+    this.view = { title, items: [], selected: 0, query: '', hint: controls?.hint ?? shortcut }
     this.filter(query)
   }
 
@@ -81,12 +91,15 @@ export class Picker {
     if (!this.view) return
     this.view.query = query.slice(0, 160)
     const pattern = this.view.query.toLowerCase().trim().split(/\s+/).filter(Boolean)
-    this.matches = pattern.length
-      ? this.all.filter((item) => {
-          const value = (item.search ?? item.label).toLowerCase()
-          return pattern.every((q) => value.includes(q))
-        })
-      : this.all
+    this.matches =
+      pattern.length || this.controls?.hidden.size
+        ? this.all.filter((item, i) => {
+            if (this.controls?.hidden.has(i)) return false
+            if (!pattern.length) return true
+            const value = (item.search ?? item.label).toLowerCase()
+            return pattern.every((q) => value.includes(q))
+          })
+        : this.all
     this.view.items = this.matches.map((x) => x.label)
     this.view.selected = 0
   }
@@ -105,6 +118,16 @@ export class Picker {
     }
     const { name, ctrl, meta, shift } = key
     const count = this.matches.length
+    if (this.controls && (ctrl || meta || shift || /^f\d+$/.test(name ?? ''))) {
+      const selected = this.matches[view.selected]
+      const hint = this.controls.key(key, selected && this.all.indexOf(selected))
+      if (hint !== undefined) {
+        view.hint = hint
+        this.filter(view.query ?? '')
+        if (selected) view.selected = Math.max(0, this.matches.indexOf(selected))
+        return true
+      }
+    }
     if (name === 'escape') this.close()
     else if (name === 'return' || name === 'enter') {
       const item = this.matches[view.selected]

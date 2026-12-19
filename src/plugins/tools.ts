@@ -55,14 +55,19 @@ export function register(
 
 export type ToolApproval = Approval<Readonly<ToolCall>>
 
-export function toolkit(concurrency = 4, approveTool?: ToolApproval): Plugin {
+export function toolkit(
+  concurrency = 4,
+  approveTool?: ToolApproval,
+  selectTool?: (name: string) => boolean,
+): Plugin {
   positive(concurrency, 'concurrency')
   return {
     name: 'tools',
     inject: ['policy'],
     apply(ctx) {
       const registry = new Map<string, Tool>()
-      const allowed = (tool: Tool) => ctx.policy.allows(tool)
+      const allowed = (tool: Tool) =>
+        ctx.policy.allows(tool) && (!selectTool || selectTool(tool.name))
 
       async function execute(
         call: ToolCall,

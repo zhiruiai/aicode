@@ -6,6 +6,7 @@ const actions = [
   'export',
   'fork',
   'doctor',
+  'list-models',
   'history',
   'undo',
   'recover',
@@ -27,6 +28,10 @@ export async function manage(v: Flags, root: string, path: string, positionals: 
 }
 
 async function operation(action: (typeof actions)[number], v: Flags, root: string, path: string) {
+  if (action === 'list-models') {
+    const { switchableModelFromEnv } = await import('../plugins/model/index.ts')
+    return switchableModelFromEnv().models.snapshot()
+  }
   if (action === 'doctor') {
     const details = {
       version,

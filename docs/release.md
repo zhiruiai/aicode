@@ -1,6 +1,12 @@
 # 交付与验收
 
-当前版本是 `0.2.0-rc.27`。适合开发者在可信项目中交互试用和接入 SDK。建议保留人工审查、源码版本控制与项目原有的 CI。
+当前版本是 `0.2.0-rc.28`。适合开发者在可信项目中交互试用和接入 SDK。建议保留人工审查、源码版本控制与项目原有的 CI。
+
+## rc.28 的脚本、会话与外部客户端
+
+- CLI 增加按任务选择工具、管道输入与最终回答、覆盖模型参数、继续最近会话和启动时选会话。见[能力对照](pi.md)。
+- TUI 支持在会话树中筛选、复制历史问答。技能目录支持嵌套发现和仅手动调用。
+- [JSON-RPC](rpc.md) 支持查询任务、运行时纠偏、排队、模型切换、会话分页、分支、用量和压缩。源码包含独立的只读 ACP 客户端示例，未增加运行依赖。
 
 ## rc.27 的检索和中断处理
 
@@ -168,32 +174,32 @@ rc.5 补入 `/llama`、`/trust`、`/share`、`/bug`，扩展 `/tree`、`/session
 下面的 PowerShell 示例在放有离线包及其校验文件的目录运行。
 
 ```powershell
-$archive = (Resolve-Path .\aicode-harness-0.2.0-rc.27-offline.tgz).Path
+$archive = (Resolve-Path .\aicode-harness-0.2.0-rc.28-offline.tgz).Path
 $expected = (Get-Content -LiteralPath "$archive.sha256").Split(' ')[0]
 if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expected) { throw 'SHA256 mismatch' }
-$prefix = Join-Path $HOME 'aicode-0.2.0-rc.27-offline'
+$prefix = Join-Path $HOME 'aicode-0.2.0-rc.28-offline'
 npm.cmd install --offline --ignore-scripts --no-audit --no-fund --prefix $prefix $archive
 $cli = Join-Path $prefix 'node_modules\.bin\aicode.cmd'
 & $cli --version
 & $cli --help
 ```
 
-在 macOS 或 Linux 可用 `shasum -a 256 -c aicode-harness-0.2.0-rc.27-offline.tgz.sha256`，随后执行 `npm install --offline --ignore-scripts --no-audit --no-fund --prefix "$HOME/aicode" ./aicode-harness-0.2.0-rc.27-offline.tgz`。
+在 macOS 或 Linux 可用 `shasum -a 256 -c aicode-harness-0.2.0-rc.28-offline.tgz.sha256`，随后执行 `npm install --offline --ignore-scripts --no-audit --no-fund --prefix "$HOME/aicode" ./aicode-harness-0.2.0-rc.28-offline.tgz`。
 
 ### 标准包
 
 ```powershell
-$archive = (Resolve-Path .\aicode-harness-0.2.0-rc.27.tgz).Path
+$archive = (Resolve-Path .\aicode-harness-0.2.0-rc.28.tgz).Path
 $expected = (Get-Content -LiteralPath "$archive.sha256").Split(' ')[0]
 if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expected) { throw 'SHA256 mismatch' }
-$prefix = Join-Path $HOME 'aicode-0.2.0-rc.27'
+$prefix = Join-Path $HOME 'aicode-0.2.0-rc.28'
 npm.cmd install --prefix $prefix --ignore-scripts $archive typescript@6
 $cli = Join-Path $prefix 'node_modules\.bin\aicode.cmd'
 & $cli --version
 & $cli --help
 ```
 
-在 macOS 或 Linux 可使用 `shasum -a 256 -c aicode-harness-0.2.0-rc.27.tgz.sha256`，以 `npm install --prefix "$HOME/aicode" --ignore-scripts ./aicode-harness-0.2.0-rc.27.tgz typescript@6` 安装。入口为 `"$HOME/aicode/node_modules/.bin/aicode"`。无需代码索引或静态诊断时可以省略 TypeScript。
+在 macOS 或 Linux 可使用 `shasum -a 256 -c aicode-harness-0.2.0-rc.28.tgz.sha256`，以 `npm install --prefix "$HOME/aicode" --ignore-scripts ./aicode-harness-0.2.0-rc.28.tgz typescript@6` 安装。入口为 `"$HOME/aicode/node_modules/.bin/aicode"`。无需代码索引或静态诊断时可以省略 TypeScript。
 
 ### 自检与升级
 
@@ -228,7 +234,7 @@ npm.cmd run release
 
 ## 已验证路径与剩余风险
 
-- rc.27 在 Windows 和 Node.js 24.18.0 上通过现有 699 项测试。在本机断网的 Linux amd64 容器和 Node.js 24.22.3 上完成类型检查、构建和同一套测试，697 项通过，仅跳过 Windows 的 `npm.cmd`、DPAPI 两项。Linux 复用本地依赖，镜像没有 npm，使用 Node 直接执行 package.json 的 test 脚本。尚未在 macOS 实机验证。CI 配置不代表远程作业已通过。
+- rc.27 在 Windows 和 Node.js 24.18.0 上通过现有 699 项测试。在本机断网的 Linux amd64 容器和 Node.js 24.22.3 上完成类型检查、构建和同一套测试，697 项通过，仅跳过 Windows 的 `npm.cmd`、DPAPI 两项。Linux 复用本地依赖，镜像没有 npm，使用 Node 直接执行 package.json 的 test 脚本。随后修正运行器临时路径，[rc.27 的 GitHub Actions](https://github.com/zhiruiai/aicode/actions/runs/50499221958) 已在 Ubuntu、macOS、Windows 上通过发布验收。
 - 两个平台并行验收时，Windows 的审批中取消、关闭流式响应两项曾超过 8 秒。单独运行 Web 测试时 6 项全部通过。保持源码和超时参数不变，单独重跑 Windows 全量时这两项分别用时 1.31 秒和 0.31 秒，未复现超时。具体原因尚未定位。rc.27 的桌面入口另用无头 Edge 复核资源加载、鉴权和临时配置清理。以下其他集成记录包含历史版本的验收结果。
 - Windows 终端使用本地模拟服务验证了计划中断、进程重启、`/resume-task` 恢复及继续执行。安装包验收在独立消费者工程内编译并调用了 `code/probe` 事件，检查末步工具定义。
 - Windows 的无头 Chrome 通过工作台的本机模拟模型测试，包含写入前预览、批准、拒绝、撤销、分支、切换、跨窗口冲突、草稿恢复和 390 像素窄屏检查。独立窗口在 Windows 上用真实 Edge 的无头模式验证了资源加载、鉴权和临时配置清理。未验证有界面窗口的焦点和系统快捷键。构建后可运行 `node scripts/verify-desktop.mjs` 复测。在 Windows 的独立 VS Code 1.146.0 配置中使用 ACP Client 0.2.0，已观察到 AICode 初始化、会话创建、流式消息、审批请求和正常结束的真实模型轮次。一次等待审批的请求在断开时中止，重新连接后对话成功。尚未确认编辑器实际写入缓冲区或终端执行的全过程。

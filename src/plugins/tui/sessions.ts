@@ -4,8 +4,15 @@ import type { Branch } from '../sessions/lineage.ts'
 import { transfer } from '../sessions/transfer.ts'
 import { branchSummary } from '../compaction/index.ts'
 import { recalledPrompt } from './editor.ts'
+import { historyMask } from '../redaction.ts'
+import { keyName, type TreeAction } from './settings.ts'
 
 type SessionUI = Pick<TerminalUI, 'select' | 'setDraft'>
+interface SessionActions {
+  copy(text: string): string
+  keys(): ReadonlyMap<string, TreeAction>
+  usage(): string
+}
 
 function preview(text: string) {
   return text.slice(0, 240).replace(/\s+/g, ' ').trim()
@@ -32,7 +39,7 @@ export function registerSessions(
   ui: SessionUI,
   root: string,
   mask: (text: string) => string,
-  usage: () => string = () => '',
+  actions?: SessionActions,
 ) {
   const { sessions, dialog } = ctx
   const stop = new AbortController()
@@ -54,6 +61,10 @@ export function registerSessions(
     }
     const page = 48
     let end = total
+    const keys = !questionsOnly && actions?.keys()
+    const shortcuts = keys && Array.from(keys, ([key, name]) => key + ' ' + name).join(' · ')
+    const modes = ['全部', '问答', '问题'] as const
+    let mode: (typeof modes)[number] = modes[0]
     for (;;) {
       const offset = Math.max(0, end - page)
       const rows = sessions.range(source, offset, page).slice(0, end - offset)
@@ -74,9 +85,41 @@ export function registerSessions(
       const labels = choices.map((x) => x.label)
       const older = offset ? labels.push('更早的消息') - 1 : -1
       const newer = end < total ? labels.push('较新的消息') - 1 : -1
+      const hidden = new Set<number>()
+      function applyFilter() {
+        hidden.clear()
+        for (const [i, point] of choices.entries()) {
+          if (mode === '问题' ? point.draft === undefined : mode === '问答' && point.tools)
+            hidden.add(i)
+        }
+        return mode + ' · ' + shortcuts
+      }
       const selected = await ui.select(
         (questionsOnly ? '选择分支起点' : '选择续写位置') + ' · ' + mask(source),
         labels,
+        keys && actions
+          ? {
+              hidden,
+              hint: applyFilter(),
+              key(key, i) {
+                const action = keys.get(keyName(key))
+                if (!action) return
+                if (action === '复制') {
+                  const point = i === undefined ? undefined : choices[i]
+                  if (!point?.revision || point.tools) return '请选择问题或回复'
+                  signal.throwIfAborted()
+                  checkUnchanged()
+                  const row = rows[point.revision - offset - 1]!
+                  return actions.copy(
+                    historyMask(mask)(point.draft === undefined ? row.answer : row.prompt),
+                  )
+                }
+                if (action === '切换') mode = modes[(modes.indexOf(mode) + 1) % modes.length]!
+                else mode = mode === action ? modes[0] : action
+                return applyFilter()
+              },
+            }
+          : undefined,
       )
       if (selected === undefined || signal.aborted) return ''
       checkUnchanged()
@@ -142,7 +185,35 @@ export function registerSessions(
         prefix + (node.name === initial ? '● ' : '') + mask(node.name) + ' · ' + node.turns + ' 轮'
       )
     })
-    const selected = await ui.select('会话树', labels)
+    const folded = new Set<number>()
+    const hidden = new Set<number>()
+    const hint = 'Ctrl/Alt + ← 折叠 · → 展开 · Enter 选择 · Esc 返回'
+    const selected = await ui.select('会话树', labels, {
+      folded,
+      hidden,
+      hint,
+      key({ name, ctrl, meta, shift }, index) {
+        if (
+          index === undefined ||
+          shift ||
+          (!ctrl && !meta) ||
+          (name !== 'left' && name !== 'right')
+        )
+          return
+        if (family[index + 1]?.parent !== family[index]!.name) return '该会话没有子分支'
+        if (name === 'left') folded.add(index)
+        else folded.delete(index)
+        // Lineage is depth-first. Preserve nested folds when their ancestor reopens.
+        hidden.clear()
+        let cutoff = Infinity
+        for (const [i, node] of family.entries()) {
+          const depth = levels.get(node.name)!
+          if (depth > cutoff) hidden.add(i)
+          else cutoff = folded.has(i) ? depth : Infinity
+        }
+        return hidden.size ? '已隐藏 ' + hidden.size + ' 项 · ' + hint : hint
+      },
+    })
     if (selected === undefined || signal.aborted) return ''
     if (initial !== dialog.name) throw Error('会话已变化，请重新选择')
     return choosePoint(family[selected]!.name, false)
@@ -229,7 +300,7 @@ export function registerSessions(
         stats.costUSD === undefined
           ? ''
           : `按当前配置估算 · USD ${stats.costUSD.toFixed(6)} · 已计价 ${stats.pricedTurns}/${stats.turns} 轮`,
-        usage(),
+        actions?.usage(),
       ]
         .filter(Boolean)
         .join('\n'),

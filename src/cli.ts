@@ -2,10 +2,10 @@
 import { dirname } from 'node:path'
 import { once } from 'node:events'
 import { piped } from './cli/input.ts'
-import { command, config, help, number, parse, workspace } from './cli/options.ts'
+import { command, config, help, number, parse, toolFilter, workspace } from './cli/options.ts'
 import { manage } from './cli/manage.ts'
 import { printable, terminal } from './plugins/terminal.ts'
-import { errorText } from './shared.ts'
+import { errorText, terminalContext } from './shared.ts'
 import { version } from './version.ts'
 
 async function main() {
@@ -17,6 +17,16 @@ async function main() {
   }
   if (v.help) return console.log(help)
   if (v.version) return console.log(version)
+  for (const key of ['provider', 'model', 'thinking'] as const) {
+    if (v[key] === undefined) continue
+    if (v.setup || !v[key].trim()) throw Error('Expected a nonempty --' + key + ' without --setup')
+    process.env['AICODE_' + key.toUpperCase()] = v[key]
+  }
+  if ([v.session !== undefined, v.continue, v.resume, v.acp].filter(Boolean).length > 1)
+    throw Error('Choose one of --session, --continue, --resume or --acp')
+  if (v.resume) v.tui = true
+  const persistent = !!(v.session || v.continue || v.resume)
+  const selectTool = toolFilter(v)
   const { root, path } = workspace(v.root)
   if (v.package !== undefined)
     return console.log(
@@ -27,17 +37,17 @@ async function main() {
   if (await manage(v, root, path, positionals)) return
   const protocol = v.acp || v.rpc
   const browser = v.web || v.desktop
-  if ([v.rpc, v.acp, v.web, v.desktop, v.tui, v.plain, v.json].filter(Boolean).length > 1)
+  if ([v.rpc, v.acp, v.web, v.desktop, v.tui, v.plain, v.json, v.print].filter(Boolean).length > 1)
     throw Error('Choose one interface')
   if ((protocol || browser) && positionals.length)
     throw Error('The selected interface cannot take a task argument')
-  if (v.acp && v.session !== undefined) throw Error('--acp uses client-managed sessions')
   if (!v.acp && (v['acp-history'] || v['acp-terminal'] || v['acp-files'] || v['acp-audio']))
     throw Error('Editor options require --acp')
   const processes = v['session-processes'] ? 'session' : v.processes
   if (v['acp-terminal'] && (!v.exec || processes || v.pty !== undefined))
     throw Error('--acp-terminal requires --exec and excludes --processes and --pty')
   const chat = !positionals.length && !!process.stdin.isTTY && !protocol && !browser
+  if (v.print && chat) throw Error('--print requires a task or piped input')
   const capable = chat && !!process.stdout.isTTY && (v.tui || process.env.TERM !== 'dumb')
   const screen = capable && !v.plain
   if (v.tui && (!capable || v.plain)) throw Error('--tui needs an interactive terminal')
@@ -47,11 +57,14 @@ async function main() {
     throw Error('Choose --exec or restricted execution with --allow / --sandbox')
   if (v.session !== undefined && !v.session.trim()) throw Error('Expected a non-empty session name')
   const { createHarness } = await import('./preset.ts')
-  const { modelInfo, modelFromEnv } = await import('./plugins/model/index.ts')
+  const { modelInfo, modelFromEnv, switchableModelFromEnv } =
+    await import('./plugins/model/index.ts')
   const selector = screen
     ? await (await import('./cli/setup.ts')).terminalModel(v.setup)
     : undefined
-  const model = selector?.model ?? modelFromEnv()
+  const selection = selector ?? (v.rpc ? switchableModelFromEnv() : undefined)
+  const model = selection?.model ?? modelFromEnv()
+  const fixed = selection ? undefined : modelInfo()
   const learn = !v['no-learn'] && !!(v.exec || v.verify || v.sandbox || v.allow)
   const mcp = await Promise.all(
     (v.mcp ?? []).map(async (file) => {
@@ -71,8 +84,8 @@ async function main() {
   const display = {
     root,
     access,
-    model: selector?.initial ?? modelInfo().model,
-    persistent: !!v.session,
+    model: selection?.initial ?? fixed!.model,
+    persistent,
     contextTokens,
   }
   const bridge = v.acp
@@ -95,6 +108,7 @@ async function main() {
     selector && terminalUI
       ? terminalUI.tui({
           ...display,
+          resume: v.resume,
           preferences: resources?.initial.preferences,
           resources,
           switchModel: selector.switchModel,
@@ -108,11 +122,11 @@ async function main() {
   const dialog =
     chat || browser ? (await import('./plugins/console.ts')).interactive(v.session) : undefined
   const approvals = local ?? ui ?? line
-  const basic = terminal(!!v.json)
+  const basic = terminal(!!v.json, v.print)
   const ctx = await createHarness({
     root,
     model,
-    modelName: display.model,
+    modelName: fixed ? fixed.provider + '/' + fixed.model : selection!.models.snapshot().current,
     instructions: v.instructions,
     contracts: v.contract,
     code: v.code,
@@ -132,6 +146,7 @@ async function main() {
       ? (await import('./plugins/lsp/index.ts')).lspConfig.parse(await config(v.lsp))
       : undefined,
     write: v.write,
+    selectTool,
     verify: v.verify === undefined ? undefined : command(v.verify),
     exec: v.exec,
     processes,
@@ -153,10 +168,10 @@ async function main() {
           }
         : undefined),
     approveCommand: approvals?.approveCommand,
-    temporarySessions: !v.session && !v['acp-history'],
+    temporarySessions: !persistent && !v['acp-history'],
     databasePath: v['acp-history']
       ? path + '.acp'
-      : v.session || v.snapshots || learn
+      : persistent || v.snapshots || learn
         ? path
         : undefined,
     contextTokens,
@@ -175,10 +190,20 @@ async function main() {
   const stop = () => cancel.abort()
   process.once('SIGINT', stop)
   process.once('SIGTERM', stop)
-  async function run(prompt: string, session?: string, signal = cancel.signal) {
-    basic.done(await ctx.agent.run(prompt, { signal, session }))
+  async function run(
+    prompt: string,
+    session?: string,
+    signal = cancel.signal,
+    recoveryPrompt?: string,
+  ) {
+    basic.done(await ctx.agent.run(prompt, { signal, session, recoveryPrompt }))
   }
   try {
+    if (v.continue) {
+      v.session = ctx.sessions.latest()
+      if (!v.session) throw Error('No saved session in this workspace. Start with --session NAME.')
+      if (dialog) ctx.dialog.open(v.session)
+    }
     for (const name of v.install ?? []) await ctx.extensions.install(name)
     if (bridge) return await bridge.run(ctx, process.stdin, process.stdout, cancel.signal)
     if (local) {
@@ -190,13 +215,27 @@ async function main() {
     }
     if (v.rpc) {
       const { serveRpc } = await import('./plugins/rpc.ts')
-      return await serveRpc(ctx, process.stdin, process.stdout, cancel.signal, v.session)
+      return await serveRpc(
+        ctx,
+        process.stdin,
+        process.stdout,
+        cancel.signal,
+        v.session,
+        selection?.models,
+      )
     }
     if (ui) return await ui.run(cancel.signal)
     if (line) return await line.run(ctx, cancel.signal, run)
+    const prompt = positionals.join(' ')
+    const input =
+      !positionals.length || (v.print && !process.stdin.isTTY)
+        ? await piped(process.stdin, cancel.signal)
+        : ''
     await run(
-      positionals.length ? positionals.join(' ') : await piped(process.stdin, cancel.signal),
+      prompt ? terminalContext(input, prompt) : input,
       v.session,
+      cancel.signal,
+      prompt || undefined,
     )
   } finally {
     process.off('SIGINT', stop)

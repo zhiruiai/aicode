@@ -12,7 +12,7 @@ import {
   pluginName,
   readCatalog,
 } from './catalog.ts'
-import { skillTool } from './skills.ts'
+import { skillTool, type SkillEntry } from './skills.ts'
 
 export type { CatalogEntry } from './catalog.ts'
 
@@ -36,7 +36,7 @@ interface Extensions {
 
 declare module 'cordis' {
   interface Events {
-    'skills/list'(entries: { name: string; description: string }[]): void
+    'skills/list'(entries: SkillEntry[]): void
   }
   interface Context {
     extensions: Extensions

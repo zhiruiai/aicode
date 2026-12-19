@@ -1,6 +1,6 @@
 {
   "name": "aicode-harness",
-  "version": "0.2.0-rc.27",
+  "version": "0.2.0-rc.28",
   "description": "Composable TypeScript coding agent on Cordis",
   "private": true,
   "type": "module",

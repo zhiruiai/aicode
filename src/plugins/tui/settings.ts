@@ -39,6 +39,7 @@ export const commandKeys = {
 } as const
 
 type Action = keyof typeof actions
+export type TreeAction = '复制' | '问答' | '切换' | '问题' | '全部'
 const common = {
   sessions: 'ctrl+s',
   history: 'ctrl+r',
@@ -165,6 +166,17 @@ export function settings(screen: Screen, ui: TerminalUI, initial?: Preferences) 
     lookup(key: Key) {
       const name = keyName(key)
       return { action: bindings.get(name), command: extra.get(name) }
+    },
+    treeKeys() {
+      const keys = new Map<string, TreeAction>()
+      for (const [key, action] of bindings) {
+        if (action === 'copy') keys.set(key, '复制')
+        if (action === 'tools') keys.set(key, '问答')
+        if (action === 'expand') keys.set(key, '切换')
+      }
+      if (!bindings.has('ctrl+u') && !extra.has('ctrl+u')) keys.set('ctrl+u', '问题')
+      if (!bindings.has('ctrl+a') && !extra.has('ctrl+a')) keys.set('ctrl+a', '全部')
+      return keys
     },
     help() {
       return [

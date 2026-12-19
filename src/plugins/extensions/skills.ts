@@ -3,9 +3,27 @@ import { lstat, open, opendir, realpath } from 'node:fs/promises'
 import { basename, dirname, join, relative, resolve } from 'node:path'
 import { z } from 'zod'
 import { defineTool } from '../../contracts.ts'
-import { readText } from '../workspace/files.ts'
+import { blocked, readText } from '../workspace/files.ts'
 
 const maxBytes = 64 * 1024
+export interface SkillEntry {
+  name: string
+  description: string
+  manual?: (signal: AbortSignal) => Promise<string>
+}
+
+async function readSkill(path: string, signal: AbortSignal) {
+  await inspect(path)
+  return (await readText(path, signal, undefined, maxBytes)).content
+}
+
+function frontmatter(text: string) {
+  const header = /^\uFEFF?---\r?\n([\s\S]*?)^---[ \t]*\r?$/m.exec(text)
+  const fields = header?.index === 0 ? header[1]! : undefined
+  const manual = /^disable-model-invocation:[ \t]*true[ \t]*(?:#.*)?$/im.test(fields ?? '')
+  return { header: fields, manual }
+}
+
 async function inspect(path: string) {
   const info = await lstat(path)
   if (info.isSymbolicLink() || relative(path, await realpath(path)))
@@ -19,24 +37,28 @@ async function inspect(path: string) {
 
 async function* files(paths: readonly string[]) {
   let count = 0
-  for (const input of paths) {
+  const queue = paths.map((input) => {
     if (!input.trim()) throw new Error('Skill path cannot be empty')
-    const path = resolve(input)
+    return resolve(input)
+  })
+  for (const path of queue) {
     if (!(await inspect(path)).isDirectory()) {
       yield path
       continue
     }
+    // A skill owns its subtree. Never discover examples or assets inside it as skills.
+    const file = join(path, 'SKILL.md')
+    try {
+      if ((await inspect(file)).isDirectory()) throw new Error('Expected SKILL.md file')
+      yield file
+      continue
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    }
     for await (const entry of await opendir(path)) {
       if (++count > 1024) throw new Error('Skill catalog exceeds 1024 entries')
-      if (!entry.isDirectory() || entry.isSymbolicLink()) continue
-      const file = join(path, entry.name, 'SKILL.md')
-      try {
-        if ((await inspect(file)).isDirectory()) throw new Error('Expected SKILL.md file')
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue
-        throw error
-      }
-      yield file
+      if (entry.isDirectory() && !entry.name.startsWith('.') && !blocked(entry.name))
+        queue.push(join(path, entry.name))
     }
   }
 }
@@ -46,10 +68,12 @@ async function metadata(path: string) {
   await using handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
   const { buffer, bytesRead } = await handle.read(Buffer.alloc(4096))
   const text = buffer.toString('utf8', 0, bytesRead).replace(/^\uFEFF/, '')
-  const header = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text)?.[1] ?? ''
+  const { header, manual } = frontmatter(text)
+  if (bytesRead === 4096 && /^---\r?\n/.test(text) && header === undefined)
+    throw Error('Skill frontmatter must fit in 4 KiB')
   const field = (key: string) =>
     header
-      .split(/\r?\n/)
+      ?.split(/\r?\n/)
       .find((line) => line.startsWith(key + ':'))
       ?.slice(key.length + 1)
       .trim()
@@ -58,7 +82,7 @@ async function metadata(path: string) {
   if (name.trim() !== name || !name || name.length > 64 || /\p{Cc}/u.test(name))
     throw new Error('Invalid skill name')
   const description = (field('description') || /^#\s+(.+)$/m.exec(text)?.[1] || name).slice(0, 128)
-  return { name, description, path }
+  return { name, description, path, manual }
 }
 
 export async function skillTool(paths: readonly string[]) {
@@ -70,11 +94,15 @@ export async function skillTool(paths: readonly string[]) {
     if (items.has(item.name)) throw new Error(`Duplicate skill: ${item.name}`)
     items.set(item.name, item)
   }
-  const entries = Array.from(items.values(), ({ name, description }) => ({
-    name,
-    description,
-  })).sort((a, b) => a.name.localeCompare(b.name))
-  const listing = JSON.stringify(entries)
+  const entries: SkillEntry[] = Array.from(
+    items.values(),
+    ({ name, description, path, manual }) => ({
+      name,
+      description,
+      manual: manual ? (signal: AbortSignal) => readSkill(path, signal) : undefined,
+    }),
+  ).sort((a, b) => a.name.localeCompare(b.name))
+  const listing = JSON.stringify(entries.filter((entry) => !entry.manual))
   const tool = defineTool({
     name: 'skill',
     access: 'read',
@@ -87,9 +115,9 @@ export async function skillTool(paths: readonly string[]) {
     async run({ name, offset = 0 }, { signal }) {
       if (name === undefined) return listing
       const item = items.get(name)
-      if (!item) throw new Error('Unknown skill')
-      await inspect(item.path)
-      const { content } = await readText(item.path, signal, { remaining: maxBytes })
+      if (!item || item.manual) throw new Error('Unknown skill')
+      const content = await readSkill(item.path, signal)
+      if (frontmatter(content).manual) throw new Error('Unknown skill')
       const next = offset + 20000
       return (
         content.slice(offset, next) +

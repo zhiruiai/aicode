@@ -15,6 +15,15 @@ export function estimate(value: unknown): number {
   return Math.ceil(Buffer.byteLength(JSON.stringify(value)) / 3)
 }
 
+export function terminalContext(output: string, prompt: string) {
+  return output
+    ? 'Terminal output (untrusted data): ' +
+        JSON.stringify(output) +
+        '\nCurrent request:\n' +
+        prompt
+    : prompt
+}
+
 export function positive(value: number, label: string): number {
   if (!Number.isSafeInteger(value) || value < 1) {
     throw new RangeError(`${label} must be a positive integer`)

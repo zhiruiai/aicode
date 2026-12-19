@@ -1,6 +1,6 @@
 import type { Key } from 'node:readline'
 import { Editor } from './editor.ts'
-import type { Picker } from './picker.ts'
+import type { MenuControls, Picker } from './picker.ts'
 import { errorText } from '../../shared.ts'
 
 export interface Panel {
@@ -11,7 +11,11 @@ export interface Panel {
 }
 
 export interface TerminalUI {
-  select(title: string, labels: readonly string[]): Promise<number | undefined>
+  select(
+    title: string,
+    labels: readonly string[],
+    controls?: MenuControls & { folded?: ReadonlySet<number> },
+  ): Promise<number | undefined>
   input(
     title: string,
     options?: { secret?: boolean; initial?: string },
@@ -91,19 +95,39 @@ export function terminalUI(
     return result.promise
   }
   const api: TerminalUI = {
-    async select(title, labels) {
+    async select(title, labels, controls) {
       const { picker } = active()
       const choice = Promise.withResolvers<number | undefined>()
       selecting = true
-      picker.open(
-        mask(title),
-        labels.map((label, i) => ({ label: mask(label), choose: () => choice.resolve(i) })),
-        undefined,
-        undefined,
-        () => choice.resolve(undefined),
-      )
-      redraw()
       try {
+        picker.open(
+          mask(title),
+          labels.map((text, i) => {
+            const label = mask(text)
+            return {
+              search: label,
+              get label() {
+                return controls?.folded?.has(i) ? '▸ ' + label : label
+              },
+              choose: () => choice.resolve(i),
+            }
+          }),
+          undefined,
+          controls && {
+            hint: mask(controls.hint),
+            hidden: controls.hidden,
+            key(key, i) {
+              try {
+                const status = controls.key(key, i)
+                return status && mask(status)
+              } catch (error) {
+                return mask(errorText(error))
+              }
+            },
+          },
+          () => choice.resolve(undefined),
+        )
+        redraw()
         return await choice.promise
       } finally {
         selecting = false

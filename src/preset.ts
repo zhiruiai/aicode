@@ -28,6 +28,8 @@ export interface HarnessOptions extends Limits, CommandOptions {
   write?: boolean
   approveFile?: FileApproval
   approveTool?: ToolApproval
+  /** Narrow the visible and executable tool set, including in delegated tasks. */
+  selectTool?: (name: string) => boolean
   exec?: boolean
   verify?: readonly string[]
   concurrency?: number
@@ -71,12 +73,14 @@ export function codingPreset(options: HarnessOptions): Plugin[] {
     throw new Error(
       'MCP and LSP require explicit --exec and cannot be combined with --allow or --sandbox',
     )
+  if (options.testFirst && options.selectTool && !options.selectTool('type_cases'))
+    throw new Error('--test-first requires type_cases. Include it in the tool selection.')
   const plugins: Plugin[] = [
     provide('model', options.model),
     database(options.databasePath),
     sessionStore(options.temporarySessions, options.recall),
     permissions({ write: options.write, exec: options.exec || restricted }),
-    toolkit(options.concurrency, options.approveTool),
+    toolkit(options.concurrency, options.approveTool, options.selectTool),
     register('checkpoint', [options.recall ? selectiveCheckpoint : checkpoint]),
     contextWindow(options.contextTokens),
     agent(options, options.modelName),
@@ -123,6 +127,7 @@ export function codingPreset(options: HarnessOptions): Plugin[] {
           root,
           model,
           write,
+          selectTool: options.selectTool,
           learn: false,
           steps: 6,
           maxOutput: Math.min(3072, options.maxOutput ?? 3072),

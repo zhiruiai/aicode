@@ -2,6 +2,7 @@ import { addAbortListener, once } from 'node:events'
 import type { Readable, Writable } from 'node:stream'
 import type { Context } from 'cordis'
 import { z } from 'zod'
+import type { ModelSelection } from './model/index.ts'
 import { maxBytes } from './stdio.ts'
 import { redactor } from './redaction.ts'
 export { redactor }
@@ -25,7 +26,17 @@ const runParams = z.strictObject({
 })
 const noParams = z.strictObject({})
 const cancelParams = z.strictObject({ id })
-const historyParams = z.strictObject({ name })
+const steerParams = z.strictObject({ id: id.unwrap(), prompt: runParams.shape.prompt.max(32768) })
+const sessionParams = z.strictObject({ name })
+const compactParams = sessionParams.extend({
+  instructions: z.string().max(1000).optional(),
+  timeoutMs: runParams.shape.timeoutMs,
+})
+const followParams = steerParams.extend({ timeoutMs: runParams.shape.timeoutMs })
+const historyParams = sessionParams.extend({
+  offset: z.int().nonnegative().optional(),
+  limit: z.int().min(1).max(32).default(32),
+})
 const forkParams = z.strictObject({
   source: name,
   target: name,
@@ -58,16 +69,39 @@ async function* frames(input: Readable) {
   if (size) yield size > maxBytes ? undefined : line.subarray(0, size)
 }
 
+type Correction = { prompt: string; accept: (taken: boolean) => void }
+type RpcModels = Pick<ModelSelection, 'snapshot' | 'select' | 'think'>
+interface ActiveRun {
+  method: 'run' | 'sessions.compact'
+  id: Id
+  controller: AbortController
+  session?: string
+  modelName?: string
+  queue: Correction[]
+  staged: number
+  step?: { step: number; remaining: number; contextTokens: number }
+}
+
 function dispatcher(
   ctx: Context,
   stop: AbortSignal,
   send: (packet: object) => void,
   defaultSession?: string,
+  models?: RpcModels,
 ) {
-  let active: { id: Id; controller: AbortController } | undefined
+  let active: ActiveRun | undefined
+  const waiting: { id: Id; start(): void; cancel(): void }[] = []
+  function clearWaiting() {
+    for (const item of waiting.splice(0)) item.cancel()
+  }
   const { mask } = redactor()
+  // Other configured providers may have suggested models. Expose only explicit choices.
+  const startup = models?.snapshot()
+  const available = startup
+    ? [...new Set([startup.current, ...startup.scope])].filter((id) => id && mask(id) === id)
+    : []
 
-  return async (packet: unknown) => {
+  return async function dispatch(packet: unknown): Promise<object | undefined> {
     const parsed = envelope.safeParse(packet)
     if (!parsed.success) return error(null, -32600, 'Invalid request')
     const { id, method, params = {} } = parsed.data
@@ -75,18 +109,52 @@ function dispatcher(
       id === undefined ? undefined : { jsonrpc: '2.0', id, result }
     try {
       switch (method) {
+        case 'models.list':
+        case 'models.select':
+        case 'models.think': {
+          if (!models) return error(id, -32601, 'Method not found')
+          if (method === 'models.list') noParams.parse(params)
+          else if (active) return error(id, -32001, 'Run in progress')
+          else if (method === 'models.select') {
+            const { model } = z.strictObject({ model: z.enum(available) }).parse(params)
+            models.select(model)
+          } else {
+            const { level } = z
+              .strictObject({ level: z.enum(models.snapshot().levels) })
+              .parse(params)
+            models.think(level)
+          }
+          const { current, thinking, levels } = models.snapshot()
+          return reply({ current: mask(current), available, thinking, levels })
+        }
         case 'tools.list':
           noParams.parse(params)
           return reply(ctx.tools.specs().map((tool) => mask(tool.name)))
         case 'sessions.list':
           noParams.parse(params)
           return reply(ctx.sessions.list().map(({ name, turns }) => ({ name: mask(name), turns })))
-        case 'sessions.history': {
-          const { name } = historyParams.parse(params)
+        case 'sessions.usage':
+          return reply(ctx.sessions.usage(sessionParams.parse(params).name))
+        case 'sessions.tree': {
+          const { name } = sessionParams.parse(params)
           return reply(
-            ctx.sessions
-              .history(name)
-              .map(({ prompt, answer }) => ({ prompt: mask(prompt), answer: mask(answer) })),
+            ctx.sessions.tree(name).map(({ name, parent, turns, revision, point }) => ({
+              name: mask(name),
+              parent: parent && mask(parent),
+              turns,
+              revision,
+              point,
+            })),
+          )
+        }
+        case 'sessions.history': {
+          const { name, offset, limit } = historyParams.parse(params)
+          const page =
+            offset === undefined
+              ? ctx.sessions.history(name).slice(-limit)
+              : ctx.sessions.range(name, offset, limit)
+          return reply(
+            page.map(({ prompt, answer }) => ({ prompt: mask(prompt), answer: mask(answer) })),
           )
         }
         case 'sessions.fork': {
@@ -94,8 +162,76 @@ function dispatcher(
           ctx.sessions.fork(source, target, revision)
           return reply({ ok: true })
         }
+        case 'run.status': {
+          noParams.parse(params)
+          if (!active) return reply({ running: false })
+          return reply({
+            running: true,
+            method: active.method,
+            id: typeof active.id === 'string' ? mask(active.id) : active.id,
+            session: active.session && mask(active.session),
+            model: active.modelName && mask(active.modelName),
+            cancelling: active.controller.signal.aborted,
+            queued: active.queue.length,
+            followUps: waiting.length,
+            ...active.step,
+          })
+        }
+        case 'followUp': {
+          const { id: target, prompt, timeoutMs } = followParams.parse(params)
+          if (id == null || id === target || waiting.some((item) => item.id === id))
+            return error(id, -32602, 'Use a unique follow-up ID')
+          if (
+            active?.method !== 'run' ||
+            active.id !== target ||
+            !active.session ||
+            active.controller.signal.aborted
+          )
+            return error(id, -32004, 'No matching session run')
+          if (waiting.length >= 8) return error(id, -32003, 'Follow-up queue full')
+          const { session } = active
+          return new Promise((resolve) => {
+            waiting.push({
+              id,
+              start: () =>
+                resolve(
+                  dispatch({
+                    jsonrpc: '2.0',
+                    id,
+                    method: 'run',
+                    params: { prompt, session, timeoutMs },
+                  }),
+                ),
+              cancel: () => resolve(error(id, -32800, 'Follow-up cancelled')),
+            })
+          })
+        }
+        case 'queue.clear': {
+          const { id: target } = cancelParams.required().parse(params)
+          if (active?.method !== 'run' || active.id !== target) return reply({ cleared: 0 })
+          const removed = active.queue.splice(active.staged)
+          for (const pending of removed) pending.accept(false)
+          const cleared = removed.length + waiting.length
+          clearWaiting()
+          return reply({ cleared })
+        }
+        case 'steer': {
+          const { id: target, prompt } = steerParams.parse(params)
+          if (active?.method !== 'run' || active.id !== target || active.controller.signal.aborted)
+            return reply({ accepted: false })
+          if (active.queue.length >= 8) return error(id, -32003, 'Steering queue full')
+          // Acknowledge on the next step, never an unconsumed queue entry or a stale final answer.
+          const { promise, resolve } = Promise.withResolvers<boolean>()
+          active.queue.push({ prompt, accept: resolve })
+          return reply({ accepted: await promise })
+        }
         case 'cancel': {
           const target = cancelParams.parse(params).id
+          const index = waiting.findIndex((item) => item.id === target)
+          if (index >= 0) {
+            waiting.splice(index, 1)[0]!.cancel()
+            return reply({ cancelled: true })
+          }
           const match =
             active &&
             !active.controller.signal.aborted &&
@@ -103,40 +239,71 @@ function dispatcher(
           if (match) active?.controller.abort()
           return reply({ cancelled: !!match })
         }
+        case 'sessions.compact':
         case 'run':
           break
         default:
           return error(id, -32601, 'Method not found')
       }
-      const { prompt, session = defaultSession, timeoutMs } = runParams.parse(params)
+      const task = method === 'run' ? runParams.parse(params) : compactParams.parse(params)
+      const session = 'name' in task ? task.name : (task.session ?? defaultSession)
       if (active) return error(id, -32001, 'Run in progress')
       const controller = new AbortController()
       const signal = AbortSignal.any([stop, controller.signal])
       const allowed = new Set(ctx.tools.specs().map((tool) => tool.name))
+      const run: ActiveRun = {
+        method,
+        id,
+        controller,
+        session,
+        queue: [],
+        staged: 0,
+        modelName: models?.snapshot().current,
+      }
+      let succeeded = false
       const release = ctx.on('agent/event', (event, current) => {
         if (signal.aborted || id === undefined || session !== current || event.type === 'text')
           return
         const { type } = event
-        const progress =
-          type === 'step'
-            ? {
-                type,
-                step: event.step,
-                remaining: event.remaining,
-                contextTokens: event.contextTokens,
-              }
-            : type === 'tools'
-              ? { type, names: event.names.map((n) => (allowed.has(n) ? mask(n) : 'unknown')) }
-              : { type, ok: event.ok }
+        let progress
+        if (type === 'step') {
+          const { step, remaining, contextTokens } = event
+          run.step = { step, remaining, contextTokens }
+          if (run.staged) {
+            for (const update of run.queue.splice(0, run.staged)) update.accept(true)
+            run.staged = 0
+          }
+          progress = { type, ...run.step }
+        } else if (type === 'tools') {
+          progress = { type, names: event.names.map((n) => (allowed.has(n) ? mask(n) : 'unknown')) }
+        } else progress = { type, ok: event.ok }
         send({ jsonrpc: '2.0', method: 'agent/event', params: { id, event: progress } })
       })
       const timer = setTimeout(
         () => controller.abort(new DOMException('Timed out', 'TimeoutError')),
-        timeoutMs,
+        task.timeoutMs,
       )
-      active = { id, controller }
+      active = run
       try {
-        const { answer, steps, usage, estimated } = await ctx.agent.run(prompt, { session, signal })
+        if ('name' in task) {
+          const result = await ctx.agent.compact(task.name, {
+            instructions: task.instructions,
+            signal,
+            mask,
+          })
+          return reply({ ...result, text: mask(result.text) })
+        }
+        const { answer, steps, usage, estimated } = await ctx.agent.run(task.prompt, {
+          session,
+          signal,
+          modelName: run.modelName,
+          steer() {
+            if (!run.queue.length || signal.aborted) return
+            run.staged = run.queue.length
+            return run.queue.map((update) => update.prompt).join('\n\n')
+          },
+        })
+        succeeded = true
         return reply({ answer: mask(answer), steps, usage, estimated })
       } catch (cause) {
         if (
@@ -147,8 +314,11 @@ function dispatcher(
         return signal.aborted ? error(id, -32800, 'Run cancelled') : error(id, -32000, 'Run failed')
       } finally {
         active = undefined
+        for (const pending of run.queue) pending.accept(false)
         clearTimeout(timer)
         release()
+        if (succeeded && !signal.aborted) waiting.shift()?.start()
+        else clearWaiting()
       }
     } catch (cause) {
       return cause instanceof z.ZodError
@@ -165,12 +335,13 @@ export async function serveRpc(
   output: Writable,
   signal: AbortSignal,
   defaultSession?: string,
+  models?: RpcModels,
 ): Promise<void> {
   return serveJsonRpc(
     input,
     output,
     signal,
-    (stop, send) => dispatcher(ctx, stop, send, defaultSession),
+    (stop, send) => dispatcher(ctx, stop, send, defaultSession, models),
     { batch: true, drainOnEof: true },
   )
 }

@@ -4,6 +4,10 @@
 
 ## 从定位到修复
 
+`--tools list,read,search` 限定工具，`--exclude-tools "mcp*"` 在筛选后排除名称匹配的工具。名称区分大小写，可以使用 `*` 通配符。白名单作用于全部工具，包括扩展、MCP 和委派任务。`--no-tools` 单独使用。SDK 可传入 `selectTool(name)`。工具说明和实际调用共用同一个过滤条件，筛选不会授予额外权限。`--test-first` 必须保留 `type_cases`。
+
+上述选项只控制模型工具。显式启用的项目说明、文件聚焦、验证命令和宿主插件依然可以运行。处理外部文本时应按需启用这些选项。
+
 ```powershell
 node dist/cli.js --root D:\project --code --team --session issue-17 "定位计价异常，分别让两个子任务检查实现和测试，并列出证据"
 node dist/cli.js --root D:\project --code --session issue-17 --write --snapshots --verify "npm test" "按调查结果修复，补回归测试"
@@ -214,7 +218,11 @@ node dist/cli.js --root D:\project --undo
 
 已有 npm 形式的可信插件可以在目录项中增加 `npm` 字段，指定包名和精确版本。详见[安装、校验与回退](extension-packages.md)。
 
-`--skills PATH` 支持单个 `SKILL.md` 或包含多个 `子目录/SKILL.md` 的目录。工具 `skill` 接受 `{}` 获取目录，传 `{"name":"review"}` 按需读取，长文档可用 `offset` 翻页。每份文档最多 64 KiB，最多 100 份。名称和描述来自简单的单行元数据。技能文档仅作为数据读取。
+`--skills PATH` 可指定单个 `SKILL.md`、技能所在目录或分层目录。例如，`--skills ./skills` 能找到 `skills/team/review/SKILL.md`。发现 `SKILL.md` 即停止向下扫描该分支，避免把示例或附件当作独立技能。扫描仅限显式路径，跳过以点开头的子目录、依赖目录、受保护名称及链接目录。所有路径合计最多检查 1024 个目录项，注册 100 份技能。请先核对目录内容，若只想暴露一份技能，直接指定文件。
+
+工具 `skill` 接受 `{}` 列出名称和描述，传 `{"name":"review"}` 按需读取正文，长文档可用 `offset` 翻页。每份文档最多 64 KiB，支持简单的单行元数据。技能文档仅作为数据读取。
+
+在开头的 `---` 元数据块内单独写一行 `disable-model-invocation: true`，即可限制该技能仅由用户在 TUI 主动选择。元数据须在前 4 KiB 内结束。模型用 `skill` 列表和按名读取时均看不到它。该设置只管技能入口，拥有文件读取权限的工具仍可能访问原文件。请勿把密钥放入技能。
 
 `--plugin PATH` 加载可信本地 ESM 入口。`--catalog PATH` 读取本地插件目录，最多 128 项，索引自身不会触发入口执行。用户可在交互模式使用 `/catalog 关键词`、`/install 名称`、`/plugins`、`/load 路径`、`/reload 名称`、`/unload 名称`。单次模式用 `--catalog catalog.json --install 名称`。加载只对当前进程生效。热重载失败时尝试恢复旧的 Cordis 注册。要跨项目安装已打包的插件及其伴随文件，请查看 [npm 与 Git 插件包管理](extension-packages.md)。
 

@@ -1,5 +1,5 @@
 import type { Context } from 'cordis'
-import { clip } from '../../shared.ts'
+import { clip, terminalContext } from '../../shared.ts'
 import type { ImageAttachment } from '../../contracts.ts'
 import { validateImages, imageType } from '../images.ts'
 import { readBytes, resolvePath } from '../workspace/files.ts'
@@ -77,12 +77,7 @@ export function pendingInput(ctx: Context, mask: (s: string) => string) {
       return output
     },
     take(text: string) {
-      const prompt = note
-        ? 'Terminal output (untrusted data): ' +
-          JSON.stringify(note) +
-          '\nCurrent request:\n' +
-          text
-        : text
+      const prompt = terminalContext(note, text)
       const packet = { prompt, images: images.length ? images : undefined }
       this.clear()
       return packet

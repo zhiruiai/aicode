@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>AICode · 只读工作台</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <main>
+      <section class="hero">
+        <span class="pill">ACP v1</span><span class="pill">只读</span
+        ><span class="pill" id="mode">正在连接</span>
+        <h1>AICode <span>/ 代码阅读</span></h1>
+        <p class="note" id="cwd"></p>
+        <label for="prompt">向项目提问</label>
+        <textarea id="prompt" maxlength="4000" spellcheck="false">
+找出项目入口，说明请求从接收到返回经过哪些文件，给出文件路径和行号。</textarea>
+        <button id="run" disabled>发送问题</button
+        ><span id="status" class="note" role="status"></span>
+        <p class="note" id="hint"></p>
+      </section>
+      <h2>回答</h2>
+      <pre id="output">连接本机 Harness…</pre>
+      <details open>
+        <summary>连接与工具记录</summary>
+        <pre id="trace"></pre>
+      </details>
+    </main>
+    <script type="module" src="/client.js"></script>
+  </body>
+</html>
