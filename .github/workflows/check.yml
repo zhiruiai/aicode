@@ -22,6 +22,12 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts
       - run: npm run release
+        # Use a runner-owned path without /var symlinks or Windows 8.3 aliases.
+        # The workspace and skill loaders deliberately reject link traversal.
+        env:
+          TMPDIR: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
       - run: node dist/cli.js --help
       - name: Verify Docker sandbox with a read-only workspace
         if: runner.os == 'Linux'
