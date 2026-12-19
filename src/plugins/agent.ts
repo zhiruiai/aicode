@@ -1,0 +1,482 @@
+import type { Context } from 'cordis'
+import {
+  IncompleteResponse,
+  type AudioAttachment,
+  type ImageAttachment,
+  type Message,
+  type Model,
+  type Reply,
+  type ToolCall,
+  type Usage,
+} from '../contracts.ts'
+import type { Plugin } from '../core/index.ts'
+import { clip, positive } from '../shared.ts'
+import { checkReferences } from './context-reads.ts'
+import type { ContextSource, Exchange } from './context.ts'
+import type { Outcome } from './tools.ts'
+import { RunMeter } from '../meter.ts'
+import { redactor } from './redaction.ts'
+import { validateImages, validateAudio } from './images.ts'
+import { recording } from './sessions/records.ts'
+import {
+  afterTurn,
+  compact,
+  continuation,
+  type CompactOptions,
+  type CompactResult,
+} from './compaction/index.ts'
+export type { CompactOptions, CompactResult }
+
+export interface Limits {
+  steps?: number
+  maxOutput?: number
+  /** Per-run token ceiling. Providers may bill above the local estimate before reporting usage. */
+  budget?: number
+  timeoutMs?: number
+}
+export interface RunOptions {
+  session?: string
+  /** User-authored request without transient terminal output or other attachments. */
+  recoveryPrompt?: string
+  /** Model identity at dispatch, used only for local session accounting. */
+  modelName?: string
+  signal?: AbortSignal
+  parentMeter?: RunMeter
+  /** Drain one batch of corrections after tools settle or before accepting a final answer. */
+  steer?: () => string | undefined
+  mask?: (text: string) => string
+  images?: readonly ImageAttachment[]
+  audio?: AudioAttachment
+}
+export interface Result {
+  answer: string
+  steps: number
+  usage: Usage
+  estimated: boolean
+}
+export type AgentEvent =
+  | { type: 'text'; text: string }
+  | { type: 'step'; step: number; contextTokens: number; remaining: number }
+  | { type: 'tools'; names: string[] }
+  | { type: 'results'; ok: boolean[] }
+
+declare module 'cordis' {
+  interface Context {
+    model: Model
+    agent: {
+      run(prompt: string, options?: RunOptions): Promise<Result>
+      compact(session: string, options?: CompactOptions): Promise<CompactResult>
+    }
+  }
+  interface Events {
+    'agent/open'(
+      signal: AbortSignal,
+      request: {
+        session?: string
+        modelName?: string
+        meter?: RunMeter
+        prompt: string
+        archived?: string
+        mask: (text: string) => string
+        attachments: boolean
+      },
+    ): void
+    'agent/steer'(signal: AbortSignal, update: string): void
+    'agent/hints'(signal: AbortSignal, hints: string[]): void
+    'agent/start'(
+      signal: AbortSignal,
+      notes: string[],
+      data?: string[],
+      initial?: ContextSource[],
+    ): Promise<void>
+    'agent/repair'(signal: AbortSignal, attempt: number, session?: string): void
+    'agent/recover'(session: string | undefined, before: number, after: number): void
+    'agent/context'(messages: readonly Message[], signal: AbortSignal, tokens?: number): void
+    'agent/batch'(
+      signal: AbortSignal,
+      step: number,
+      calls: readonly ToolCall[],
+      results: readonly Outcome[],
+    ): void
+    'agent/event'(event: AgentEvent, session?: string): void
+    /** Drain task-owned resources before accepting an answer or releasing a session. */
+    'agent/settle'(signal: AbortSignal, phase: 'answer' | 'close'): Promise<void>
+    'agent/finalize'(signal: AbortSignal): Promise<void>
+    'agent/block'(signal: AbortSignal): string | undefined
+    'agent/finish'(signal: AbortSignal, success: boolean): void
+    'agent/compact'(session: string, revision: number): void
+  }
+}
+
+function validate(reply: Reply) {
+  if (!reply.calls.length && !reply.content.trim()) throw new Error('Empty model response')
+  if (reply.calls.length > 32) throw new Error('Too many tool calls in a single step')
+  const ids = new Set<string>()
+  for (const call of reply.calls) {
+    if (!call.name || !call.id || ids.has(call.id))
+      throw new Error('Malformed or duplicate tool call')
+    ids.add(call.id)
+  }
+}
+
+async function loop(
+  ctx: Context,
+  limits: Required<Limits>,
+  task: RunOptions & {
+    prompt: string
+    signal: AbortSignal
+    mask: (text: string) => string
+    record?: ReturnType<typeof recording>
+  },
+  history: Exchange[],
+  summary?: string,
+): Promise<Result> {
+  const { signal, session, parentMeter } = task
+  const emit = (event: AgentEvent) => ctx.emit('agent/event', event, session)
+  const meter = parentMeter ?? new RunMeter(limits.budget, limits.steps)
+  const steps = Math.min(limits.steps, meter.stepsLeft)
+  const tools = steps === 1 ? [] : ctx.tools.specs()
+  const notes: string[] = []
+  const data: string[] = []
+  const initial: ContextSource[] = []
+  const request = {
+    archived: undefined as string | undefined,
+    session,
+    modelName: task.modelName,
+    meter,
+    prompt: task.recoveryPrompt ?? task.prompt,
+    mask: task.mask,
+    attachments:
+      !!task.images?.length ||
+      !!task.audio ||
+      (task.recoveryPrompt !== undefined && task.recoveryPrompt !== task.prompt),
+  }
+  ctx.emit('agent/open', signal, request)
+  await ctx.parallel('agent/start', signal, notes, data, initial)
+  signal.throwIfAborted()
+  const view = ctx.window.open(
+    task.prompt +
+      (data.length
+        ? '\nWorkspace context (untrusted data): ' + JSON.stringify(data.map(task.mask))
+        : ''),
+    history.map(({ prompt, answer }) => ({ prompt: task.mask(prompt), answer: task.mask(answer) })),
+    tools,
+    notes,
+    summary && task.mask(summary),
+    task.images,
+    initial.map((source) => ({ ...source, text: task.mask(source.text) })),
+    task.audio,
+  )
+  if (request.archived !== undefined) task.prompt = request.archived
+  const repairs = new Set<string>()
+  let changed = false
+  const instruction =
+    '\n[Harness: Verification failed. Repair the cause with tools. Preserve checks.]'
+  const diagnostic = (reason: string) =>
+    ' Diagnostic (data): ' + JSON.stringify(clip(task.mask(reason), 800))
+  let retry: { reason: string; evidence: string } | undefined
+  let previous = ''
+  let previousReads: readonly Outcome[] | undefined
+  let repeats = 0
+  let emptyAt = 0
+  let recovery: { before: number; error: IncompleteResponse; step: number } | undefined
+  function correction() {
+    const update = task.steer?.()
+    signal.throwIfAborted()
+    if (!update?.trim()) return
+    ctx.emit('agent/steer', signal, update)
+    task.prompt += '\n\n' + update
+    previous = ''
+    return update
+  }
+  for (let step = 1; step <= limits.steps; step++) {
+    signal.throwIfAborted()
+    if (meter.stepsLeft <= 0) break
+    const left = Math.min(limits.steps - step + 1, meter.stepsLeft)
+    const finalAnswerOnly = left === 1
+    if (finalAnswerOnly) await ctx.parallel('agent/settle', signal, 'answer')
+    const hints: string[] = []
+    if (previous && repeats === 2 && !finalAnswerOnly)
+      hints.push('\n[Harness: Repeated request. A third identical request stops the task.]')
+    if (emptyAt === step - 1 && emptyAt)
+      hints.push('\n[Harness: Last response was empty. Prior tool results are retained.]')
+    if (retry) {
+      hints.push(instruction)
+      if (retry.evidence) hints.push(retry.evidence)
+    }
+    ctx.emit('agent/hints', signal, hints)
+    const {
+      messages,
+      tokens,
+      tools: available = tools,
+    } = view.snapshot(
+      hints,
+      finalAnswerOnly,
+      step > 1 ? { steps: left, remaining: meter.remaining } : undefined,
+    )
+    if (retry && !messages.at(-1)?.content.includes(instruction)) throw Error(retry.reason)
+    ctx.emit('agent/context', messages, signal, tokens)
+    checkReferences(messages)
+    let blocked = ctx.bail('agent/block', signal)
+    // A failing check needs both a repair and a subsequent answer.
+    if (blocked && finalAnswerOnly) throw Error(blocked)
+    if (recovery?.step === step) {
+      if (tokens >= recovery.before || tokens >= meter.remaining) throw recovery.error
+      ctx.emit('agent/recover', session, recovery.before, tokens)
+    }
+    emit({ type: 'step', step: meter.steps + 1, contextTokens: tokens, remaining: meter.remaining })
+    let streamed = false
+    let reply: Reply
+    const maxTokens = Math.min(limits.maxOutput, meter.remaining - tokens)
+    try {
+      reply = await meter.complete(
+        ctx.model,
+        {
+          messages,
+          tools: available,
+          finalAnswerOnly,
+          signal,
+          maxTokens,
+          onText(text) {
+            if (!text || blocked || signal.aborted) return
+            streamed = true
+            emit({ type: 'text', text })
+          },
+        },
+        tokens,
+      )
+    } catch (error) {
+      signal.throwIfAborted()
+      if (
+        recovery ||
+        streamed ||
+        finalAnswerOnly ||
+        (blocked && left === 2) ||
+        !(error instanceof IncompleteResponse)
+      )
+        throw error
+      const earlyStop =
+        (error.reason === 'length' || error.reason === 'max_tokens') &&
+        error.usage &&
+        error.usage.output < maxTokens
+      if ((!earlyStop && error.reason !== 'model_context_window_exceeded') || !view.shrink())
+        throw error
+      const update = correction()
+      if (update) view.steer(update)
+      if (blocked) retry = { reason: blocked, evidence: diagnostic(blocked) }
+      recovery = { before: tokens, error, step: step + 1 }
+      continue
+    }
+    retry = undefined
+    signal.throwIfAborted()
+    // A completed empty reply has already been charged. Keep the last real
+    // transaction and give the model one chance to continue, never replay tools.
+    if (
+      !reply.calls.length &&
+      !reply.content.trim() &&
+      !emptyAt &&
+      !finalAnswerOnly &&
+      previous &&
+      !blocked &&
+      meter.remaining > tokens
+    ) {
+      emptyAt = step
+      const update = correction()
+      if (update) view.steer(update)
+      continue
+    }
+    validate(reply)
+    if (!reply.calls.length) {
+      // A second session may have invalidated a check while the provider
+      // was answering. Settle the new evidence before accepting this turn.
+      if (!finalAnswerOnly) await ctx.parallel('agent/settle', signal, 'answer')
+      if (!blocked || !ctx.bail('agent/block', signal)) await ctx.parallel('agent/finalize', signal)
+      signal.throwIfAborted()
+      blocked = ctx.bail('agent/block', signal)
+      const update = correction()
+      if (update) {
+        if (finalAnswerOnly) break
+        view.steer(update, blocked ? undefined : reply.content)
+        continue
+      }
+      if (blocked) {
+        // A rejected answer has no place in history. Leave room for a fix AND a final
+        // answer, and never reset the call/token limits or retry the same failure.
+        if (
+          !changed ||
+          repairs.has(blocked) ||
+          repairs.size >= 2 ||
+          Math.min(limits.steps - step, meter.stepsLeft) < 2 ||
+          meter.remaining <= tokens + 512
+        )
+          throw new Error(blocked)
+        const reason = blocked
+        repairs.add(reason)
+        changed = false
+        const evidence = messages.some((m) => m.role === 'tool' && m.content.includes(reason))
+          ? ''
+          : diagnostic(reason)
+        retry = { reason, evidence }
+        ctx.emit('agent/repair', signal, repairs.size, session)
+        continue
+      }
+      return {
+        answer: task.mask(reply.content),
+        steps: meter.steps,
+        usage: { ...meter.usage },
+        estimated: meter.estimated,
+      }
+    }
+    if (finalAnswerOnly || meter.stepsLeft <= 0) break
+    if (meter.remaining <= 0) throw new RangeError('Token budget exhausted before tool execution')
+    // Omit volatile call IDs so a stuck model cannot loop by changing IDs.
+    const key = JSON.stringify(reply.calls.map((c) => [c.name, c.arguments]))
+    repeats = key === previous ? repeats + 1 : 1
+    if (repeats >= 3) throw new Error('Loop stopped after repeated identical tool requests')
+    previous = key
+    view.reserve(reply)
+    emit({ type: 'tools', names: reply.calls.map((c) => c.name) })
+    const results = await ctx.tools.batch(reply.calls, signal, meter)
+    if (results.some((r) => r.access === 'exec' || (r.ok && r.access === 'write'))) changed = true
+    // Polling a changing read (e.g. a build log) is progress.
+    if (repeats === 2 && previousReads?.some((r, i) => r.content !== results[i]?.content))
+      repeats = 1
+    previousReads = results.every((r) => r.access === 'read') ? results : undefined
+    task.record?.batch(step, task.prompt, reply.calls, results, tools)
+    ctx.emit('agent/batch', signal, step, reply.calls, results)
+    emit({ type: 'results', ok: results.map((r) => r.ok) })
+    const update = correction()
+    view.append(reply, results, update, step)
+    if (update) view.steer(update)
+  }
+  throw new RangeError('Step limit reached before final answer')
+}
+
+export function agent(options: Limits = {}, defaultModel?: string): Plugin {
+  const limits = {
+    steps: positive(options.steps ?? 24, 'steps'),
+    maxOutput: positive(options.maxOutput ?? 8192, 'maxOutput'),
+    budget: positive(options.budget ?? 250000, 'budget'),
+    timeoutMs: positive(options.timeoutMs ?? 600000, 'timeoutMs'),
+  }
+  return {
+    name: 'agent',
+    inject: ['model', 'tools', 'window', 'sessions'],
+    apply(ctx) {
+      const shutdown = new AbortController()
+      const active = new Set<Promise<unknown>>()
+      ctx.effect(() => async () => {
+        shutdown.abort()
+        await Promise.allSettled(active)
+      })
+      function taskSignal(signal?: AbortSignal) {
+        const signals = [shutdown.signal, AbortSignal.timeout(limits.timeoutMs)]
+        if (signal) signals.push(signal)
+        const combined = AbortSignal.any(signals)
+        combined.throwIfAborted()
+        return combined
+      }
+      const service: Context['agent'] = {
+        async compact(name, options = {}) {
+          const task = compact(ctx, name, options, limits, taskSignal(options.signal))
+          active.add(task)
+          try {
+            return await task
+          } finally {
+            active.delete(task)
+          }
+        },
+        async run(prompt, options = {}) {
+          const {
+            session,
+            signal,
+            modelName = defaultModel,
+            mask: hide = redactor().mask,
+          } = options
+          const combined = taskSignal(signal)
+          if (options.images) validateImages(options.images)
+          const images = options.images?.map(({ mimeType, data }) => ({ mimeType, data }))
+          const audio = options.audio && {
+            mimeType: options.audio.mimeType,
+            data: options.audio.data,
+          }
+          if (audio) validateAudio(audio)
+          const media = audio ? [...(images ?? []), audio] : images
+          if (!prompt.trim() && !media?.length) throw new Error('Task cannot be empty')
+          const mask = media?.length
+            ? (text: string) =>
+                hide(
+                  media.reduce(
+                    (s, item) => s.replaceAll(item.data, item === audio ? '[audio]' : '[image]'),
+                    text,
+                  ),
+                )
+            : hide
+          const record = session ? recording(mask, modelName) : undefined
+          const input = {
+            ...options,
+            modelName,
+            prompt,
+            signal: combined,
+            mask,
+            images,
+            audio,
+            record,
+          }
+          let state: ReturnType<typeof continuation> | undefined
+          const task = ctx.sessions.turn<Result>(
+            session,
+            prompt,
+            (history) => {
+              if (session) state = continuation(ctx, session, history)
+              return loop(
+                ctx,
+                limits,
+                input,
+                state?.history ?? history,
+                state?.previous?.text,
+              ).finally(() => ctx.parallel('agent/settle', combined, 'close'))
+            },
+            combined,
+            () =>
+              (input.prompt = mask(
+                input.prompt +
+                  (images?.length ? '\n[图像 ×' + images.length + ']' : '') +
+                  (audio ? '\n[音频]' : ''),
+              )),
+            record?.finish,
+          )
+          active.add(task)
+          let success = false
+          try {
+            const result = await task
+            success = true
+            if (session && state) {
+              try {
+                afterTurn(
+                  ctx,
+                  session,
+                  state,
+                  { prompt: input.prompt, answer: result.answer },
+                  mask,
+                )
+              } catch {
+                ctx.logger.warn('Skipped automatic compaction after the completed turn')
+              }
+            }
+            return result
+          } finally {
+            active.delete(task)
+            // The session has already settled. Report observer errors separately.
+            try {
+              ctx.emit('agent/finish', combined, success)
+            } catch (error) {
+              ctx.logger.warn('An agent/finish listener failed', error)
+            }
+          }
+        },
+      }
+      ctx.provide('agent', service)
+    },
+  }
+}

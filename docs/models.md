@@ -1,0 +1,59 @@
+# 模型接入
+
+在启动进程前通过密钥管理器或当前终端配置环境变量。请勿将真实密钥写进项目文件、命令参数或网址。
+
+| AICODE_PROVIDER | 密钥变量               | AICODE_MODEL                                     | 协议             |
+| --------------- | ---------------------- | ------------------------------------------------ | ---------------- |
+| deepseek        | DEEPSEEK_API_KEY       | 默认 `deepseek-flash`                            | Chat Completions |
+| openai          | OPENAI_API_KEY         | 必填，使用支持 Chat Completions 和工具调用的模型 | Chat Completions |
+| anthropic       | ANTHROPIC_API_KEY      | 默认 `claude-sonnet-5-5`                         | Messages         |
+| openrouter | OPENROUTER_API_KEY | 默认 `openrouter/auto-code`，可指定路由模型 | Chat Completions |
+| llama | AICODE_LLAMA_API_KEY，可省略 | 必填，另需 AICODE_LLAMA_URL | Chat Completions |
+| custom          | AICODE_API_KEY，可省略 | 必填，另需 AICODE_BASE_URL                       | Chat Completions |
+
+只配置一个官方密钥时可以省略 `AICODE_PROVIDER`。配置多个官方密钥时应明确指定供应商。如果未指定供应商且设置了 `AICODE_BASE_URL`，会选择 `custom`。自定义端点只会收到专用的 `AICODE_API_KEY`。具体模型可用性取决于账号，参考 [DeepSeek 模型列表](https://api-docs.deepseek.com/quick_start/pricing/) 和 [Claude 模型列表](https://platform.claude.com/docs/en/models/overview)。
+
+## 本地路由和登录
+
+- 用 `AICODE_LLAMA_URL=http://127.0.0.1:8080` 配置本机 [llama.cpp 路由器](https://github.com/ggml-org/llama.cpp/tree/master/tools/server)。限 IPv4 或 IPv6 回环地址及 localhost，可带 /v1。只使用专用的 `AICODE_LLAMA_API_KEY`。以其他服务启动时也可配置此地址。输入 `/llama` 选择操作，或用 `/llama list`、`/llama load 名称`、`/llama use 名称`、`/llama unload 名称`。推理请求禁用自动加载。卸载当前模型后须重新选择可用模型。
+- 对 OpenRouter 可使用 [OAuth PKCE](https://openrouter.ai/docs/guides/overview/auth/oauth)。输入 `/login openrouter --oauth`，按 C 可请求复制授权链接。在浏览器中检查账户、权限及费用限额，授权后回到终端按 Enter，在隐藏框中输入一次性授权码。不同路由可能将请求转交不同下游服务。
+- `/login deepseek --save`、`/login openrouter --oauth --save` 可在 Windows 用户账户下通过 DPAPI 加密保存。OpenAI、Anthropic 也支持 `--save` 保存 API 密钥。默认仅保存在内存。文件在 `%LOCALAPPDATA%\aicode-harness`。同账户进程仍有能力解密。保护失败时检查终端提示。
+- 新开 TUI 前显式设置 `AICODE_CREDENTIALS=windows` 和 `AICODE_PROVIDER` 才会恢复对应提供商的已保存密钥。环境密钥优先，`--setup` 忽略已保存密钥。普通 CLI、SDK、Web 和自定义网关不自动读取。使用 `/logout deepseek --forget` 停用并删除本机保存的密钥。服务端撤销需登录提供商账户操作。
+- 只想临时切换时省略 `--save`。模型选择器以 `提供商/模型名` 显示，例如 `openrouter/openrouter/auto-code`。切换提供商后，后续请求可能包含历史问答。
+
+## 自定义端点
+
+填写服务基址，如 `http://127.0.0.1:8000/v1`。客户端会追加 `/chat/completions`。带密钥的请求需要 HTTPS，例外为 `localhost`、`127.0.0.1` 和 `[::1]`。客户端拒绝重定向。模型会收到提示词、当前工具定义和已纳入上下文的工具输出，请选择可信端点。
+
+SDK 可用 `modelInfo()` 在本地检查配置并读取供应商与模型名。它不会发出网络请求，也无法证明密钥有效或账号具有访问权限。`modelFromEnv()` 读取同一套配置。
+
+```ts
+import { anthropicModel, chatModel, modelInfo } from 'aicode-harness'
+
+const selected = modelInfo()
+const messages = anthropicModel({
+  model: 'claude-sonnet-5-5',
+  apiKey: process.env.ANTHROPIC_API_KEY,
+})
+const local = chatModel({
+  model: 'local-model',
+  baseURL: 'http://127.0.0.1:8000/v1',
+  stream: false,
+})
+```
+
+SDK 的 `anthropicModel` 接受自定义 `baseURL`，默认值是 `https://api.anthropic.com/v1`。客户端会追加 `/messages`，使用 [Messages 协议版本](https://platform.claude.com/docs/en/api/versioning) `2026-10-21`。正文和签名思考块按供应商格式回传。只把正文送入 `onText`。工具返回值合并到紧随助手消息的一条用户消息中，遵循 [Claude 工具调用协议](https://platform.claude.com/docs/en/agents-and-tools/tool-use/handle-tool-calls)。支持文本、本地工具与用户图像附件。视觉能力和推理档位取决于所选模型。[终端操作](terminal.md)介绍模型选择、临时登录和附件限制。
+
+## 用量与故障
+
+- `usage.input` 包含从缓存读入的 token。Messages 的输入总量还包含写入缓存的 token。`usage.cached` 是已命中的子集。不要将它再次加到输入总量上。
+- [DeepSeek 思考模式](https://api-docs.deepseek.com/guides/thinking_mode/)在有工具定义时需要回传保留轮次的 `reasoning_content`。扩展请勿记录完整模型报文或推理字段。
+- 两种适配器默认启用流式输出，接受 JSON 响应。每次请求默认限时 300 秒，可用 SDK 的 `timeoutMs` 调整。仅在收到成功响应前对临时网络故障或可重试状态最多重试两次。流中断或达到模型输出上限时停止当前请求，不会执行残缺的工具调用。
+
+## 上下文超限恢复
+
+从第二轮工具请求起，窗口占用达到约 80%、剩余 Token 低于当前输入估算的两倍，或只剩两次请求时，运行器会在有空间的情况下附上短用量提示。剩余量包含即将发出的请求。首轮和最终只回答的请求不额外添加此提示。
+
+遇到明确的上下文超限错误，或服务端报告长度截断且实际输出低于申请上限时，运行器会尝试缩短历史、去掉可选附件并按完整批次淘汰旧工具记录。当前请求、用户纠偏和生效的检查点保留。淘汰的写入和失败只保留有限的操作摘要，必要时仍须重读文件。
+
+每个任务只给一次重试机会。已流出可见正文、最后一步、没有空间可回收、估算输入没有变小或预算不足时停止。重试不重放工具，已经消耗的调用和 Token 不会退回。失败请求缺少用量报告时，按估算输入加申请的输出上限保守扣减。SDK 事件 `agent/recover` 和命令行 `--json` 的 `recover` 事件提供缩减前后的输入估算。

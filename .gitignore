@@ -1,0 +1,9 @@
+node_modules/
+dist/
+coverage/
+.aicode/
+.env
+.env.*
+*.log
+*.tsbuildinfo
+release/

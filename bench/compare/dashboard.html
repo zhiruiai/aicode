@@ -1,0 +1,712 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'"
+    />
+    <title>AICode · 配对评测</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      :root {
+        --a: #05766c;
+        --p: #5457b1;
+        --ink: #162f39;
+        --mute: #536c76;
+        --line: #dbe4e5;
+        --bg: #f3f6f5;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--ink);
+        font:
+          15px/1.62 system-ui,
+          'Microsoft YaHei',
+          sans-serif;
+        font-variant-numeric: tabular-nums;
+      }
+      main {
+        max-width: 1110px;
+        margin: auto;
+        padding: 54px 30px 64px;
+      }
+      header,
+      .controls,
+      .stat,
+      .key,
+      .row,
+      .legend,
+      footer {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 12px;
+      }
+      header,
+      .controls,
+      .row,
+      footer {
+        justify-content: space-between;
+      }
+      h1,
+      h2,
+      p {
+        margin: 0;
+      }
+      h1 {
+        font-size: clamp(27px, 4vw, 40px);
+        letter-spacing: -1px;
+      }
+      h2 {
+        font-size: 20px;
+      }
+      #info,
+      small,
+      footer,
+      .muted,
+      span,
+      label {
+        color: var(--mute);
+      }
+      small {
+        font-size: 13px;
+      }
+      .key,
+      .legend {
+        font-size: 14px;
+        font-weight: 600;
+      }
+      .a {
+        color: var(--a);
+      }
+      .p {
+        color: var(--p);
+      }
+      .key b::before {
+        content: '';
+        display: inline-block;
+        width: 10px;
+        height: 10px;
+        background: currentColor;
+        margin-right: 7px;
+        border-radius: 3px;
+      }
+      section {
+        margin-top: 26px;
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 12px;
+      }
+      article,
+      .panel {
+        background: #fff;
+        border: 1px solid var(--line);
+        border-radius: 14px;
+        padding: 20px;
+      }
+      .stat {
+        gap: 7px;
+        margin-top: 10px;
+        line-height: 1.2;
+        justify-content: space-between;
+      }
+      .stat strong {
+        font-size: clamp(18px, 2.3vw, 24px);
+        letter-spacing: -0.5px;
+      }
+      p {
+        overflow-wrap: anywhere;
+      }
+      .track {
+        display: flex;
+        gap: 2px;
+        overflow: hidden;
+        border-radius: 6px;
+        height: 14px;
+        margin: 18px 0 11px;
+      }
+      .track i {
+        background: currentColor;
+      }
+      .both {
+        color: #5c7986;
+      }
+      .neither {
+        color: #d3dbde;
+      }
+      .legend {
+        justify-content: space-between;
+        margin-bottom: 17px;
+      }
+      #info {
+        text-wrap: balance;
+      }
+      #goal {
+        padding: 14px 2px 0;
+        font-size: 14px;
+      }
+      #shared {
+        border-top: 1px solid var(--line);
+        padding-top: 14px;
+      }
+      .progress {
+        display: grid;
+        grid-template-columns: 1.4fr repeat(6, 1fr);
+        align-items: center;
+        gap: 10px;
+        padding: 12px 0;
+        border-bottom: 1px solid var(--line);
+      }
+      .progress b {
+        overflow-wrap: anywhere;
+      }
+      .progress strong,
+      .progress small {
+        display: block;
+        text-align: center;
+      }
+      .progress strong {
+        font-size: 21px;
+        line-height: 1.35;
+      }
+      #changes p {
+        font-size: 13px;
+        margin-top: 12px;
+      }
+      label {
+        font-size: 13px;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+      select,
+      input {
+        font: inherit;
+        font-size: 14px;
+        border: 1px solid #b8cace;
+        color: var(--ink);
+        background: white;
+        border-radius: 7px;
+        height: 37px;
+        padding: 4px 9px;
+        max-width: 152px;
+      }
+      .controls {
+        justify-content: flex-start;
+        gap: 9px;
+        margin: 16px 0;
+      }
+      .controls input {
+        margin-left: auto;
+      }
+      @media (min-width: 881px) {
+        .stat {
+          flex-direction: column;
+          align-items: flex-start;
+          gap: 4px;
+        }
+      }
+      .table {
+        overflow: auto;
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 14px;
+        white-space: nowrap;
+      }
+      th,
+      td {
+        padding: 9px 8px;
+        text-align: right;
+        border-bottom: 1px solid #e5ebeb;
+      }
+      th {
+        font-size: 13px;
+        background: #f5f8f7;
+      }
+      th:first-child,
+      td:first-child {
+        text-align: left;
+      }
+      tbody tr:hover {
+        background: #f8faf9;
+      }
+      td:first-child {
+        font-family: ui-monospace, Consolas, monospace;
+        font-weight: 600;
+      }
+      details summary {
+        cursor: pointer;
+        font-size: 13px;
+      }
+      details small {
+        white-space: normal;
+        overflow-wrap: anywhere;
+      }
+      .bad {
+        color: #a34316;
+      }
+      .first {
+        display: block;
+        white-space: normal;
+      }
+      .bars {
+        width: 26%;
+      }
+      .bars i {
+        display: block;
+        background: currentColor;
+        height: 6px;
+        border-radius: 3px;
+        margin: 3px 0;
+      }
+      footer {
+        font-size: 13px;
+        margin-top: 18px;
+      }
+      @media (max-width: 880px) {
+        .progress {
+          grid-template-columns: repeat(3, minmax(0, 1fr));
+          gap: 8px;
+        }
+        .progress b {
+          grid-column: 1 / -1;
+        }
+        .grid {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+        .controls input {
+          margin-left: 0;
+        }
+        .stat strong {
+          font-size: 24px;
+        }
+      }
+      @media (max-width: 570px) {
+        main {
+          padding: 22px 12px;
+        }
+        .panel,
+        article {
+          padding: 13px;
+        }
+        .grid {
+          gap: 8px;
+        }
+        .stat strong {
+          font-size: 18px;
+        }
+        .stat {
+          font-size: 12px;
+          gap: 4px;
+        }
+        .bars {
+          display: none;
+        }
+        table {
+          font-size: 12px;
+        }
+        th,
+        td {
+          padding: 8px 4px;
+        }
+        td:first-child {
+          white-space: normal;
+          overflow-wrap: anywhere;
+          min-width: 70px;
+        }
+        .legend {
+          gap: 7px 12px;
+        }
+        .controls {
+          gap: 7px;
+        }
+        input,
+        select {
+          max-width: 128px;
+        }
+        section {
+          margin-top: 16px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <div>
+          <h1 id="title"></h1>
+          <p id="info"></p>
+        </div>
+        <div class="key" id="key"></div>
+      </header>
+      <section class="grid" id="metrics" aria-label="整批结果"></section>
+      <p id="goal"></p>
+      <p id="missing" class="muted" hidden></p>
+      <p id="attachments" class="muted" hidden></p>
+      <section id="changes" class="panel" hidden>
+        <div class="row">
+          <h2>从首改到交付</h2>
+          <small>按尝试次数统计，各项可能重叠</small>
+        </div>
+        <div id="progress"></div>
+        <p class="muted">
+          首次写入成功后，等同批工具执行完再取样。首改未通过、最终通过的任务计入后续修复。首改通过后未交付也计入转失败。首批中断表示文件有变动或异常，但没能取得首改成绩。
+        </p>
+      </section>
+      <section class="panel">
+        <div class="row">
+          <h2>同题同轮结果</h2>
+          <small id="size"></small>
+        </div>
+        <div class="track" id="track" aria-hidden="true"></div>
+        <div class="legend key" id="legend"></div>
+        <p id="shared"></p>
+      </section>
+      <section class="panel">
+        <div class="row">
+          <h2>逐题核对</h2>
+          <small id="count" aria-live="polite"></small>
+        </div>
+        <div class="controls">
+          <label
+            >轮次<select id="round">
+              <option value="">全部轮次</option>
+            </select></label
+          >
+          <label
+            >结果<select id="outcome">
+              <option value="">全部结果</option>
+            </select></label
+          >
+          <label hidden id="stageLabel"
+            >任一版<select id="stage">
+              <option value="">全部进展</option>
+            </select></label
+          >
+          <label
+            >对比<select id="measure">
+              <option value="tokens">总 Token</option>
+              <option value="requests">请求数</option>
+              <option value="ms">耗时（秒）</option>
+              <option value="input">输入 Token</option>
+              <option value="output">输出 Token</option>
+            </select></label
+          >
+          <input type="search" id="query" aria-label="按任务名称筛选" placeholder="筛选任务名称" />
+        </div>
+        <div class="table">
+          <table aria-label="每行是一对独立尝试">
+            <thead>
+              <tr>
+                <th>任务</th>
+                <th>轮次</th>
+                <th class="a" id="left"></th>
+                <th class="bars" id="caption"></th>
+                <th class="p" id="right"></th>
+              </tr>
+            </thead>
+            <tbody id="details"></tbody>
+          </table>
+        </div>
+      </section>
+      <footer>
+        <p>
+          每次成功的 Token
+          为整批用量除以通过次数，包含失败开销。累计耗时为各次尝试的时间之和。结果筛选只影响逐题表。
+        </p>
+        <p id="method"></p>
+      </footer>
+    </main>
+    <script id="records" type="application/aicode-data">
+      <!--PAIRS-->
+    </script>
+    <script>
+      const { summary: s, pairs } = JSON.parse(document.getElementById('records').textContent)
+      const $ = (id) => document.getElementById(id)
+      function add(parent, tag, text = '', cls = '') {
+        const el = document.createElement(tag)
+        el.className = cls
+        el.textContent = text
+        parent.append(el)
+        return el
+      }
+      const fmt = (value) => (value === null ? '—' : Math.round(value).toLocaleString('en-US'))
+      const seconds = (ms) => (ms / 1000).toFixed(1)
+      const usage = (r) => (r.unmetered ? '≥' : '') + fmt(r.tokens)
+      const versions = s.comparison === 'aicode-versions'
+      const [left, right] = versions ? ['current', 'baseline'] : ['focus', 'pi']
+      const [a, b] = versions ? ['当前版', '基线版'] : ['AICode', 'Pi']
+      const sides = [
+        [left, a, 'a'],
+        [right, b, 'p'],
+      ]
+      document.title = $('title').textContent = versions
+        ? 'AICode SDK 版本对照'
+        : 'AICode 与 Pi 配对评测'
+      $('left').textContent = a
+      $('right').textContent = b
+      for (const [id, name, cls] of sides)
+        add($('key'), 'b', versions ? name + ' ' + s[id].version : name, cls)
+      $('info').textContent = [
+        pairs[0][left].model || '历史模型未标记',
+        s.tasks + ' 题 × ' + s.rounds + ' 轮',
+        s.jobs + ' 组并发',
+        s.planMatched ? '计划完整' : '历史计划未核实',
+      ].join('  ·  ')
+      for (const [label, get] of [
+        [versions ? '最终通过次数' : '通过次数', (r) => r.passed + ' / ' + s.pairs],
+        versions
+          ? ['模型请求次数', (r) => fmt(r.requests)]
+          : ['每次成功 Token', (r) => fmt(r.tokensPerSuccess)],
+        ['累计 Token', usage],
+        ['累计耗时（秒）', (r) => seconds(r.ms)],
+      ]) {
+        const card = add($('metrics'), 'article')
+        add(card, 'span', label)
+        for (const [id, name, cls] of sides) {
+          const line = add(card, 'div', '', 'stat ' + cls)
+          add(line, 'b', name)
+          add(line, 'strong', get(s[id]))
+        }
+      }
+      const diff = (v, positive, negative, unit) => {
+        if (v === null) return '无法比较'
+        if (!v) return '持平'
+        return (v > 0 ? positive : negative) + ' ' + Math.abs(v).toFixed(1) + unit
+      }
+      const wins = (r) => r.status === 'passed'
+      const interrupted = (r) => r.firstEdit === null && (r.changed || r.status === 'files')
+      const stages = [
+        ['firstEditPassed', '首改通过', (r) => r.firstEdit === 'passed'],
+        ['repaired', '后续修复', (r) => r.firstEdit && r.firstEdit !== 'passed' && wins(r)],
+        ['lostAfterPass', '转失败', (r) => r.firstEdit === 'passed' && !wins(r)],
+        ['noEdit', '未改', (r) => r.firstEdit === null && !interrupted(r)],
+        ['interrupted', '首批中断', interrupted],
+        ['passed', '最终通过', wins],
+      ]
+      if (versions) {
+        $('changes').hidden = $('stageLabel').hidden = false
+        for (const [key, label] of stages) $('stage').add(new Option(label, key))
+        $('measure').add(new Option('首改请求号', 'firstEditRequest'))
+        $('measure').value = 'requests'
+        for (const [id, name, cls] of sides) {
+          const line = add($('progress'), 'div', '', 'progress ' + cls)
+          add(line, 'b', name + ' ' + s[id].version)
+          for (const [key, label] of stages) {
+            const metric = add(line, 'div')
+            add(metric, 'small', label)
+            add(metric, 'strong', fmt(s[id][key]))
+          }
+        }
+        const gain = (key) =>
+          diff((100 * (s[left][key] - s[right][key])) / s.pairs, '高', '低', ' 个百分点')
+        $('goal').textContent =
+          '与基线版相比，当前版首改通过率' +
+          gain('firstEditPassed') +
+          '，最终通过率' +
+          gain('passed') +
+          '。每次成功的 Token 为 ' +
+          fmt(s.current.tokensPerSuccess) +
+          '（当前版）和 ' +
+          fmt(s.baseline.tokensPerSuccess) +
+          '（基线版）。'
+        $('method').textContent =
+          '两项通过率均以全部尝试为分母。首改旁的 # 表示完成首改的请求序号，包括重试。结果按最终状态筛选，进展筛选匹配任一版本。'
+      } else {
+        $('goal').textContent =
+          '与 Pi 相比，AICode 通过率' +
+          diff(s.passGainPp, '高', '低', ' 个百分点') +
+          '，累计耗时' +
+          diff(s.timeSavingsPct, '少', '多', '%') +
+          '。每次成功的 Token ' +
+          diff(s.tokenSavingsPct, '少', '多', '%') +
+          '。' +
+          (s.developmentGate ? '三项指标达标。' : '三项指标未同时达标。') +
+          (s.sampleFloorMet ? '样本量达标。' : '样本量不足。')
+        $('method').textContent =
+          '开发目标为通过率领先至少 10 个百分点，每次成功 Token 至少节省 20%，累计耗时至少缩短 15%。样本目标为至少 30 题、每题至少 3 轮。'
+      }
+      const missing = s[left].unmetered + s[right].unmetered
+      const lines = []
+      for (const [id, name] of sides) {
+        const r = s[id]
+        if (r.attemptsWithRepoMap !== undefined)
+          lines.push(
+            name +
+              ' 在 ' +
+              fmt(r.mapEligibleAttempts ?? s.pairs) +
+              ' 次导航尝试中有 ' +
+              fmt(r.attemptsWithRepoMap) +
+              ' 次随首个请求发送仓库地图。',
+          )
+        if (r.focusedFiles || (r.focusedFiles === 0 && r.attemptsWithRepoMap === undefined)) {
+          lines.push(
+            name +
+              ' 共附加 ' +
+              fmt(r.focusedFiles) +
+              ' 份文件，有 ' +
+              fmt(r.attemptsWithFocusReads) +
+              ' 次尝试在首次写入前重读同版附件，共 ' +
+              fmt(r.focusReadsBeforeWrite) +
+              ' 次读取。',
+          )
+        }
+      }
+      if (lines.length) {
+        $('attachments').textContent =
+          lines.join('') +
+          (sides.some(([id]) => s[id].focusReadsBeforeWrite) ? '同一请求可包含多次读取。' : '')
+        $('attachments').hidden = false
+      }
+      if (missing) {
+        $('missing').hidden = false
+        $('missing').textContent =
+          missing +
+          ' 次请求未返回用量（' +
+          a +
+          ' ' +
+          s[left].unmetered +
+          ' 次，' +
+          b +
+          ' ' +
+          s[right].unmetered +
+          ' 次）。≥ 表示已知下限，缺少用量时不计算每次成功的 Token。'
+      }
+      $('size').textContent =
+        s.pairs + ' 对 · ' + s[left].requests + ' / ' + s[right].requests + ' 次请求'
+      const categories = [
+        ['both', '双方通过', 'both'],
+        [left + 'Only', '仅' + (versions ? a : ' ' + a + ' ') + '通过', 'a'],
+        [right + 'Only', '仅' + (versions ? b : ' ' + b + ' ') + '通过', 'p'],
+        ['neither', '双方未过', 'neither'],
+      ]
+      for (const [key, label, cls] of categories) {
+        const count = s.outcomes[key]
+        if (count) add($('track'), 'i', '', cls).style.flex = count
+        add($('legend'), 'b', label + ' ' + count, cls === 'neither' ? 'muted' : cls)
+        $('outcome').add(new Option(label, key))
+      }
+      const describe = (r) =>
+        [usage(r) + ' Token', r.requests + ' 次请求', seconds(r.ms) + ' 秒'].join('、')
+      $('shared').textContent = s.outcomes.both
+        ? '只看双方都通过的 ' +
+          s.outcomes.both +
+          ' 对，' +
+          a +
+          ' 合计 ' +
+          describe(s.shared[left]) +
+          '。' +
+          b +
+          ' 合计 ' +
+          describe(s.shared[right]) +
+          '。'
+        : '没有双方均通过的样本。'
+      for (let i = 1; i <= s.rounds; i++) $('round').add(new Option('第 ' + i + ' 轮', String(i)))
+      const statuses = {
+        passed: '通过',
+        files: '文件错误',
+        agent: '未完成',
+        assertions: '断言失败',
+      }
+      const locationNames = {
+        agent: '任务',
+        workspace: '文件',
+        checks: '验收',
+        protected: '受保护文件',
+        source: '源码',
+        compiler: '编译器',
+      }
+      const category = (p) =>
+        wins(p[left])
+          ? wins(p[right])
+            ? 'both'
+            : left + 'Only'
+          : wins(p[right])
+            ? right + 'Only'
+            : 'neither'
+      pairs.sort(
+        (a, b) => a[left].task.localeCompare(b[left].task) || a[left].round - b[left].round,
+      )
+      function draw() {
+        const key = $('measure').value
+        const matches = stages.find(([id]) => id === $('stage').value)?.[2]
+        const query = $('query').value.trim().toLowerCase()
+        const rows = pairs.filter(
+          (p) =>
+            (!$('round').value || p[left].round === +$('round').value) &&
+            (!$('outcome').value || category(p) === $('outcome').value) &&
+            (!matches || matches(p[left]) || matches(p[right])) &&
+            p[left].task.toLowerCase().includes(query),
+        )
+        $('count').textContent = rows.length + ' / ' + s.pairs + ' 对'
+        $('caption').textContent = $('measure').selectedOptions[0].text
+        const value = (r) => (key === 'tokens' ? r.input + r.output : r[key])
+        const known = (r) =>
+          !r.unmetered || key === 'ms' || key === 'requests' || key === 'firstEditRequest'
+        let max = 1
+        for (const p of rows)
+          for (const r of [p[left], p[right]]) if (known(r)) max = Math.max(max, value(r))
+        $('details').replaceChildren()
+        for (const p of rows) {
+          const tr = add($('details'), 'tr')
+          add(tr, 'td', p[left].task)
+          add(tr, 'td', p[left].round)
+          function cell(r, cls) {
+            const number = key === 'ms' ? seconds(value(r)) : (known(r) ? '' : '≥') + fmt(value(r))
+            const el = add(tr, 'td', number, cls)
+            if (versions) {
+              const first = r.firstEdit
+                ? '首改 #' + r.firstEditRequest + ' · ' + statuses[r.firstEdit]
+                : interrupted(r)
+                  ? '首批中断'
+                  : '未改'
+              add(el, 'small', first, 'first')
+            } else if (r.repoMapSent !== undefined)
+              add(el, 'small', r.repoMapSent ? '已附地图' : '未附地图', 'first')
+            else add(el, 'br')
+            const diagnostics = r.diagnostics?.filter((d) => d.code) ?? []
+            const reason = r.denied
+              ? '超出请求上限'
+              : r.incomplete === 'timeout'
+                ? '超时'
+                : r.diagnostics?.some((d) => d.location === 'protected')
+                  ? '改动受保护文件'
+                  : statuses[r.status]
+            const final = versions ? '最终 · ' : ''
+            if (!diagnostics.length) add(el, 'small', final + reason, wins(r) ? cls : 'bad')
+            else {
+              const expand = add(el, 'details', '', 'bad')
+              add(expand, 'summary', final + 'TS' + diagnostics[0].code)
+              for (const d of diagnostics) {
+                add(expand, 'small', locationNames[d.location] + ' TS' + d.code + ' ×' + d.count)
+                add(expand, 'br')
+              }
+            }
+          }
+          cell(p[left], 'a')
+          const bars = add(tr, 'td', '', 'bars')
+          for (const [id, , cls] of sides) {
+            const r = p[id]
+            add(bars, 'i', '', cls).style.width = (known(r) ? (100 * value(r)) / max : 0) + '%'
+          }
+          cell(p[right], 'p')
+        }
+      }
+      for (const id of ['round', 'outcome', 'stage', 'measure', 'query']) $(id).oninput = draw
+      draw()
+    </script>
+  </body>
+</html>

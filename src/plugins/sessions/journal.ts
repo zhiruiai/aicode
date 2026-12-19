@@ -1,0 +1,119 @@
+import type { DatabaseSync } from 'node:sqlite'
+import { summarize } from './usage.ts'
+import { piSource, type PiSource } from './pi.ts'
+import { nodes, type Operation, type Details } from './records.ts'
+
+export function journal(db: DatabaseSync) {
+  db.exec(`CREATE TABLE IF NOT EXISTS tool_pairs(
+    node INTEGER,revision INTEGER,position INTEGER,payload TEXT NOT NULL,
+    PRIMARY KEY(node,revision,position)
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS turn_usage(
+    node INTEGER,revision INTEGER,model TEXT,input INTEGER NOT NULL,
+    output INTEGER NOT NULL,cached INTEGER NOT NULL,estimated INTEGER NOT NULL,
+    PRIMARY KEY(node,revision)
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS pi_sources(
+    node INTEGER PRIMARY KEY REFERENCES session_nodes(id),id TEXT NOT NULL,cwd TEXT NOT NULL
+  ) STRICT`)
+  const source = db.prepare('SELECT id,cwd FROM pi_sources WHERE node=?')
+  const copySource = db.prepare(
+    'INSERT INTO pi_sources SELECT ?,id,cwd FROM pi_sources WHERE node=?',
+  )
+  const append = db.prepare('INSERT INTO tool_pairs VALUES(?,?,?,?)')
+  const charge = db.prepare('INSERT INTO turn_usage VALUES(?,?,?,?,?,?,?)')
+  const loadUsage = db.prepare('SELECT * FROM turn_usage WHERE node=? AND revision=?')
+  const read = db.prepare(
+    'SELECT payload FROM tool_pairs WHERE node=? AND revision=? ORDER BY position',
+  )
+  const counts = db.prepare(`SELECT revision,count(*) AS count FROM tool_pairs
+    WHERE node=? AND revision>? AND revision<=? GROUP BY revision`)
+  const copyPairs = db.prepare(
+    'INSERT INTO tool_pairs SELECT ?,revision,position,payload FROM tool_pairs WHERE node=? AND revision<=?',
+  )
+  const copyUsage = db.prepare(
+    'INSERT INTO turn_usage SELECT ?,revision,model,input,output,cached,estimated FROM turn_usage WHERE node=? AND revision<=?',
+  )
+  const totals = db.prepare(
+    'SELECT model,count(*) AS turns,total(input) AS input,total(output) AS output,total(cached) AS cached,max(estimated) AS estimated FROM turn_usage WHERE node=? GROUP BY model',
+  )
+  function pairs(id: number, revision: number): Operation[] {
+    return read.all(id, revision).map((row) => JSON.parse(String(row.payload)))
+  }
+  return {
+    source(id: number): PiSource | undefined {
+      const row = source.get(id)
+      if (row) return { id: String(row.id), cwd: String(row.cwd) }
+      return undefined
+    },
+    setSource(id: number, value: PiSource) {
+      const origin = piSource.safeParse(value)
+      if (!origin.success) throw Error('Invalid Pi session origin')
+      db.prepare('INSERT INTO pi_sources VALUES(?,?,?)').run(id, origin.data.id, origin.data.cwd)
+    },
+    read(id: number, revision: number): Details {
+      const data: Details = {}
+      const operations = pairs(id, revision)
+      if (operations.length) data.operations = operations
+      const row = loadUsage.get(id, revision)
+      if (row) {
+        data.usage = {
+          input: Number(row.input),
+          output: Number(row.output),
+          cached: Number(row.cached),
+          estimated: !!row.estimated,
+        }
+        if (row.model) data.usage.model = String(row.model)
+      }
+      return data
+    },
+    save(id: number, revision: number, data: Details) {
+      const { usage, operations } = data
+      if (usage)
+        charge.run(
+          id,
+          revision,
+          usage.model ?? null,
+          usage.input,
+          usage.output,
+          usage.cached,
+          Number(usage.estimated),
+        )
+      if (operations)
+        for (const [position, pair] of operations.entries())
+          append.run(id, revision, position, JSON.stringify(pair))
+    },
+    nodes: (id: number, revision: number) => nodes(pairs(id, revision)),
+    counts(id: number, offset: number, limit: number) {
+      return new Map(
+        counts
+          .all(id, offset, offset + limit)
+          .map((row) => [Number(row.revision), Number(row.count)]),
+      )
+    },
+    copy(source: number, target: number, end: number) {
+      copySource.run(target, source)
+      copyPairs.run(target, source, end)
+      copyUsage.run(target, source, end)
+    },
+    cut(id: number, revision: number, index: number) {
+      const all = pairs(id, revision)
+      const selected = nodes(all)[index]
+      if (!Number.isSafeInteger(index) || !selected) throw Error('Unknown tool node')
+      // A parallel batch is a single transaction. Never copy an unmatched call.
+      const step = selected.kind === 'call' ? selected.step - 1 : selected.step
+      const operations = all.filter((op) => op.step <= step)
+      const promptEnd = all[selected.pair - 1]!.promptEnd
+      const answer =
+        '[历史工具步骤，未生成最终回复] ' +
+        operations
+          .slice(-16)
+          .map((op) => op.name + (op.ok ? ' ✓' : ' ×'))
+          .join(' · ')
+      return { operations, promptEnd, answer, selected }
+    },
+    usage(id: number) {
+      return summarize(totals.all(id))
+    },
+  }
+}

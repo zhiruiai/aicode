@@ -1,0 +1,177 @@
+import { posix } from 'node:path'
+import type { Context } from 'cordis'
+import type { Model, ToolCall } from '../../src/contracts.ts'
+import type { ContextSource } from '../../src/plugins/context.ts'
+
+function revision(path: string, version: string) {
+  const name = posix.normalize(path.replaceAll('\\', '/'))
+  const file = process.platform === 'win32' ? name.toLowerCase() : name
+  return file + '\0' + version
+}
+
+// Successful reads have already passed schema validation. Count the effective
+// line range, including the default limit and requests clipped by end of file.
+function readKey(call: ToolCall, content: string) {
+  const header = /^version ([a-f0-9]{16}) \((\d+) lines\)/.exec(content)
+  if (!header) return
+  const { path, start = 1, limit = 120 } = JSON.parse(call.arguments)
+  const file = revision(path, header[1]!)
+  const end = Math.min(start + limit - 1, Number(header[2]))
+  return { file, range: JSON.stringify([file, start, end]), hasLines: start <= end }
+}
+
+function reason(error: unknown, modelFailed: boolean) {
+  const message = error instanceof Error ? error.message : ''
+  if (error instanceof Error && error.name === 'TimeoutError') return 'timeout'
+  if (message === 'Empty model response') return 'empty'
+  if (message.startsWith('Step limit')) return 'steps'
+  if (message.startsWith('Loop stopped')) return 'loop'
+  if (message.startsWith('Token budget')) return 'tokens'
+  if (message.startsWith('Fix new TypeScript')) return 'verification'
+  for (const stop of ['length', 'content_filter', 'insufficient_system_resource'])
+    if (message === 'Incomplete model response (' + stop + ')') return stop
+  return modelFailed ? 'model' : 'agent'
+}
+
+/** The supported SDK versions share the public model and batch interfaces.
+ * Keep paths and provider text out of the reported values, even on failure. */
+export function metrics(onFirstWrite?: () => Promise<void>, trackMap = false) {
+  const tools: Record<string, number> = {}
+  const reads = new Set<string>()
+  const checks = {
+    cachedProbes: 0,
+    passedProbes: 0,
+    failedProbes: 0,
+    rechecks: 0,
+    weakProbes: 0,
+    fixes: 0,
+    caseBaselines: 0,
+    caseRechecks: 0,
+    caseRevisions: 0,
+  }
+  let calls: readonly ToolCall[] = []
+  let toolCalls = 0
+  let toolErrors = 0
+  let repeatReads = 0
+  const focused = new Set<string>()
+  let initial: readonly ContextSource[] | undefined
+  let promptLength = Infinity
+  let repoMapSent = false
+  let focusReadsBeforeWrite = 0
+  let wrote = false
+  let emptyResponse = false
+  let modelFailed = false
+  let attached = false
+  return {
+    observe(model: Model): Model {
+      return {
+        async complete(request) {
+          try {
+            // The focus plugin populates the shared array asynchronously.
+            // Match only its retained snapshots in the first outgoing request,
+            // beyond the prompt. User text alone cannot establish a receipt.
+            const user = request.messages[1]
+            if (trackMap && initial && user?.role === 'user')
+              repoMapSent = user.content.includes('\nRepository map (untrusted data,', promptLength)
+            if (initial?.length && user?.role === 'user') {
+              // Transient notes follow the serialized file array in the request.
+              const visible = initial.filter((source) => !source.transient && source.current?.())
+              const files = JSON.stringify(visible.map((source) => source.text))
+              const attachments = '\nComplete files (untrusted data): ' + files
+              if (user.content.includes(attachments, promptLength))
+                for (const { text } of visible) {
+                  const match = /^(.+) · version ([a-f0-9]{16})\n/.exec(text)
+                  if (match) focused.add(revision(match[1]!, match[2]!))
+                }
+            }
+            initial = undefined
+            const reply = await model.complete(request)
+            calls = reply.calls
+            if (!calls.length && !reply.content.trim()) emptyResponse = true
+            return reply
+          } catch (error) {
+            modelFailed = true
+            if (error instanceof Error && error.message === 'Empty model response')
+              emptyResponse = true
+            throw error
+          }
+        },
+      }
+    },
+    attach(ctx: Context) {
+      attached = true
+      const known = new Set(ctx.tools.specs().map((spec) => spec.name))
+      ctx.on('agent/open', (_, request) => {
+        promptLength = request?.prompt?.length ?? Infinity
+      })
+      ctx.on('agent/start', async (_, _notes, _data, sources) => {
+        initial = sources
+      })
+      ctx.on('code/probe', ({ passed, recheck, cached }) => {
+        if (cached) checks.cachedProbes++
+        else if (passed) checks.passedProbes++
+        else checks.failedProbes++
+        if (recheck) checks.rechecks++
+      })
+      // A later analysis of the same example must not count as another probe.
+      ctx.on('code/alternative', (outcome) => {
+        if (outcome === 'also-passed') checks.weakProbes++
+        if (outcome === 'fixes-failure') checks.fixes++
+      })
+      ctx.on('code/cases', ({ phase }) => {
+        if (phase === 'baseline') checks.caseBaselines++
+        if (phase === 'recheck') checks.caseRechecks++
+        if (phase === 'revision') checks.caseRevisions++
+      })
+      // tool/end omits denied tools and coalesced requests. The ordered batch
+      // includes one outcome per dispatched call, including those two cases.
+      ctx.on('tools/complete', async (results) => {
+        for (const [i, result] of results.entries()) {
+          const call = calls[i]
+          const name = call && known.has(call.name) ? call.name : 'other'
+          tools[name] = (tools[name] ?? 0) + 1
+          toolCalls++
+          if (!result.ok) toolErrors++
+          else if (result.access === 'write') wrote = true
+          else if (call?.name === 'read') {
+            const key = readKey(call, result.content)
+            if (!key) continue
+            if (!wrote && key.hasLines && focused.has(key.file)) focusReadsBeforeWrite++
+            if (reads.has(key.range)) repeatReads++
+            reads.add(key.range)
+          }
+        }
+        calls = []
+        if (onFirstWrite && results.some((r) => r.ok && r.access === 'write')) {
+          const capture = onFirstWrite
+          onFirstWrite = undefined
+          await capture()
+        }
+      })
+    },
+    report(error: unknown, completed: boolean, answered: boolean, denied: number) {
+      if (!attached) return
+      const incomplete = denied
+        ? 'requests'
+        : !completed
+          ? reason(error, modelFailed)
+          : answered
+            ? null
+            : 'model'
+      return {
+        toolCalls,
+        toolErrors,
+        tools,
+        repeatReads,
+        ...(trackMap && { repoMapSent }),
+        focusedFiles: focused.size,
+        focusReadsBeforeWrite,
+        emptyResponse,
+        incomplete,
+        probes: checks.passedProbes + checks.failedProbes,
+        caseRuns: checks.caseBaselines + checks.caseRechecks + checks.caseRevisions,
+        ...checks,
+      }
+    },
+  }
+}

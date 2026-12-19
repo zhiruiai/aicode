@@ -1,0 +1,47 @@
+import type { ToolCall } from './contracts.ts'
+
+/** Best-effort metadata only. Execution validates arguments independently. */
+export function toolArgs(call: ToolCall): Readonly<Record<string, unknown>> | undefined {
+  try {
+    const args = JSON.parse(call.arguments)
+    return args && typeof args === 'object' && !Array.isArray(args) ? args : undefined
+  } catch {
+    return
+  }
+}
+
+// A cheap UTF-8 estimate, distinct from provider-reported usage.
+export function estimate(value: unknown): number {
+  return Math.ceil(Buffer.byteLength(JSON.stringify(value)) / 3)
+}
+
+export function positive(value: number, label: string): number {
+  if (!Number.isSafeInteger(value) || value < 1) {
+    throw new RangeError(`${label} must be a positive integer`)
+  }
+  return value
+}
+
+export function errorText(error: unknown): string {
+  if (
+    error instanceof AggregateError &&
+    error.errors.length === 1 &&
+    error.errors[0] instanceof Error
+  )
+    return error.errors[0].message
+  return error instanceof Error ? error.message : String(error)
+}
+
+/** Advance a UTF-16 cursor without cutting a surrogate pair. */
+export function pageEnd(text: string, offset: number, size: number) {
+  const end = Math.min(text.length, offset + size)
+  return /[\uDC00-\uDFFF]/.test(text.charAt(end)) ? end - 1 : end
+}
+
+export function clip(text: string, limit: number): string {
+  if (text.length <= limit) return text
+  const marker = '\n[…truncated…]\n'
+  const tail = Math.floor((limit - marker.length) / 3)
+  if (tail < 1) return text.slice(0, limit)
+  return text.slice(0, limit - marker.length - tail) + marker + text.slice(-tail)
+}

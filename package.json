@@ -1,0 +1,78 @@
+{
+  "name": "aicode-harness",
+  "version": "0.2.0-rc.27",
+  "description": "Composable TypeScript coding agent on Cordis",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.12"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./tui": {
+      "types": "./dist/plugins/tui/index.d.ts",
+      "import": "./dist/plugins/tui/index.js"
+    },
+    "./web": {
+      "types": "./dist/plugins/web/index.d.ts",
+      "import": "./dist/plugins/web/index.js"
+    }
+  },
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "aicode": "./dist/cli.js"
+  },
+  "scripts": {
+    "start": "node src/cli.ts",
+    "build": "tsc -p tsconfig.build.json && node scripts/finish-build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test --test-concurrency=1 \"test/**/@(mcp|lsp).test.ts\" && node --test --test-concurrency=4 \"test/**/!(mcp|lsp).test.ts\"",
+    "bench": "node bench/run.ts",
+    "check": "npm run typecheck && npm run lint && npm test && npm run build",
+    "eval": "node bench/eval.ts",
+    "compare": "node bench/compare.ts",
+    "compare:paired": "node bench/paired.ts",
+    "lint": "eslint src test bench scripts && prettier --check src test bench scripts",
+    "format": "prettier --write src test bench scripts",
+    "prepack": "npm run build",
+    "verify:package": "npm run build && node scripts/verify-package.mjs",
+    "release": "npm run check && npm run bench && node scripts/verify-package.mjs --save"
+  },
+  "prettier": {
+    "printWidth": 100,
+    "semi": false,
+    "singleQuote": true,
+    "endOfLine": "lf"
+  },
+  "dependencies": {
+    "cordis": "4.0.0-rc.15",
+    "string-width": "9.0.0",
+    "zod": "4.6.7"
+  },
+  "peerDependencies": {
+    "typescript": ">=5.7 <7"
+  },
+  "peerDependenciesMeta": {
+    "typescript": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@types/node": "24.19.5",
+    "eslint": "10.17.0",
+    "prettier": "3.10.3",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.75.0"
+  },
+  "files": [
+    "dist/**/*.js",
+    "dist/**/*.d.ts",
+    "docs/**/*.md",
+    "dist/plugins/web/index.html",
+    "dist/plugins/web/style.css"
+  ]
+}

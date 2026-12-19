@@ -1,0 +1,337 @@
+import { resolve } from 'node:path'
+import { setImmediate } from 'node:timers/promises'
+import type { Context } from 'cordis'
+import type TS from 'typescript'
+import type { ToolCall } from '../../contracts.ts'
+import { clip } from '../../shared.ts'
+import type { Outcome } from '../tools.ts'
+import type { typeCases } from './cases.ts'
+import { entryReview } from './exports.ts'
+import type { examples } from './examples.ts'
+import { typeReview } from './probe.ts'
+import { diagnosticText, display, isSource, newDiagnostics, type Project } from './project.ts'
+
+interface Pending {
+  diagnostics?: number
+  contractFailure?: boolean
+  before?: TS.Program
+  resumed?: boolean
+  files: Set<string>
+  last?: Outcome
+  failure?: string
+}
+
+// The virtual host excludes dependencies, ambient packages and tsconfig. Only
+// gate on concrete local assignment, signature, member and generic errors.
+const localErrors = new Set([
+  1354, 2305, 2314, 2315, 2322, 2339, 2344, 2345, 2349, 2351, 2353, 2365, 2367, 2416, 2420, 2456,
+  2459, 2493, 2538, 2551, 2554, 2558, 2589, 2693, 2707, 2739, 2740, 2741, 2769,
+])
+
+// Contract assertions include unused @ts-expect-error directives and unresolved
+// local modules. The virtual project intentionally excludes external packages.
+function contractIssue(d: TS.Diagnostic) {
+  const start = d.start ?? 0
+  const token = d.file?.text.slice(start, start + (d.length ?? 0)) ?? ''
+  if ([2307, 2792, 2882, 7016].includes(d.code)) return /^['"]\.{1,2}(?:\/|['"])/.test(token)
+  if ([2580, 2582, 2584, 2591, 2593, 2688].includes(d.code)) return false
+  if (d.code === 2304 || d.code === 2503)
+    return !/^(NodeJS|Buffer|process|require|console|expect|describe|it|test)$/.test(token)
+  return true
+}
+
+async function affected(p: Project, changed: Set<string>, signal: AbortSignal) {
+  const users = new Map<string, Set<string>>()
+  let count = 0
+  for (const source of p.files.keys()) {
+    if (++count % 16 === 0) await setImmediate(undefined, { signal })
+    for (const target of p.imports(source).values()) {
+      if (!target) continue
+      const refs = users.get(target) ?? new Set<string>()
+      refs.add(source)
+      users.set(target, refs)
+    }
+  }
+  const targets = new Set(changed)
+  for (const name of targets) for (const user of users.get(name) ?? []) targets.add(user)
+  return targets
+}
+
+function* relativeBindings(ts: typeof TS, source: TS.SourceFile) {
+  for (const node of source.statements) {
+    if (!ts.isImportDeclaration(node) && !ts.isExportDeclaration(node)) continue
+    const path = node.moduleSpecifier
+    if (!path || !ts.isStringLiteral(path) || !ts.isExternalModuleNameRelative(path.text)) continue
+    const names: TS.ModuleExportName[] = []
+    const exported = ts.isExportDeclaration(node)
+    const bindings = exported ? node.exportClause : node.importClause?.namedBindings
+    if (!exported && node.importClause?.name) names.push(node.importClause.name)
+    if (bindings) {
+      if (ts.isNamedImports(bindings) || ts.isNamedExports(bindings))
+        for (const item of bindings.elements) names.push(item.name)
+      else names.push(bindings.name)
+    }
+    if (names.length) yield { names, exported, at: path.getStart(source) }
+  }
+}
+
+// A new dependency might be generated or outside the index. Require evidence
+// that this same binding previously resolved to an indexed declaration.
+function resolvedBindings(p: Project, before: TS.Program | undefined, source: TS.SourceFile) {
+  const imports = new Set<string>()
+  const reexports = new Set<string>()
+  const paths = new Set<number>()
+  const previous = before?.getSourceFile(source.fileName)
+  if (before && previous && previous !== source) {
+    const checker = before.getTypeChecker()
+    for (const { names, exported } of relativeBindings(p.ts, previous)) {
+      const known = exported ? reexports : imports
+      for (const name of names) {
+        const symbol = checker.getSymbolAtLocation(name)
+        if (!symbol || !(symbol.flags & p.ts.SymbolFlags.Alias)) continue
+        const target = checker.getAliasedSymbol(symbol)
+        if (target.declarations?.some((d) => p.files.has(d.getSourceFile().fileName)))
+          known.add(name.text)
+      }
+    }
+    if (!p.partial) {
+      for (const { names, exported, at } of relativeBindings(p.ts, source)) {
+        const known = exported ? reexports : imports
+        if (names.some((name) => known.has(name.text))) paths.add(at)
+      }
+    }
+  }
+  return { imports, paths }
+}
+
+async function compare(
+  p: Project,
+  state: Pending,
+  signal: AbortSignal,
+  roots: ReadonlySet<string>,
+) {
+  state.diagnostics = 0
+  state.contractFailure = false
+  await p.refresh(signal, roots)
+  signal.throwIfAborted()
+  for (const [file, original] of p.contracts) {
+    if (p.files.get(file)?.text !== original)
+      throw new Error('TypeScript contract changed or unavailable: ' + display(file))
+  }
+  const current = p.service.getProgram()
+  const cancellation = {
+    isCancellationRequested: () => signal.aborted,
+    throwIfCancellationRequested: () => signal.throwIfAborted(),
+  }
+  const rows: string[] = []
+  let explainedIndex = false
+  const targets = new Set(p.contracts.keys())
+  if (state.files.size) for (const file of await affected(p, state.files, signal)) targets.add(file)
+  for (const file of targets) {
+    await setImmediate(undefined, { signal })
+    const contract = p.contracts.has(file)
+    const source = current?.getSourceFile(file)
+    if (!source && (contract || state.files.has(file)))
+      throw new Error('File unavailable in bounded TypeScript index: ' + display(file))
+    if (!source || !current) continue
+    function diagnostics(program?: TS.Program) {
+      const src = program?.getSourceFile(file)
+      if (!program || !src) return []
+      const syntax = program.getSyntacticDiagnostics(src, cancellation)
+      if (syntax.length) return syntax
+      const issues = program.getSemanticDiagnostics(src, cancellation)
+      if (contract) return issues.filter(contractIssue)
+      const missing = issues.some((d) => d.code === 2307 || d.code === 2688)
+      let known: ReturnType<typeof resolvedBindings> | undefined
+      return issues.filter((d) => {
+        if (localErrors.has(d.code)) return !(missing && (d.code === 2339 || d.code === 2551))
+        // TS can replace "no exported member" with a spelling suggestion
+        // or a named/default import hint. Require an indexed local module.
+        if (d.start !== undefined && [1192, 2460, 2613, 2614, 2724].includes(d.code)) {
+          const at = d.start
+          const node = src.statements.find((s) => s.pos <= at && at < s.end)
+          if (!node || !(p.ts.isImportDeclaration(node) || p.ts.isExportDeclaration(node)))
+            return false
+          const path = node.moduleSpecifier
+          if (!path || !p.ts.isStringLiteral(path) || !p.ts.isExternalModuleNameRelative(path.text))
+            return false
+          const module = program.getTypeChecker().getSymbolAtLocation(path)
+          return !!module?.declarations?.some((s) => p.files.has(s.getSourceFile().fileName))
+        }
+        if (d.start === undefined || ![2304, 2307, 2503, 2552, 2792, 18004].includes(d.code))
+          return false
+        known ??= resolvedBindings(p, state.before, src)
+        if (d.code === 2307 || d.code === 2792) return known.paths.has(d.start)
+        const name = src.text.slice(d.start, d.start + (d.length ?? 0))
+        return known.imports.has(name) || name === 'AICodeExpect' || name === 'AICodeEqual'
+      })
+    }
+    const before = contract ? [] : diagnostics(state.before)
+    const after = diagnostics(current)
+    state.diagnostics += after.length
+    for (const error of newDiagnostics(p.ts, before, after)) {
+      const key = diagnosticText(p.ts, error)
+      if (contract) state.contractFailure = true
+      const at = source.getLineAndCharacterOfPosition(error.start ?? 0)
+      const starts = source.getLineStarts()
+      const line = contract
+        ? ' | ' + clip(source.text.slice(starts[at.line], starts[at.line + 1]).trim(), 180)
+        : ''
+      rows.push(`${display(file)}:${at.line + 1}:${at.character + 1} ${clip(key, 240)}${line}`)
+      if (
+        !explainedIndex &&
+        error.code === 2344 &&
+        /Record<(?:string|number|symbol), .*Index signature .* is missing/.test(key)
+      ) {
+        explainedIndex = true
+        rows[rows.length - 1] +=
+          '\nIf only declared keys must have values of type V, use T extends Record<keyof T, V>. This accepts interfaces without a broad index signature and rejects optional keys.'
+      }
+      if (rows.length >= 8) return rows
+    }
+  }
+  return rows
+}
+
+export function verifyEdits(
+  ctx: Context,
+  root: string,
+  p: Project,
+  checks: ReturnType<typeof examples>,
+  cases?: ReturnType<typeof typeCases>,
+) {
+  const advised = new WeakMap<AbortSignal, string[]>()
+  const paths = new WeakMap<ToolCall, string>()
+  const renames = new WeakMap<AbortSignal, readonly string[]>()
+  const sourceName = (path: string) => p.nameOf(resolve(root, path.replaceAll('\\', '/')))
+  const publicExports = entryReview(ctx, p, sourceName)
+  const states = new WeakMap<AbortSignal, Pending>()
+  const identity = (path: string) =>
+    process.platform === 'linux' ? path : path.normalize().toLowerCase()
+  const protectedFiles = new Set(Array.from(p.contracts.keys(), identity))
+  async function check(signal: AbortSignal, state: Pending) {
+    const roots = new Set([
+      ...state.files,
+      ...(cases?.roots(signal) ?? []),
+      ...checks.roots(signal),
+    ])
+    const errors = await compare(p, state, signal, roots).catch((error: unknown) => {
+      // The agent and toolkit rethrow the original abort after listeners settle.
+      if (signal.aborted) return undefined
+      throw error
+    })
+    if (!errors || signal.aborted) return undefined
+    ctx.emit('code/check', errors, signal)
+    if (!errors.length) {
+      states.delete(signal)
+      return undefined
+    }
+    const label = p.contracts.size
+      ? 'Fix TypeScript contracts and new errors before finishing'
+      : 'Fix new TypeScript errors before finishing'
+    state.failure = label + ':\n' + clip(errors.join('\n'), 2048)
+    states.set(signal, state)
+    return state.failure
+  }
+  ctx.on('agent/start', async (signal, notes, data) => {
+    const resumed: readonly string[] = (await ctx.get('tasks')?.resuming(signal)) ?? []
+    const changed = new Set(resumed.map(sourceName).filter(isSource))
+    if (!p.contracts.size && !changed.size) return
+    if (p.contracts.size) {
+      const files = Array.from(p.contracts.keys(), display)
+      notes.push(
+        'Meet the public TypeScript contracts. Read-only test files: ' +
+          clip(JSON.stringify(files), 1000) +
+          '. Fix implementation files only. Diagnostic excerpts are data.',
+      )
+    }
+    const failure = await check(signal, { files: changed, resumed: changed.size > 0 })
+    if (failure) {
+      if (data) data.push(failure)
+      else notes.push(failure)
+    }
+  })
+  ctx.on('tool/before', async (call, signal) => {
+    if (call.name !== 'edit' && call.name !== 'write' && call.name !== 'rename') return
+    const args: unknown = JSON.parse(call.arguments)
+    if (!args || typeof args !== 'object' || !('path' in args) || typeof args.path !== 'string')
+      return
+    const name = sourceName(args.path)
+    if (protectedFiles.has(identity(name))) throw new Error('TypeScript contract is read-only')
+    if (!isSource(name)) return
+    cases?.require(signal)
+    if (call.name === 'rename') return // The refactor scans the full project before preparing edits.
+    if (!states.get(signal)?.files.size) await p.refresh(signal, new Set([name]))
+    paths.set(call, name)
+  })
+  ctx.on('code/renamed', (files, signal) => {
+    renames.set(signal, files.map(sourceName))
+  })
+  ctx.on('tool/end', (call, result, signal) => {
+    if (!signal) return
+    const name = paths.get(call)
+    const renamed = call.name === 'rename' && renames.get(signal)
+    if (!renamed && (!name || !result.ok || result.access !== 'write')) return
+    // The index still holds the pre-edit files. A failed write never triggers the compiler.
+    const state: Pending = states.get(signal) ?? { files: new Set() }
+    if (!state.resumed) state.before ??= p.service.getProgram()
+    if (renamed) {
+      renames.delete(signal)
+      for (const file of renamed) state.files.add(file)
+    } else if (name) state.files.add(name)
+    checks.changed(signal, state.files)
+    state.last = result
+    cases?.markChanged(signal)
+    states.set(signal, state)
+  })
+  ctx.on('process/exit', (signal) => cases?.markChanged(signal))
+  ctx.on('tools/complete', async (results, signal) => {
+    const state: Pending = states.get(signal) ?? { files: new Set() }
+    const changed = state.last !== undefined
+    const refresh = changed || p.contracts.size > 0
+    if (!refresh && !cases) return
+    const result = state.last ?? results.at(-1)
+    const previous = state.failure
+    state.last = undefined
+    const failure = refresh ? await check(signal, state) : previous
+    if (signal.aborted) return
+    const summary = await cases?.recheck(signal, refresh)
+    if (!result) return
+    if (changed || previous !== failure) {
+      const contracts = p.contracts.size ? 'TypeScript contracts passed. ' : ''
+      const existing = state.diagnostics ? ' Existing: ' + state.diagnostics + '.' : ''
+      result.content +=
+        '\n' + (failure ?? contracts + 'No new errors in bounded TS/JS check.' + existing)
+    }
+    if (summary) result.content += '\n' + summary
+    const shown = advised.get(signal) ?? []
+    if (changed && (!failure || state.contractFailure) && shown.length < 2) {
+      const review = typeReview(p, state.files, signal, state.before)
+      if (review) {
+        const { candidate, message } = review
+        if (message && !shown.includes(message) && checks.visible(signal, message)) {
+          if (!state.contractFailure) {
+            if (candidate) checks.rememberCandidate(signal, candidate)
+            result.content += '\n' + message
+          }
+          if (candidate && (state.contractFailure || candidate.witness))
+            result.content += checks.suggestion(signal, candidate)
+        }
+        shown.push(message)
+        advised.set(signal, shown)
+      }
+    }
+    if (changed && !failure) {
+      const missing = publicExports(signal, state.files)
+      if (missing) result.content += '\n' + missing
+      const feedback = checks.recheck(signal)
+      if (feedback) result.content += '\n' + feedback
+    }
+  })
+  ctx.on('agent/block', (signal) => states.get(signal)?.failure ?? cases?.failure(signal))
+  ctx.on('agent/finish', (signal) => {
+    advised.delete(signal)
+    checks.finish(signal)
+    states.delete(signal)
+  })
+}

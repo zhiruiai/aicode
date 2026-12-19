@@ -1,0 +1,15 @@
+export const svgName = /^[a-z0-9_][a-z0-9_. -]*\.svg$/i
+
+export interface ReferenceOptions {
+  root: string
+  home: string
+  prompt: string
+  url: string
+  token: string
+  model: string
+  signal: AbortSignal
+  paths: readonly string[]
+  repoMap?: boolean
+  /** Empty isolated project. Collect an SVG created at the root instead of modifying fixtures. */
+  svg?: boolean
+}

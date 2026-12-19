@@ -1,0 +1,494 @@
+import type { Context } from 'cordis'
+import type TS from 'typescript'
+import { clip } from '../../shared.ts'
+import { candidateChecks, type Candidate } from './candidate.ts'
+import { optionalGroup } from './optional.ts'
+import { diagnosticText, display, expandAlias, referencedAlias, type Project } from './project.ts'
+
+// Follow only concrete aliases in the example. A generic wrapper would
+// require substitution, and a union or conditional can change the result.
+function concreteReference(
+  ts: typeof TS,
+  checker: TS.TypeChecker,
+  unit: TS.SourceFile,
+  type: TS.TypeNode,
+) {
+  for (let depth = 0; depth < 8; depth++) {
+    if (ts.isParenthesizedTypeNode(type)) {
+      type = type.type
+      continue
+    }
+    if (!ts.isTypeReferenceNode(type)) return
+    const alias = referencedAlias(ts, checker, type)
+    if (!alias || checker.getSymbolAtLocation(alias.name)?.declarations?.length !== 1) return
+    if (alias.getSourceFile() !== unit || alias.typeParameters || type.typeArguments)
+      return { type, alias }
+    type = alias.type
+  }
+  return undefined
+}
+
+type DeclarationHint = (type: TS.TypeNode) => string
+
+// TS2344 usually reports only "false does not satisfy true". Expand the two
+// arguments of the injected helper, never guess at a project's own semantics.
+function mismatch(
+  ts: typeof TS,
+  program: TS.Program,
+  issue: TS.Diagnostic,
+  length: number,
+  locate?: DeclarationHint,
+) {
+  if (issue.code !== 2344 || !issue.file || issue.start === undefined) return ''
+  const checker = program.getTypeChecker()
+  const start = issue.start
+  const unit = issue.file
+  function visit(node: TS.Node): string | undefined {
+    if (node.pos > start || start >= node.end) return
+    if (
+      !(ts.isTypeReferenceNode(node) || ts.isParenthesizedTypeNode(node)) ||
+      node.getStart() !== start
+    )
+      return ts.forEachChild(node, visit)
+    const ref = concreteReference(ts, checker, unit, node)
+    if (
+      !ref ||
+      ref.alias.getSourceFile() !== unit ||
+      ref.alias.getStart() < length ||
+      ref.alias.name.text !== 'AICodeEqual' ||
+      ref.type.typeArguments?.length !== 2
+    )
+      return
+    const [actual, expected] = ref.type.typeArguments.map((arg) =>
+      clip(
+        checker.typeToString(checker.getTypeFromTypeNode(arg), arg, ts.TypeFormatFlags.InTypeAlias),
+        220,
+      ),
+    )
+    if (actual === expected) return
+    const location = locate?.(ref.type.typeArguments[0]!) ?? ''
+    return ' | actual: ' + actual + ' | expected: ' + expected + location
+  }
+  return visit(unit) ?? ''
+}
+
+export function describeIssue(
+  ts: typeof TS,
+  program: TS.Program,
+  issue: TS.Diagnostic,
+  length: number,
+  expression?: string,
+  locate?: DeclarationHint,
+) {
+  const difference = mismatch(ts, program, issue, length, locate)
+  if (expression && difference) return clip(expression, 160) + difference
+  return clip(diagnosticText(ts, issue), 300) + difference
+}
+
+// Only follow assertions actually used in the example. A bare declaration
+// of an assertion helper must not replace the last meaningful probe.
+function assertions(
+  p: Project,
+  program: TS.Program,
+  unit: TS.SourceFile,
+  edited?: ReadonlySet<string>,
+) {
+  const { ts } = p
+  const checker = program.getTypeChecker()
+  function checksEdit(node: TS.Node): boolean {
+    if (ts.isTypeReferenceNode(node) && node.typeArguments?.length) {
+      const alias = referencedAlias(ts, checker, node)
+      const args = node.typeArguments
+      // A sibling tuple element or an unconstrained helper argument can
+      // mention an edit without taking part in the assertion.
+      if (
+        alias &&
+        (alias.getSourceFile() === unit || p.files.has(alias.getSourceFile().fileName)) &&
+        alias.typeParameters?.some(
+          (param, i) =>
+            param.constraint &&
+            ts.isLiteralTypeNode(param.constraint) &&
+            param.constraint.literal.kind === ts.SyntaxKind.TrueKeyword &&
+            args[i] &&
+            check(args[i]),
+        )
+      )
+        return true
+    }
+    return ts.forEachChild(node, checksEdit) ?? false
+  }
+  function touchesEdit(node: TS.Node): boolean {
+    if (ts.isIdentifier(node)) {
+      const symbol = checker.getSymbolAtLocation(node)
+      if (symbol && symbol.flags & ts.SymbolFlags.Alias) {
+        const target = checker.getAliasedSymbol(symbol)
+        if (target.declarations?.some((d) => edited?.has(d.getSourceFile().fileName))) return true
+      }
+    }
+    return ts.forEachChild(node, touchesEdit) ?? false
+  }
+  let found = false
+  function check(node: TS.Node) {
+    found = true
+    return !!edited?.size && touchesEdit(node)
+  }
+  const consumer = unit.statements.some((node) =>
+    ts.isTypeAliasDeclaration(node)
+      ? checksEdit(node.type)
+      : ts.isVariableStatement(node) &&
+        node.declarationList.declarations.some((d) => !!d.type && !!d.initializer && check(d)),
+  )
+  return { found, consumer }
+}
+
+// Only comment directives affect TypeScript. A string literal mentioning a
+// directive should never count as a negative assertion or suppress a check.
+function negativeDirective(ts: typeof TS, source: string) {
+  if (!source.includes('@ts-')) return false
+  const scan = ts.createScanner(ts.ScriptTarget.Latest, false, ts.LanguageVariant.Standard, source)
+  let negative = false
+  for (let kind = scan.scan(); kind !== ts.SyntaxKind.EndOfFileToken; kind = scan.scan()) {
+    if (
+      kind !== ts.SyntaxKind.SingleLineCommentTrivia &&
+      kind !== ts.SyntaxKind.MultiLineCommentTrivia
+    )
+      continue
+    const comment = scan.getTokenText()
+    if (/@ts-(?:ignore|nocheck)\b/i.test(comment))
+      throw Error(
+        'Remove diagnostic suppressions from probes. Use // @ts-expect-error for negative examples.',
+      )
+    if (/@ts-expect-error\b/.test(comment)) negative = true
+  }
+  return negative
+}
+
+// An unused negative directive may be above the wrong line of a multiline
+// example. Check the entire statement before calling it an accepted input.
+function negativeExample(
+  ts: typeof TS,
+  unit: TS.SourceFile,
+  issue: TS.Diagnostic,
+  issues: readonly TS.Diagnostic[],
+  length: number,
+) {
+  if (issue.code !== 2578 || issue.start === undefined) return ''
+  const pos = issue.start
+  const node = unit.statements.find((s) => s.pos <= pos && s.getStart(unit) > pos)
+  if (!node || node.end > length) return ''
+  const start = node.getStart(unit)
+  const other = issues.find((d) => d.start !== undefined && d.start >= start && d.start < node.end)
+  if (other) {
+    const line = unit.getLineAndCharacterOfPosition(other.start!).line + 1
+    return ' | TS' + other.code + ' is on line ' + line + '. Check directive placement.'
+  }
+  if (/@ts-/.test(unit.text.slice(pos + (issue.length ?? 0), node.end))) return ''
+  const generic =
+    ts.isTypeAliasDeclaration(node) &&
+    ts.isTypeReferenceNode(node.type) &&
+    node.type.typeArguments?.length
+  return (
+    ' | Compiler accepted this example. Check the intended constraint: ' +
+    clip(node.getText(unit).replace(/\s+/g, ' '), 140) +
+    (generic
+      ? '. To reject a type argument at instantiation, constrain the parameter. Returning never still permits the argument.'
+      : '')
+  )
+}
+
+function inspect(
+  p: Project,
+  signal: AbortSignal,
+  source: string,
+  roots: ReadonlySet<string>,
+  limit: number,
+  query?: string,
+  edited?: ReadonlySet<string>,
+) {
+  const negative = negativeDirective(p.ts, source)
+  using probe = p.probe(source, signal)
+  const { file, service } = probe
+  const program = service.getProgram()!
+  const syntax = service.getSyntacticDiagnostics(file)
+  const issues = syntax.length ? syntax : service.getSemanticDiagnostics(file)
+  const unit = program.getSourceFile(file)!
+  // Syntax errors are local to the disposable example. Editing imports
+  // cannot repair them, so never replay a malformed probe.
+  const tests = syntax.length ? undefined : assertions(p, program, unit, edited)
+  const watchable = !syntax.length && (negative || !!tests?.found)
+  const shown = new Set<TS.TypeAliasDeclaration>()
+  function locate(type: TS.TypeNode) {
+    if (shown.size >= 2) return ''
+    const alias = concreteReference(p.ts, program.getTypeChecker(), unit, type)?.alias
+    if (!alias || shown.has(alias)) return ''
+    const source = alias.getSourceFile()
+    if (source === unit || !p.files.has(source.fileName)) return ''
+    const path = display(source.fileName)
+    if (path.length > 120 || !/^[\p{L}\p{N}_.@/-]+$/u.test(path)) return ''
+    shown.add(alias)
+    const at = source.getLineAndCharacterOfPosition(alias.name.getStart(source))
+    return ` | left type declared at ${path}:${at.line + 1}:${at.character + 1}`
+  }
+  const rows = issues.slice(0, limit).map((issue) => {
+    const at = unit.getLineAndCharacterOfPosition(issue.start ?? 0)
+    return (
+      `${display(file)}:${at.line + 1}:${at.character + 1} ` +
+      describeIssue(p.ts, program, issue, source.length, undefined, locate) +
+      negativeExample(p.ts, unit, issue, issues, source.length)
+    )
+  })
+  if (issues.length > limit) rows.push('[truncated]')
+  if (!issues.length && query) rows.push(query + ' = ' + expandAlias(p.ts, program, file, query))
+  // A true/false alias (or a comment describing the expected value) compiles
+  // either way. Show what the compiler inferred and leave real assertions intact.
+  const declarations = unit.statements.filter((s) => s.getStart(unit) < source.length)
+  const observation =
+    !issues.length &&
+    !watchable &&
+    declarations.every(
+      (s) =>
+        p.ts.isImportDeclaration(s) ||
+        p.ts.isExportDeclaration(s) ||
+        p.ts.isInterfaceDeclaration(s) ||
+        p.ts.isTypeAliasDeclaration(s) ||
+        p.ts.isEmptyStatement(s),
+    ) &&
+    declarations.some(
+      (s) =>
+        p.ts.isTypeAliasDeclaration(s) &&
+        !s.typeParameters &&
+        !p.ts.isLiteralTypeNode(s.type) &&
+        !p.ts.isToken(s.type),
+    )
+  if (observation && !query) {
+    for (const s of declarations) {
+      if (!p.ts.isTypeAliasDeclaration(s) || s.typeParameters) continue
+      if (rows.length >= Math.min(6, limit)) {
+        rows.push('[truncated]')
+        break
+      }
+      rows.push(clip(s.name.text + ' = ' + expandAlias(p.ts, program, file, s.name.text), 180))
+    }
+  }
+  const versions = new Map<string, string>()
+  for (const entry of program.getSourceFiles()) {
+    const version = p.files.get(entry.fileName)?.version
+    if (version) versions.set(entry.fileName, version)
+  }
+  // Resolution can change without the importing file changing (e.g. a new
+  // part.ts taking precedence over part/index.ts). Keep only path metadata.
+  const imports = new Map<string, ReturnType<Project['imports']>>()
+  if (watchable && roots.size)
+    for (const name of versions.keys()) imports.set(name, p.imports(name))
+  const candidates = new Map(Array.from(roots, (name) => [name, p.files.get(name)?.version]))
+  const missing = issues.some((issue) => issue.code === 2307)
+  const resolved =
+    p.complete &&
+    !!imports.size &&
+    !missing &&
+    Array.from(imports.values()).every((map) => !Array.from(map.values()).includes(undefined))
+  const reusable = !!tests?.consumer && !query && !negative && !issues.length && resolved
+  return {
+    source,
+    roots,
+    versions,
+    watchable,
+    candidates,
+    imports,
+    revision: p.revision,
+    limit,
+    resolved,
+    reusable,
+    observation,
+    alternative: negative && watchable ? optionalGroup(p, program, unit, issues) : undefined,
+    missing,
+    passed: !issues.length,
+    detail: rows.join('\n'),
+  }
+}
+
+type Example = ReturnType<typeof inspect>
+
+function changedInputs(p: Project, previous: Example) {
+  if (p.revision === previous.revision) return false
+  if (previous.missing) return true
+  for (const entries of [previous.candidates, previous.versions]) {
+    for (const [name, version] of entries) if (p.files.get(name)?.version !== version) return true
+  }
+  for (const [file, imports] of previous.imports) {
+    const current = p.imports(file)
+    if (imports === current) continue
+    for (const [specifier, target] of imports) if (target !== current.get(specifier)) return true
+  }
+  return false
+}
+
+/** Model examples are advisory. Neither an old assumption nor a failed
+ * experiment may override a user contract or prevent a valid answer. */
+export function examples(ctx: Context, p: Project, verify: boolean) {
+  const saved = new WeakMap<AbortSignal, Example>()
+  // Keep at most one independent, previously verified consumer for a fresh
+  // regression check. Only the latest example can ever answer a cache hit.
+  const prior = new WeakMap<AbortSignal, Example>()
+  const edited = new WeakMap<AbortSignal, Set<string>>()
+  const candidates = new WeakMap<AbortSignal, { candidate: Candidate; sampled: boolean }>()
+  function finish(signal: AbortSignal) {
+    edited.delete(signal)
+    saved.delete(signal)
+    prior.delete(signal)
+    candidates.delete(signal)
+  }
+  ctx.on('agent/steer', finish)
+  const { visible, suggestion } = candidateChecks(ctx, p)
+  function advice(signal: AbortSignal, result: Example) {
+    if (!result.watchable || result.missing) return ''
+    const alternate = result.alternative
+    result.alternative = undefined
+    const entry =
+      alternate && verify && ctx.tools.specs().some((tool) => tool.name === 'edit')
+        ? { candidate: alternate, sampled: false }
+        : candidates.get(signal)
+    if (!entry) return ''
+    const { candidate } = entry
+    if (result.versions.get(candidate.file) !== candidate.version) return ''
+    // Suppress repeated alternative advice without upgrading it into proof.
+    result.reusable = false
+    // Compare at most one passing example and one subsequent failing
+    // refinement. Neither outcome changes the requirements or the disk.
+    if (result.passed) {
+      if (entry.sampled) return ''
+      entry.sampled = true
+    } else candidates.delete(signal)
+    const fix = suggestion(signal, candidate, result.source)
+    if (!fix) return ''
+    ctx.emit('code/alternative', result.passed ? 'also-passed' : 'fixes-failure', signal)
+    if (!result.passed) return fix
+    return (
+      '\nThis probe accepts both versions. Check ' +
+      candidate.example +
+      ' against the requirement. Add an assertion with an independent expected type before concluding.'
+    )
+  }
+  function replay(signal: AbortSignal, previous: Example, earlier = false) {
+    const result = inspect(
+      p,
+      signal,
+      previous.source,
+      previous.roots,
+      earlier ? 1 : previous.limit,
+      undefined,
+      edited.get(signal),
+    )
+    if (!earlier || result.resolved)
+      ctx.emit('code/probe', { passed: result.passed, recheck: true }, signal)
+    return result
+  }
+  function regression(signal: AbortSignal) {
+    const previous = prior.get(signal)
+    if (!previous || !p.complete || !changedInputs(p, previous)) return ''
+    try {
+      const result = replay(signal, previous, true)
+      if (!result.resolved) {
+        prior.delete(signal)
+        return 'Earlier assertion recheck unavailable. Check dependencies.'
+      }
+      prior.set(signal, result)
+      if (!result.passed)
+        return (
+          'An earlier model assertion previously passed and now fails. Check for a regression against the requirement. ' +
+          clip(result.detail, 480)
+        )
+      if (!previous.passed) return 'Earlier model assertion passes again.'
+    } catch {
+      signal.throwIfAborted()
+      prior.delete(signal)
+      return 'Earlier assertion recheck unavailable.'
+    }
+    return ''
+  }
+  return {
+    visible,
+    suggestion,
+    changed(signal: AbortSignal, files: Iterable<string>) {
+      const paths = edited.get(signal) ?? new Set<string>()
+      for (const file of files) paths.add(file)
+      edited.set(signal, paths)
+    },
+    rememberCandidate(signal: AbortSignal, candidate: Candidate) {
+      candidates.set(signal, { candidate, sampled: false })
+    },
+    async run(signal: AbortSignal, source: string, limit: number, query?: string) {
+      const roots = p.probeImports(source)
+      await p.refresh(signal, roots)
+      signal.throwIfAborted()
+      // Only reuse a verified successful assertion. Always refresh the real
+      // workspace first, even for a byte-identical call in the same task.
+      const last = saved.get(signal)
+      if (
+        last?.reusable &&
+        !query &&
+        last.source === source &&
+        last.limit === limit &&
+        p.complete &&
+        last.revision === p.revision
+      ) {
+        ctx.emit('code/probe', { passed: true, recheck: false, cached: true }, signal)
+        return 'TypeScript probe passed (reused, unchanged inputs).'
+      }
+      const result = inspect(p, signal, source, roots, limit, query, edited.get(signal))
+      if (verify && roots.size && result.watchable) {
+        if (last?.reusable && last.source !== source) prior.set(signal, last)
+        if (prior.get(signal)?.source === source) prior.delete(signal)
+        saved.set(signal, result)
+      }
+      ctx.emit(
+        'code/probe',
+        { passed: result.passed, recheck: false, ...(result.observation && { observation: true }) },
+        signal,
+      )
+      const text = result.observation
+        ? 'Inferred only, no assertion checked. Comments do not test types. Use AICodeExpect<AICodeEqual<Actual,Expected>>.\n' +
+          result.detail
+        : result.passed
+          ? ('TypeScript probe passed. ' + result.detail).trimEnd()
+          : result.detail
+      const scope = !result.versions.size
+        ? '\nIsolated example only. No workspace file was checked or changed. Verify the real API via a ./ import.'
+        : ''
+      const review = advice(signal, result)
+      const reuse =
+        !review && result.reusable ? '\nReuse this result for unchanged inputs only.' : ''
+      return clip(text, 23000) + scope + review + reuse + (p.partial ? '\n[partial index]' : '')
+    },
+    roots(signal: AbortSignal) {
+      const last = saved.get(signal)
+      const older = prior.get(signal)
+      return [last, older].flatMap((item) => (item ? [...item.roots, ...item.versions.keys()] : []))
+    },
+    recheck(signal: AbortSignal) {
+      const previous = saved.get(signal)
+      if (!previous) return
+      const notice = regression(signal)
+      const report = (text: string) => [text, notice].filter(Boolean).join('\n')
+      if (!changedInputs(p, previous))
+        // An explicit probe in this batch may have run on the new version
+        // before the compiler discovered the alternate condition.
+        return report(advice(signal, previous))
+      try {
+        const result = replay(signal, previous)
+        saved.set(signal, result)
+        return report(
+          (result.passed
+            ? 'Probe recheck passed.'
+            : 'Probe recheck (model example): ' + clip(result.detail, 700)) +
+            advice(signal, result) +
+            (p.partial ? ' [partial index]' : ''),
+        )
+      } catch {
+        signal.throwIfAborted()
+        return report('Probe recheck unavailable.')
+      }
+    },
+    finish,
+  }
+}

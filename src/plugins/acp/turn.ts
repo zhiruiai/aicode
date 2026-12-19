@@ -1,0 +1,267 @@
+import { randomUUID } from 'node:crypto'
+import { addAbortListener } from 'node:events'
+import type { Context } from 'cordis'
+import { z } from 'zod'
+import type { AudioAttachment, ImageAttachment, ToolCall } from '../../contracts.ts'
+import { clip } from '../../shared.ts'
+import { commandSchema } from '../command.ts'
+import { redactor } from '../redaction.ts'
+import { maxBytes } from '../stdio.ts'
+
+const granted = z.object({
+  outcome: z.object({ outcome: z.literal('selected'), optionId: z.literal('allow-once') }),
+})
+const options = [
+  { optionId: 'allow-once', name: 'Allow once', kind: 'allow_once' },
+  { optionId: 'reject-once', name: 'Reject', kind: 'reject_once' },
+]
+function kind(name: string) {
+  if (name === 'write' || name === 'edit' || name === 'writeBuffer') return 'edit'
+  if (name === 'run') return 'execute'
+  if (name === 'search' || name === 'list') return 'search'
+  return name === 'read' || name === 'readBuffer' ? 'read' : 'other'
+}
+
+export function toolStart(toolCallId: string, name: string) {
+  return {
+    sessionUpdate: 'tool_call',
+    toolCallId,
+    title: name,
+    name,
+    kind: kind(name),
+    status: 'pending',
+  }
+}
+
+export function toolEnd(toolCallId: string, ok: boolean) {
+  return { sessionUpdate: 'tool_call_update', toolCallId, status: ok ? 'completed' : 'failed' }
+}
+
+const created = z.object({ terminalId: z.string().min(1).max(256) })
+const exited = z.object({ exitCode: z.int().nullish(), signal: z.string().nullish() })
+const captured = z.object({ output: z.string(), truncated: z.boolean() })
+
+/** Only the active prompt owns listeners and permission tickets. */
+export function turn(
+  ctx: Context,
+  sessionId: string,
+  requestId: string | number | null,
+  stop: AbortSignal,
+  send: (packet: object) => void,
+  permissionTimeoutMs: number,
+  cwd: string,
+) {
+  const controller = new AbortController()
+  const signal = AbortSignal.any([stop, controller.signal])
+  const filter = redactor()
+  // Provider call IDs may recur in later steps. ACP IDs must be unique across the session.
+  const calls = new Map<string, { call: ToolCall; toolCallId: string }>()
+  const pending = new Map<string, (value: unknown) => void>()
+  let ticket: { toolCallId: string; guard: AbortSignal; name: string; args: string } | undefined
+  function consume(name: string, guard: AbortSignal, args: readonly string[]) {
+    const approval = ticket
+    ticket = undefined
+    if (
+      approval?.guard !== guard ||
+      approval.name !== name ||
+      approval.args !== JSON.stringify(args)
+    )
+      throw Error('Editor action needs an exact one-time approval')
+    return approval.toolCallId
+  }
+  function update(update: object) {
+    if (!signal.aborted)
+      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update } })
+  }
+  function output(chunk?: string) {
+    const text = filter.chunk(chunk)
+    if (text) update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } })
+  }
+
+  // Buffer reads may run concurrently. Each response belongs to a single turn and ID.
+  async function request(method: string, params: object, guard: AbortSignal) {
+    if (guard.aborted || stop.aborted) return
+    const id = randomUUID()
+    const packet = { jsonrpc: '2.0', id, method, params: { sessionId, ...params } }
+    if (Buffer.byteLength(JSON.stringify(packet)) > maxBytes) return
+    const choice = Promise.withResolvers<unknown>()
+    pending.set(id, choice.resolve)
+    let grace: NodeJS.Timeout | undefined
+    using _listener = addAbortListener(guard, () => {
+      if (!pending.has(id)) return
+      if (method !== 'terminal/release')
+        send({ jsonrpc: '2.0', method: '$/cancel_request', params: { requestId: id } })
+      // A terminal already started by the client may be racing cancellation.
+      // Accept a late ID briefly so the caller can still release it.
+      if (method === 'terminal/create' && !stop.aborted)
+        grace = setTimeout(() => choice.resolve(undefined), 1500)
+      else choice.resolve(undefined)
+    })
+    try {
+      send(packet)
+      return await choice.promise
+    } finally {
+      clearTimeout(grace)
+      pending.delete(id)
+    }
+  }
+
+  return {
+    sessionId,
+    requestId,
+    signal,
+    update,
+    cancel: () => controller.abort(),
+    reply(id: unknown, result: unknown) {
+      if (typeof id === 'string') pending.get(id)?.(result)
+    },
+    async buffer(
+      path: string,
+      guard: AbortSignal,
+      write?: { path: string; content: string; version: string },
+    ) {
+      const timeout = AbortSignal.any([guard, signal, AbortSignal.timeout(30000)])
+      if (!write) return request('fs/read_text_file', { path }, timeout)
+      const { version, content } = write
+      consume('writeBuffer', guard, [write.path, version, content])
+      return request('fs/write_text_file', { path, content }, timeout)
+    },
+    async approve(call: Readonly<ToolCall>, guard: AbortSignal) {
+      const current = calls.get(call.id)
+      if (
+        !current ||
+        current.call.name !== call.name ||
+        current.call.arguments !== call.arguments ||
+        pending.size ||
+        guard.aborted ||
+        signal.aborted
+      )
+        return false
+      const { toolCallId } = current
+      const rawInput: unknown = JSON.parse(call.arguments)
+      const text = JSON.stringify(rawInput)
+      // A redacted or truncated command is not an accurate description of what would run.
+      if (filter.mask(text) !== text || filter.mask(call.name) !== call.name) return false
+      const toolCall = {
+        toolCallId,
+        name: call.name,
+        title: call.name,
+        kind: kind(call.name),
+        rawInput,
+        content: [{ type: 'content', content: { type: 'text', text } }],
+      }
+      const timeout = AbortSignal.any([guard, signal, AbortSignal.timeout(permissionTimeoutMs)])
+      const choice = await request('session/request_permission', { toolCall, options }, timeout)
+      if (timeout.aborted || !granted.safeParse(choice).success) return false
+      if (call.name === 'run') {
+        const parsed = commandSchema.safeParse(rawInput)
+        if (parsed.success)
+          ticket = {
+            toolCallId,
+            guard,
+            name: call.name,
+            args: JSON.stringify([parsed.data.program, ...parsed.data.args]),
+          }
+      } else if (call.name === 'writeBuffer') {
+        const { path, version, content } = rawInput as Record<string, unknown>
+        ticket = {
+          toolCallId,
+          guard,
+          name: call.name,
+          args: JSON.stringify([path, version, content]),
+        }
+      }
+      update({ sessionUpdate: 'tool_call_update', toolCallId, status: 'in_progress' })
+      return true
+    },
+    async executeCommand(argv: readonly string[], guard: AbortSignal, timeoutMs: number) {
+      const toolCallId = consume('run', guard, argv)
+      const timeout = AbortSignal.any([guard, signal, AbortSignal.timeout(timeoutMs)])
+      const [command, ...args] = argv
+      const createdResult = await request(
+        'terminal/create',
+        { command, args, cwd, outputByteLimit: 8192 },
+        timeout,
+      )
+      const result = created.safeParse(createdResult)
+      if (!result.success) throw Error('Editor terminal creation failed or timed out')
+      const terminal = result.data
+      try {
+        if (timeout.aborted) throw Error('Editor terminal timed out or cancelled')
+        update({
+          sessionUpdate: 'tool_call_update',
+          toolCallId,
+          content: [{ type: 'terminal', ...terminal }],
+        })
+        const exit = exited.safeParse(await request('terminal/wait_for_exit', terminal, timeout))
+        if (timeout.aborted) throw Error('Editor terminal timed out or cancelled')
+        if (!exit.success) throw Error('Editor terminal wait failed')
+        const log = captured.safeParse(await request('terminal/output', terminal, timeout))
+        if (!log.success) throw Error('Editor terminal output unavailable')
+        return {
+          code: exit.data.signal ? null : (exit.data.exitCode ?? null),
+          output:
+            (log.data.truncated ? '[…truncated…]\n' : '') +
+            clip(filter.mask(log.data.output), 8192),
+        }
+      } finally {
+        // ACP release also terminates a running command. Keep cleanup independent
+        // of prompt cancellation and bounded if the client stops responding.
+        await request(
+          'terminal/release',
+          terminal,
+          AbortSignal.any([stop, AbortSignal.timeout(1500)]),
+        )
+      }
+    },
+    async run(prompt: string, images?: readonly ImageAttachment[], audio?: AudioAttachment) {
+      let streamed = false
+      const release = [
+        ctx.on('task/plan', (plan, session) => {
+          if (session === sessionId)
+            update({
+              sessionUpdate: 'plan',
+              entries:
+                plan?.steps.map((step, i) => ({
+                  content: filter.mask(step),
+                  priority: 'medium',
+                  status: i < plan.done ? 'completed' : i === plan.done ? 'in_progress' : 'pending',
+                })) ?? [],
+            })
+        }),
+        ctx.on('agent/event', (event, session) => {
+          if (session !== sessionId) return
+          if (event.type === 'step') streamed = false
+          if (event.type === 'tools') output()
+          if (event.type === 'text' && event.text) {
+            streamed = true
+            output(event.text)
+          }
+        }),
+        ctx.on('tool/start', (call) => {
+          const toolCallId = randomUUID()
+          calls.set(call.id, { call, toolCallId })
+          update(toolStart(toolCallId, filter.mask(call.name)))
+        }),
+        ctx.on('tool/end', (call, result) => {
+          const current = calls.get(call.id)
+          if (current?.call !== call) return
+          calls.delete(call.id)
+          if (ticket?.toolCallId === current.toolCallId) ticket = undefined
+          update(toolEnd(current.toolCallId, result.ok))
+        }),
+      ]
+      try {
+        const result = await ctx.agent.run(prompt, { session: sessionId, signal, images, audio })
+        if (!streamed) output(result.answer)
+        output()
+        return 'end_turn'
+      } catch (cause) {
+        if (signal.aborted) return 'cancelled'
+        throw cause
+      } finally {
+        for (const off of release) off()
+      }
+    },
+  }
+}

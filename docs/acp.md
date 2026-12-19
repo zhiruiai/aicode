@@ -1,0 +1,169 @@
+# 在编辑器中使用 ACP
+
+AICode 实现了 [Agent Client Protocol v1](https://agentclientprotocol.com/protocol/v1/initialization) 的 stdio 子集。编辑器为每个工作区启动一个进程，通过标准输入和标准输出双向交换每行一条的 UTF-8 JSON-RPC 消息。普通脚本接口 `--rpc` 使用另一套方法名。
+
+## 启动
+
+先按[模型接入指南](models.md)配置启动进程的环境。将编辑器的 Agent 命令设为 `aicode`，参数设为 `["--acp"]`，工作目录设为项目根目录。直接运行源码构建产物时可使用下列配置，将示例路径换成实际绝对路径。
+
+```json
+{
+  "command": "node",
+  "args": ["/path/to/aicode/dist/cli.js", "--acp", "--root", "/path/to/project"]
+}
+```
+
+启动时默认只读。需要修改文件时添加 `--write`。运行固定命令可添加 `--allow "npm test"`。允许任意宿主命令的 `--exec` 权限更大，外部程序可以访问当前用户可访问的文件。请只连接可信客户端，并检查编辑器的自动授权设置。
+
+## 一次对话
+
+先发送初始化请求。客户端可以声明自己的能力，服务端回复支持的协议版本、版本信息和能力列表。
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "initialize",
+  "params": { "protocolVersion": 1, "clientCapabilities": {} }
+}
+```
+
+等到初始化成功，再[建立会话](https://agentclientprotocol.com/protocol/v1/session-setup)。`cwd` 必须是进程指定工作区的绝对路径。
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "method": "session/new",
+  "params": { "cwd": "/path/to/project", "mcpServers": [] }
+}
+```
+
+把响应里的 `result.sessionId` 填入后续请求。资源链接 `resource_link` 以名称和 URI 作为参考资料传给模型，协议层不会打开链接或下载文件。避免发送含令牌的 URI。
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 3,
+  "method": "session/prompt",
+  "params": {
+    "sessionId": "SESSION_ID",
+    "prompt": [{ "type": "text", "text": "请解释入口函数，并列出用到的文件。" }]
+  }
+}
+```
+
+持续读取输出。客户端会收到 `session/update` 通知，正文使用 `agent_message_chunk`，工具进度使用 `tool_call` 和 `tool_call_update`。进度中省略工具输出和模型内部推理。即使模型复用调用编号，编辑器也会收到独立的 `toolCallId`。最终的 `session/prompt` 响应包含 `stopReason`，正常完成为 `end_turn`。
+
+如需[停止当前轮次](https://agentclientprotocol.com/protocol/v1/prompt-turn)，发送不带 `id` 的通知。原提示请求会收到 `stopReason: "cancelled"`。已完成的文件或进程操作不会自动回滚。
+
+```json
+{ "jsonrpc": "2.0", "method": "session/cancel", "params": { "sessionId": "SESSION_ID" } }
+```
+
+也可发送 `$/cancel_request` 并指定 `params.requestId`。结束会话用 `session/close`，它会取消该会话未完成的工作。此操作可以重复调用。
+
+## 跨进程恢复
+
+默认会话随进程结束而释放。将启动参数改为 `["--acp", "--acp-history"]` 后，AICode 会在用户目录下的 `~/.aicode/<工作区路径哈希>.sqlite.acp` 保存编辑器会话。数据库与普通终端会话分开。标题、用户输入、回答和有限的工具元数据以明文保存，可能包含源码或敏感信息。仅在可信设备上启用，连接同一工作区的编辑器可读取这些记录。
+
+开启后，初始化响应声明 `loadSession: true` 以及 `sessionCapabilities` 中的 `list`、`title` 和 `resume`。下列操作使用服务端签发的 `sessionId`，不能用 CLI 的 `--session` 名称替代。
+
+| 方法 | 行为 |
+| --- | --- |
+| [`session/list`](https://agentclientprotocol.com/protocol/v1/session-list) | 使用 `{}` 读取最新创建的 64 个会话，可用绝对路径 `cwd` 过滤。下一页将返回的 `nextCursor` 原样传入 `cursor` |
+| [`session/set_title`](https://agentclientprotocol.com/protocol/v1/session-titles) | 传 `sessionId` 和 `title`，标题会清理控制字符、压缩空白并尝试脱敏。处理后须在 1 至 160 个 UTF-16 单元内。响应返回保存的标题 |
+| [`session/load`](https://agentclientprotocol.com/protocol/v1/session-setup#loading-sessions) | 回放所有已完成的问答和已记录工具的名称与结果状态。先发 `session/update`，回放结束后回复 `{}` |
+| [`session/resume`](https://agentclientprotocol.com/protocol/v1/session-setup#resuming-sessions) | 恢复会话上下文，直接回复 `{}`。适合已有历史副本的编辑器 |
+
+加载和恢复的参数相同。启动时固定的工作区、模型、MCP 和写入权限继续生效。历史工具不会重新执行，旧审批不复用。`session/close` 关闭本次连接上的会话，已持久化的会话可以再次加载。
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 4,
+  "method": "session/load",
+  "params": { "sessionId": "SESSION_ID", "cwd": "/path/to/project", "mcpServers": [] }
+}
+```
+
+## 单次授权
+
+对启动策略允许的写入和执行工具，服务端在调用前发出 [`session/request_permission`](https://agentclientprotocol.com/protocol/v1/tool-calls) 请求。编辑器应核对 `params.toolCall.rawInput` 中的完整参数，包括路径、命令和编辑内容。用请求的原始 `id` 回复。
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": "PERMISSION_ID",
+  "result": { "outcome": { "outcome": "selected", "optionId": "allow-once" } }
+}
+```
+
+拒绝时选择 `reject-once`。客户端取消整轮任务时，对尚未决定的授权回复 `{"outcome":{"outcome":"cancelled"}}` 作为 `result`。未知选项、错误响应和超过 120 秒的等待均按拒绝处理，迟到的确认无效。每次操作都需要新的授权。即使确认通过，工具仍受路径、文件版本、命令白名单和沙箱校验约束。显式配置的自动验证命令、外部服务和本地插件拥有各自的启动权限，工具确认无法隔离它们。
+
+## VS Code 接入
+
+可使用 [ACP Client](https://marketplace.visualstudio.com/items?itemName=formulahendry.acp-client) 的 Agents 和 Chat 面板。以下示例适用于已将模型环境变量传给编辑器进程的 Windows 用户。把路径换成实际的 AICode 构建目录，配置写到自己的用户设置中。请勿把凭据放进工作区或 `acp.agents` 配置。
+
+```json
+{
+  "acp.agents": {
+    "AICode": {
+      "command": "node",
+      "args": ["D:/aicode/dist/cli.js", "--acp", "--acp-history", "--acp-files", "--tasks", "--write", "--snapshots", "--check-code"],
+      "env": {}
+    }
+  },
+  "acp.logTraffic": false,
+  "acp.autoApprovePermissions": "ask"
+}
+```
+
+打开可信的项目目录，在命令面板执行 `ACP: Connect to Agent`，选择 AICode。按 Ctrl+Shift+A 聚焦聊天。写文件时逐次审批。使用 `--tasks` 后，如果模型制定了计划，桥接器会通过 [plan 通知](https://agentclientprotocol.com/protocol/v1/agent-plan)同步步骤。客户端可自行决定如何显示。
+
+## 附件和编辑器缓冲区
+
+- 支持 [ACP 内容块](https://agentclientprotocol.com/protocol/v1/content)中的文本、资源链接、嵌入的文本资源和图片。嵌入的文本进入请求和问答历史，按不可信数据处理。可附最多三张 PNG、JPEG 或 WebP，模型须支持视觉输入。
+- 使用支持 `input_audio` 的 Chat Completions 模型可显式开启 `--acp-audio`，每次接受一段 WAV 或 MP3。SDK 使用 `audio: true`。Anthropic Messages 不支持该选项。所有输入受单条 1 MiB 协议帧限制，包含 JSON 和 Base64 开销。音频和图片本身不进入问答历史。
+- `--acp-files` 对应 SDK 的 `files: true`。仅在客户端声明 [文件系统能力](https://agentclientprotocol.com/protocol/v1/file-system) 时提供 `readBuffer`。可读工作区中已有的普通文本文件，包括尚未保存的内容，单个缓冲区上限 131072 个 UTF-16 单元。
+- 同时开启 `--write` 且客户端支持写入时可用 `writeBuffer`。整份替换需要客户端一次性确认，提交前重新核对缓冲区版本。客户端控制最终保存，读写之间仍可能发生并发编辑。磁盘快照、诊断及验收不覆盖尚未保存的缓冲区，客户端写入不进入 AICode 磁盘撤销日志。需要快照保护时请用常规磁盘编辑工具。
+
+## 编辑器终端
+
+在支持 [ACP 终端](https://agentclientprotocol.com/protocol/v1/terminals) 的可信编辑器中使用 `--acp --exec --acp-terminal`。客户端必须在初始化时声明 `clientCapabilities.terminal: true`，否则初始化失败。此模式与 `--allow`、`--sandbox`、`--processes`、`--pty` 互斥。
+
+`run` 仍须一次性批准。桥接器将程序、独立参数与工作区路径传给 `terminal/create`，把终端编号附在工具进度中，再调用 `terminal/wait_for_exit` 和 `terminal/output`。请求保留最近 8192 字节的输出，内容可能传给模型。取得终端编号后，即使超时或取消也会尝试 `terminal/release`。创建期间取消会额外等待编号最多 1.5 秒。编号未及时到达或连接中断时，需由客户端回收进程。编辑器负责工作目录、环境变量、命令权限和参数解释，请不要让它把 argv 拼成未经转义的 Shell 字符串。
+
+无法创建客户端终端时，`run` 会返回错误。固定的 `--verify` 仍由 AICode 在本机独立执行，客户端返回成功不会替代本机验收。
+
+## SDK
+
+为每条连接使用独立的 Harness。把同一桥接器的 `approveTool` 传给 `createHarness`，让编辑器参与写入和执行审批。需要终止连接时可中止 `signal`。
+
+```ts
+import { acp, createHarness, modelFromEnv } from 'aicode-harness'
+
+const root = process.cwd()
+const bridge = acp({ root, permissionTimeoutMs: 60_000 })
+const controller = new AbortController()
+const app = await createHarness({
+  root,
+  model: modelFromEnv(),
+  temporarySessions: true,
+  approveTool: bridge.approveTool,
+})
+try {
+  await bridge.run(app, process.stdin, process.stdout, controller.signal)
+} finally {
+  await app.fiber.dispose()
+}
+```
+
+SDK 持久化需设置 `acp({ root, persistent: true })`，为 `createHarness` 指定该工作区独用的 `databasePath` 并设置 `temporarySessions: false`。启用编辑器终端时，设置 `acp({ root, terminal: true })`，同时将 `exec: true`、`approveTool: bridge.approveTool` 和 `executeCommand: bridge.executeCommand` 传给同一个 Harness。
+
+## 兼容边界
+
+- 一条连接最多保留 128 个活动会话，同时只处理一个提示或一次历史回放。仅 `--acp-history` 启用跨进程加载、列举、重命名和恢复。中断的未完成轮次、工具原始输出和私有推理不参与回放。
+- [stdio](https://agentclientprotocol.com/protocol/v1/transports) 每条输入消息上限 1 MiB，不接受批次。客户端应在等待最终响应时持续读取并处理权限请求。关闭输入、断开输出或中止连接都会取消当前工作。自定义模型和工具需要响应 `AbortSignal`。
+- 当前仅允许启动时显式配置的 MCP 服务。`session/new`、`session/load` 和 `session/resume` 不能添加 MCP 进程或工作区，也不能覆盖系统提示。使用客户端自动注入 MCP 服务的编辑器需要关闭该选项。当前使用 ACP v1。
+- 输入输出使用专用管道。加载自定义插件时请将日志发到标准错误，避免污染协议流。

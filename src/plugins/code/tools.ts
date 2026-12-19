@@ -1,0 +1,216 @@
+import type { Context } from 'cordis'
+import { z } from 'zod'
+import { defineTool } from '../../contracts.ts'
+import { clip } from '../../shared.ts'
+import { diagnosticText, display, positionOf, type Project } from './project.ts'
+import { examples } from './examples.ts'
+import { previewRename, registerRename } from './rename.ts'
+import { retrieve } from './retrieve.ts'
+import { registerMap, repositoryMap } from './map.ts'
+
+const position = z.int().positive().optional()
+const schema = z.strictObject({
+  op: z.enum([
+    'symbols',
+    'definition',
+    'references',
+    'callers',
+    'callees',
+    'diagnostics',
+    'graph',
+    'impact',
+    'retrieve',
+    'map',
+    'probe',
+    'rename',
+  ]),
+  source: z
+    .string()
+    .max(4096)
+    .refine((s) => !!s.trim() && s.isWellFormed())
+    .optional(),
+  path: z.string().min(1).max(2048).optional(),
+  line: position,
+  column: position,
+  query: z.string().trim().min(1).max(200).optional(),
+  limit: z.int().min(1).max(50).default(12),
+})
+
+// Return declarations that can be fed into the next hierarchy query. An
+// incoming call's first use site is also useful when opening the caller.
+function* calls(p: Project, file: string, offset: number, direction: 'callers' | 'callees') {
+  const { service, ts } = p
+  const program = service.getProgram()
+  for (const { fileName, textSpan } of service.getDefinitionAtPosition(file, offset) ?? []) {
+    if (!p.files.has(fileName)) continue
+    if (direction === 'callers') {
+      for (const { from, fromSpans } of service.provideCallHierarchyIncomingCalls(
+        fileName,
+        textSpan.start,
+      )) {
+        if (!p.files.has(from.file)) continue
+        const first = fromSpans[0]
+        if (!first) continue
+        const module = from.kind === ts.ScriptElementKind.scriptElement
+        const site = program?.getSourceFile(from.file)?.getLineAndCharacterOfPosition(first.start)
+        const use = site ? ` call ${site.line + 1}:${site.character + 1}` : ''
+        const label =
+          'caller ' +
+          (module ? '(module)' : from.name) +
+          use +
+          (fromSpans.length > 1 ? ' ×' + fromSpans.length : '')
+        yield { name: from.file, at: module ? first.start : from.selectionSpan.start, label }
+      }
+    } else {
+      for (const { to } of service.provideCallHierarchyOutgoingCalls(fileName, textSpan.start)) {
+        if (p.files.has(to.file))
+          yield { name: to.file, at: to.selectionSpan.start, label: 'callee ' + to.name }
+      }
+    }
+  }
+}
+
+function* answers(p: Project, args: z.output<typeof schema>, file?: string) {
+  const { ts, service } = p
+  const { op, query, line, column } = args
+  const names = file ? [file] : p.files.keys()
+  if (op === 'retrieve') {
+    if (!query) throw new Error('Provide query terms for retrieval')
+    yield* retrieve(p, query, args.limit + 1, file)
+    return
+  }
+  if (op === 'impact') {
+    if (!file) throw new Error('Provide path for impact')
+    for (const { name, via, hops } of p.impact(file)) {
+      yield `${hops} ${display(name)} -> ${display(via)}`
+    }
+    return
+  }
+  if (op === 'graph') {
+    for (const name of names) {
+      for (const [specifier, target] of p.imports(name)) {
+        const label = target ? display(target) : 'external/unresolved ' + clip(specifier, 160)
+        yield `${display(name)} -> ${label}`
+      }
+    }
+    return
+  }
+  const program = service.getProgram()
+  function at(name: string, offset: number, details?: string) {
+    const source = program?.getSourceFile(name)
+    if (!source) throw new Error('Source unavailable: ' + display(name))
+    const { line, character } = source.getLineAndCharacterOfPosition(offset)
+    const starts = source.getLineStarts()
+    const text = details ?? source.text.slice(starts[line], starts[line + 1]).trim()
+    return `${display(name)}:${line + 1}:${character + 1} ${clip(text, 300)}`
+  }
+  if (op === 'definition' || op === 'references' || op === 'callers' || op === 'callees') {
+    if (!file || !line || !column) throw new Error('Provide path, line and column (1-based)')
+    const offset = positionOf(program?.getSourceFile(file), line, column)
+    if (op === 'callers' || op === 'callees') {
+      const seen = new Set<string>()
+      for (const site of calls(p, file, offset, op)) {
+        const row = at(site.name, site.at, site.label)
+        if (seen.has(row)) continue
+        seen.add(row)
+        yield row
+      }
+      return
+    }
+    const items =
+      op === 'definition'
+        ? service.getDefinitionAtPosition(file, offset)
+        : service.getReferencesAtPosition(file, offset)
+    for (const item of items ?? []) {
+      if (p.files.has(item.fileName)) yield at(item.fileName, item.textSpan.start)
+    }
+  } else if (op === 'symbols' && query) {
+    const scanner = ts.createScanner(ts.ScriptTarget.Latest, true)
+    for (const item of service.getNavigateToItems(query, args.limit + 1, file, false, true)) {
+      const entry = p.files.get(item.fileName)
+      if (!entry) continue
+      // NavigateTo spans begin at the declaration (often "export"). Return
+      // a position the caller can feed straight into a references request.
+      const { start, length } = item.textSpan
+      scanner.setText(entry.text, start, length)
+      let offset = start
+      while (scanner.scan() !== ts.SyntaxKind.EndOfFileToken) {
+        if (scanner.getTokenText() === item.name) {
+          offset = scanner.getTokenStart()
+          break
+        }
+      }
+      yield at(item.fileName, offset, item.kind + ' ' + item.name)
+    }
+  } else {
+    for (const name of names) {
+      if (op === 'symbols') {
+        for (const item of service.getNavigationTree(name).childItems ?? []) {
+          if (item.nameSpan) yield at(name, item.nameSpan.start, item.kind + ' ' + item.text)
+        }
+      } else {
+        const issues = [
+          ...service.getSyntacticDiagnostics(name),
+          ...service.getSemanticDiagnostics(name),
+        ]
+        for (const issue of issues) yield at(name, issue.start ?? 0, diagnosticText(ts, issue))
+      }
+    }
+  }
+}
+
+export async function registerTools(
+  ctx: Context,
+  base: string,
+  p: Project,
+  { repoMap, checking, testFirst }: { repoMap: boolean; checking: boolean; testFirst: boolean },
+) {
+  if (repoMap) registerMap(ctx, p)
+  const checks = examples(ctx, p, checking)
+  if (checking) {
+    const { verifyEdits } = await import('./verify.ts')
+    const cases = testFirst ? (await import('./cases.ts')).typeCases(ctx, p) : undefined
+    verifyEdits(ctx, base, p, checks, cases)
+  }
+  const tool = defineTool({
+    name: 'code',
+    access: 'read',
+    schema,
+    description:
+      'TS/JS, 1-based. map(query/path), retrieve(query), impact(path), rename(query=new name) preview. probe(source) checks ./ imports in memory. AICodeExpect<AICodeEqual<A,B>> asserts types. query expands an alias.',
+    async run(args, { signal }) {
+      if (args.op === 'probe') {
+        if (!args.source || args.path || args.line || args.column)
+          throw new Error('Probe expects source with optional query and limit')
+        return checks.run(signal, args.source, args.limit, args.query)
+      } else if (args.source !== undefined) throw new Error('Source is only valid for probe')
+      if (args.op === 'map' && (args.line || args.column || (args.path && args.query)))
+        throw new Error('map expects an optional path or query and limit')
+      const file = args.path ? await p.sourceName(args.path, signal) : undefined
+      const query =
+        !file && (args.op === 'symbols' || args.op === 'retrieve' || args.op === 'map')
+          ? args.query
+          : undefined
+      await p.focus(signal, { file, query })
+      signal.throwIfAborted()
+      if (file && !p.files.has(file)) throw new Error('File not in bounded JS/TS index')
+      if (args.op === 'map')
+        return repositoryMap(p, signal, { file, query, limit: args.limit }) || '(none)'
+      if (args.op === 'rename') return previewRename(p, file, args, signal)
+      const rows: string[] = []
+      let remaining = 23000
+      for (const row of answers(p, args, file)) {
+        remaining -= row.length + 1
+        if (rows.length === args.limit || remaining < 0) {
+          rows.push('[truncated]')
+          break
+        }
+        rows.push(row)
+      }
+      if (p.partial || (args.op === 'impact' && p.incompleteImpact)) rows.push('[partial index]')
+      return rows.join('\n') || '(none)'
+    },
+  })
+  ctx.effect(() => ctx.tools.add(tool))
+  registerRename(ctx, base, p)
+}

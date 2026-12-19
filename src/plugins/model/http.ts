@@ -1,0 +1,260 @@
+import { setTimeout as delay } from 'node:timers/promises'
+import {
+  IncompleteResponse,
+  type Message,
+  type Model,
+  type ModelRequest,
+  type ModelResponse,
+} from '../../contracts.ts'
+import { effort, wireProvider } from './thinking.ts'
+
+export interface HttpOptions {
+  baseURL: string
+  model: string
+  thinking?: string
+  apiKey?: string
+  stream?: boolean
+  timeoutMs?: number
+  fetch?: typeof globalThis.fetch
+}
+
+export const blockMarker = 'anthropic:'
+
+export function userContent(
+  message: Extract<Message, { role: 'user' | 'system' }>,
+  protocol: 'messages' | 'chat',
+) {
+  const { content, images = [], audio } = message
+  if (message.role !== 'user' || (!images.length && !audio)) return content
+  if (audio && protocol !== 'chat')
+    throw Error('Audio requires a compatible Chat Completions model')
+  return [
+    ...(content ? [{ type: 'text', text: content }] : []),
+    ...(audio
+      ? [
+          {
+            type: 'input_audio',
+            input_audio: {
+              data: audio.data,
+              format: audio.mimeType === 'audio/wav' ? 'wav' : 'mp3',
+            },
+          },
+        ]
+      : []),
+    ...images.map(({ mimeType, data }) =>
+      protocol === 'messages'
+        ? { type: 'image', source: { type: 'base64', media_type: mimeType, data } }
+        : { type: 'image_url', image_url: { url: `data:${mimeType};base64,${data}` } },
+    ),
+  ]
+}
+export function isStream(response: Response) {
+  return response.headers.get('content-type')?.toLowerCase().includes('text/event-stream') ?? false
+}
+
+export function decode(data: string): unknown {
+  try {
+    return JSON.parse(data)
+  } catch {
+    throw new Error('Invalid JSON from model')
+  }
+}
+
+function frame(data: string) {
+  const value = decode(data)
+  if (value && typeof value === 'object' && 'error' in value && value.error) {
+    const error = value.error
+    if (typeof error === 'object') {
+      const overflow = (code: unknown) =>
+        code === 'context_length_exceeded' || code === 'model_context_window_exceeded'
+      if (
+        ('code' in error && overflow(error.code)) ||
+        ('type' in error && overflow(error.type)) ||
+        ('type' in error &&
+          error.type === 'invalid_request_error' &&
+          'message' in error &&
+          typeof error.message === 'string' &&
+          /^prompt is too long\b/i.test(error.message))
+      )
+        throw new IncompleteResponse('model_context_window_exceeded')
+    }
+    throw new Error('Model API error')
+  }
+  return value
+}
+
+/** Chat streams end with [DONE]. Messages consumers stop at message_stop. */
+export async function* frames(
+  response: Response,
+  signal: AbortSignal,
+  limit = 16 * 1024 * 1024,
+): AsyncGenerator<unknown> {
+  signal.throwIfAborted()
+  if (!response.body) throw new Error('Empty model response')
+  const sse = isStream(response)
+  let pending = ''
+  for await (const chunk of response.body.pipeThrough(
+    new TextDecoderStream('utf-8', { fatal: true }),
+    { signal },
+  )) {
+    pending += chunk
+    if (pending.length > limit) throw new Error('Model frame too large')
+    if (!sse) continue
+    const blocks = pending.split(/\r?\n\r?\n/)
+    pending = blocks.pop() ?? ''
+    for (const block of blocks) {
+      signal.throwIfAborted()
+      const data = block
+        .split(/\r?\n/)
+        .filter((line) => line.startsWith('data:'))
+        .map((line) => line.slice(5).trimStart())
+        .join('\n')
+      if (!data) continue
+      if (data.trim() === '[DONE]') return
+      yield frame(data)
+    }
+  }
+  signal.throwIfAborted()
+  if (!sse) yield frame(pending)
+  else if (!/^data:\s*\[DONE\]\s*$/.test(pending)) throw new Error('Interrupted model stream')
+}
+
+async function firstFrame(response: Response, signal: AbortSignal, limit: number) {
+  for await (const data of frames(response, signal, limit)) return data
+  throw Error('Empty model response')
+}
+
+// Management and OAuth requests are never replayed. Limit the decoded response
+// before parsing, and never propagate remote error bodies.
+export async function jsonOnce(
+  fetch: typeof globalThis.fetch,
+  url: string,
+  init: RequestInit & { signal: AbortSignal },
+) {
+  const { signal } = init
+  signal.throwIfAborted()
+  const response = await fetch(url, { ...init, credentials: 'omit', redirect: 'error' }).catch(
+    () => {
+      signal.throwIfAborted()
+      throw Error('Model network request failed')
+    },
+  )
+  if (!response.ok || isStream(response)) {
+    await response.body?.cancel()
+    throw Error('Unexpected model HTTP response ' + response.status)
+  }
+  return firstFrame(response, signal, 1024 * 1024)
+}
+
+// Retrying after an SSE delta could duplicate visible output or a tool invocation.
+async function send(post: () => Promise<Response>, signal: AbortSignal) {
+  for (let attempt = 0; ; attempt++) {
+    signal.throwIfAborted()
+    let wait = 300 * 2 ** attempt
+    const response = await post().catch((error: unknown) => {
+      signal.throwIfAborted()
+      if (!(error instanceof TypeError)) throw error
+      if (attempt >= 2) throw new Error('Model network request failed')
+    })
+    if (response) {
+      if (response.ok) return response
+      const { status } = response
+      if (status === 400 || status === 422) {
+        // Keep only the typed failure. Never echo the provider's body or retry a generic 4xx.
+        try {
+          await firstFrame(response, signal, 16384)
+        } catch (error) {
+          signal.throwIfAborted()
+          if (error instanceof IncompleteResponse) throw error
+        }
+      } else await response.body?.cancel()
+      const after = response.headers.get('retry-after')
+      if (after) {
+        const ms = /^\d+$/.test(after) ? Number(after) * 1000 : Date.parse(after) - Date.now()
+        if (Number.isFinite(ms)) wait = Math.max(0, ms)
+      }
+      if (attempt >= 2 || wait > 30_000 || ![408, 429, 500, 502, 503, 504, 529].includes(status)) {
+        throw new Error(`Model HTTP ${status}`)
+      }
+    }
+    await delay(wait, undefined, { signal })
+  }
+}
+
+export function validate({ baseURL, model, apiKey, timeoutMs }: HttpOptions) {
+  if (!model?.trim() || /\p{Cc}/u.test(model)) throw new Error('Invalid model name')
+  if (apiKey && !/^[!-~]+$/.test(apiKey)) throw new Error('Invalid model API key')
+  if (
+    timeoutMs !== undefined &&
+    (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2147483647)
+  )
+    throw new RangeError('Invalid model timeout')
+  const endpoint = URL.parse(baseURL)
+  if (
+    !endpoint ||
+    !['https:', 'http:'].includes(endpoint.protocol) ||
+    endpoint.username ||
+    endpoint.password ||
+    endpoint.hash
+  )
+    throw new Error('Invalid model base URL')
+  if (
+    apiKey &&
+    endpoint.protocol === 'http:' &&
+    !['127.0.0.1', '[::1]', 'localhost'].includes(endpoint.hostname)
+  )
+    throw new Error('Model API keys require HTTPS outside loopback')
+  return endpoint
+}
+
+interface Protocol {
+  path: string
+  version?: string
+  encode(request: ModelRequest, hostname: string): object
+  read(
+    response: Response,
+    onText: (text: string) => void,
+    signal: AbortSignal,
+  ): Promise<ModelResponse>
+}
+
+export function httpModel(options: HttpOptions, protocol: Protocol): Model {
+  const endpoint = validate(options)
+  const prefix = endpoint.pathname.replace(/\/+$/, '') || (protocol.version ? '/v1' : '')
+  endpoint.pathname = prefix + protocol.path
+  const { fetch = globalThis.fetch, stream = true, model, apiKey, timeoutMs = 300_000 } = options
+  const headers = new Headers({ 'content-type': 'application/json' })
+  const provider = wireProvider(endpoint, !!protocol.version)
+  const thinking = effort(provider, model, options.thinking)
+  if (protocol.version) {
+    headers.set('anthropic-version', protocol.version)
+    if (apiKey) headers.set('x-api-key', apiKey)
+  } else if (apiKey) headers.set('authorization', 'Bearer ' + apiKey)
+  return {
+    async complete(request) {
+      request.signal.throwIfAborted()
+      if (!Number.isSafeInteger(request.maxTokens) || request.maxTokens < 1)
+        throw new RangeError('Invalid maxTokens')
+      if (!request.messages.length) throw new Error('Expected at least one message')
+      const signal = AbortSignal.any([request.signal, AbortSignal.timeout(timeoutMs)])
+      const body = JSON.stringify({
+        model,
+        stream,
+        ...thinking,
+        ...protocol.encode(request, endpoint.hostname),
+      })
+      const response = await send(
+        () =>
+          fetch(endpoint, {
+            method: 'POST',
+            signal,
+            redirect: 'error',
+            headers,
+            body,
+          }),
+        signal,
+      )
+      return protocol.read(response, request.onText, signal)
+    },
+  }
+}

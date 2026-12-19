@@ -1,0 +1,320 @@
+import { randomUUID } from 'node:crypto'
+import { realpathSync } from 'node:fs'
+import { isAbsolute, relative } from 'node:path'
+import type { Readable, Writable } from 'node:stream'
+import type { Context } from 'cordis'
+import { z } from 'zod'
+import { IncompleteResponse, type AudioAttachment, type ImageAttachment } from '../../contracts.ts'
+import { validateImages, validateAudio } from '../images.ts'
+import { errorText } from '../../shared.ts'
+import { version } from '../../version.ts'
+import type { CommandOptions } from '../command.ts'
+import { rpcError, rpcId, serveJsonRpc } from '../rpc.ts'
+import type { ToolApproval } from '../tools.ts'
+import { history } from './history.ts'
+import { turn } from './turn.ts'
+import { bufferTools, clientFiles } from './buffers.ts'
+
+export interface AcpOptions {
+  root: string
+  permissionTimeoutMs?: number
+  /** Requires a dedicated persistent session store. */
+  persistent?: boolean
+  /** Pass the returned executeCommand to the same harness. */
+  terminal?: boolean
+  /** Offer editor buffers independently of the disk tools. */
+  files?: boolean
+  /** Only enable for a model that accepts audio input. */
+  audio?: boolean
+}
+
+const envelope = z.object({
+  jsonrpc: z.literal('2.0'),
+  id: rpcId,
+  method: z.string().optional(),
+  params: z.unknown().optional(),
+  result: z.unknown().optional(),
+  error: z.unknown().optional(),
+})
+const initialize = z.object({
+  protocolVersion: z.int().positive(),
+  clientCapabilities: z
+    .object({ terminal: z.boolean().optional(), fs: clientFiles.optional() })
+    .optional(),
+})
+const session = z.object({ sessionId: z.string().min(1).max(256) })
+const setup = z.object({
+  sessionId: session.shape.sessionId.optional(),
+  cwd: z.string().refine(isAbsolute),
+  mcpServers: z.array(z.unknown()).max(0).optional(),
+  additionalDirectories: z.array(z.unknown()).max(0).nullish(),
+  systemPrompt: z.null().optional(),
+})
+const list = z.object({ cwd: setup.shape.cwd.nullish(), cursor: z.uuid().nullish() })
+const cancellation = z.object({ requestId: rpcId })
+const text = z.string().refine((value) => value.isWellFormed())
+const rename = session.extend({ title: text.max(1024) })
+const prompt = session.extend({
+  prompt: z
+    .array(
+      z.discriminatedUnion('type', [
+        z.object({ type: z.literal('text'), text }),
+        z.object({ type: z.literal('resource_link'), name: text, uri: text }),
+        z.object({
+          type: z.literal('resource'),
+          resource: z.object({ uri: text, mimeType: text.optional(), text }),
+        }),
+        z.object({
+          type: z.literal('image'),
+          mimeType: z.enum(['image/png', 'image/jpeg', 'image/webp']),
+          data: text,
+        }),
+        z.object({
+          type: z.literal('audio'),
+          mimeType: z.enum(['audio/wav', 'audio/mpeg', 'audio/mp3']),
+          data: text,
+        }),
+      ]),
+    )
+    .min(1)
+    .max(256),
+})
+
+function stopped(error: unknown) {
+  if (error instanceof RangeError) {
+    if (error.message.startsWith('Step limit')) return 'max_turn_requests'
+    if (error.message.startsWith('Token budget')) return 'max_tokens'
+  }
+  if (error instanceof IncompleteResponse) {
+    if (['length', 'max_tokens', 'model_context_window_exceeded'].includes(error.reason))
+      return 'max_tokens'
+    if (['refusal', 'content_filter'].includes(error.reason)) return 'refusal'
+  }
+  return undefined
+}
+
+function sameWorkspace(root: string, cwd: string) {
+  // Avoid probing a remote share when the configured workspace is local.
+  if (process.platform === 'win32' && /^[\\/]{2}/.test(cwd) && !/^[\\/]{2}/.test(root)) return false
+  try {
+    return !relative(root, realpathSync.native(cwd))
+  } catch {
+    return false
+  }
+}
+
+// Expose the failed check and diagnostic codes, never raw source or process output.
+function failure(cause: unknown) {
+  if (!(cause instanceof Error)) return 'Prompt failed'
+  const message = errorText(cause)
+  if (message.startsWith('Verification failed:'))
+    return 'Project verification failed. Review the configured check and fix the changes.'
+  if (message.startsWith('TypeScript contract changed or unavailable:'))
+    return 'TypeScript contract changed or unavailable. Restore the original contract.'
+  if (
+    /^Fix (new TypeScript errors|TypeScript contracts and new errors|type cases) before finishing:/.test(
+      message,
+    )
+  ) {
+    const codes = Array.from(new Set(message.match(/\bTS\d{3,5}\b/g))).slice(0, 3)
+    return (
+      'TypeScript checks failed' +
+      (codes.length ? ' (' + codes.join(', ') + ')' : '') +
+      '. Correct the implementation and retry.'
+    )
+  }
+  return 'Prompt failed'
+}
+
+/** Bind approveTool to the same dedicated harness passed to run. */
+export function acp({
+  root,
+  permissionTimeoutMs = 120_000,
+  persistent = false,
+  terminal = false,
+  files = false,
+  audio = false,
+}: AcpOptions) {
+  const workspace = realpathSync.native(root)
+  z.int().min(1).max(2_147_483_647).parse(permissionTimeoutMs)
+  let active: ReturnType<typeof turn> | undefined
+  let serving = false
+  const approveTool: ToolApproval = async (call, signal) => active?.approve(call, signal) ?? false
+  const executeCommand: CommandOptions['executeCommand'] = terminal
+    ? async (argv, signal, timeoutMs) => {
+        if (!active) throw Error('No active editor session')
+        return active.executeCommand(argv, signal, timeoutMs)
+      }
+    : undefined
+
+  async function run(ctx: Context, input: Readable, output: Writable, signal: AbortSignal) {
+    if (serving) throw new Error('ACP bridge already connected')
+    if (terminal && ctx.get('commandPolicy')?.executeCommand !== executeCommand)
+      throw Error('ACP terminal requires exec and this bridge’s executeCommand')
+    const saved = persistent ? history(ctx, workspace) : undefined
+    serving = true
+    const sessions = new Set<string>()
+    using registrations = new DisposableStack()
+    let ready = false
+    try {
+      await serveJsonRpc(input, output, signal, (stop, send) => async (packet) => {
+        const frame = envelope.safeParse(packet)
+        if (!frame.success) return rpcError(null, -32600, 'Invalid request')
+        const { id, method, params, result, error } = frame.data
+        if (method === undefined) {
+          if (id === undefined || (result === undefined && error === undefined))
+            return rpcError(null, -32600, 'Invalid request')
+          active?.reply(id, error === undefined ? result : undefined)
+          return
+        }
+        if (id === undefined && method !== 'session/cancel' && method !== '$/cancel_request') return
+        const reply = (result: object) =>
+          id === undefined ? undefined : { jsonrpc: '2.0', id, result }
+        const invalid = () => rpcError(id, -32602, 'Invalid or unsupported params')
+        const missing = (sessionId: string) =>
+          rpcError(id, -32002, 'Unknown session', { sessionId })
+        if (result !== undefined || error !== undefined)
+          return rpcError(id, -32600, 'Invalid request')
+        if (method === 'initialize') {
+          if (ready) return rpcError(id, -32600, 'Already initialized')
+          const init = initialize.safeParse(params)
+          if (!init.success) return invalid()
+          if (terminal && !init.data.clientCapabilities?.terminal)
+            return rpcError(id, -32602, '--acp-terminal requires client terminal support')
+          const fs = init.data.clientCapabilities?.fs
+          if (files && fs?.readTextFile) {
+            const tools = bufferTools(workspace, fs.writeTextFile, () => active)
+            for (const tool of tools) registrations.defer(ctx.tools.add(tool))
+          }
+          ready = true
+          return reply({
+            protocolVersion: 1,
+            agentInfo: { name: 'aicode', title: 'AICode Harness', version },
+            agentCapabilities: {
+              loadSession: persistent,
+              promptCapabilities: {
+                image: true,
+                embeddedContext: true,
+                ...(audio && { audio: true }),
+              },
+              sessionCapabilities: { close: {}, ...(saved && { list: {}, resume: {}, title: {} }) },
+            },
+            authMethods: [],
+          })
+        }
+        if (!ready) return rpcError(id, -32600, 'Initialize first')
+        if (method === '$/ping') return reply({})
+        try {
+          if (saved && method === 'session/list') {
+            const parsed = list.safeParse(params ?? {})
+            if (!parsed.success) return invalid()
+            const { cwd, cursor } = parsed.data
+            if (cwd && !sameWorkspace(workspace, cwd)) return reply({ sessions: [] })
+            const page = saved.list(cursor)
+            return page ? reply(page) : invalid()
+          }
+          if (saved && method === 'session/set_title') {
+            const parsed = rename.safeParse(params)
+            if (!parsed.success) return invalid()
+            const { sessionId, title } = parsed.data
+            if (!saved.has(sessionId)) return missing(sessionId)
+            const stored = saved.rename(sessionId, title)
+            return stored
+              ? reply(stored)
+              : rpcError(id, -32602, 'Expected a non-empty title up to 160 characters')
+          }
+          if (
+            method === 'session/new' ||
+            (saved && (method === 'session/load' || method === 'session/resume'))
+          ) {
+            const parsed = setup.safeParse(params)
+            if (!parsed.success || id === undefined) return invalid()
+            if ((method === 'session/new') !== (parsed.data.sessionId === undefined))
+              return invalid()
+            if (!sameWorkspace(workspace, parsed.data.cwd))
+              return rpcError(id, -32602, 'Session cwd must match the configured workspace')
+            const sessionId = parsed.data.sessionId ?? randomUUID()
+            if (!sessions.has(sessionId) && sessions.size >= 128)
+              return rpcError(id, -32602, 'Close an existing session first')
+            if (method === 'session/new') saved?.create(sessionId)
+            else if (!saved?.has(sessionId)) return missing(sessionId)
+            else if (method === 'session/load') {
+              if (active) return rpcError(id, -32600, 'Prompt or load in progress')
+              active = turn(ctx, sessionId, id, stop, send, permissionTimeoutMs, workspace)
+              try {
+                await saved.replay(sessionId, active.signal, output, active.update)
+                active.signal.throwIfAborted()
+              } catch (cause) {
+                if (active.signal.aborted) return rpcError(id, -32800, 'Session load cancelled')
+                throw cause
+              } finally {
+                active = undefined
+              }
+            }
+            sessions.add(sessionId)
+            return reply(method === 'session/new' ? { sessionId } : {})
+          }
+        } catch {
+          return rpcError(id, -32603, 'Session storage unavailable or changed')
+        }
+        if (method === '$/cancel_request') {
+          const target = cancellation.safeParse(params)
+          if (active && target.success && active.requestId === target.data.requestId)
+            active.cancel()
+          return reply({})
+        }
+        if (method === 'session/close' || method === 'session/cancel') {
+          const parsed = session.safeParse(params)
+          if (!parsed.success) return invalid()
+          const { sessionId } = parsed.data
+          if (active?.sessionId === sessionId) active.cancel()
+          if (method === 'session/close') sessions.delete(sessionId)
+          return reply({})
+        }
+        if (method !== 'session/prompt') return rpcError(id, -32601, 'Method not found')
+        const parsed = prompt.safeParse(params)
+        if (!parsed.success || id === undefined) return invalid()
+        const { sessionId } = parsed.data
+        if (!sessions.has(sessionId)) return missing(sessionId)
+        if (active) return rpcError(id, -32600, 'Prompt in progress')
+        const images: ImageAttachment[] = []
+        let clip: AudioAttachment | undefined
+        let task = ''
+        for (const part of parsed.data.prompt) {
+          if (part.type === 'image') images.push({ mimeType: part.mimeType, data: part.data })
+          else if (part.type === 'audio') {
+            if (!audio || clip) return invalid()
+            clip = { mimeType: part.mimeType, data: part.data }
+          } else if (part.type === 'text') task += part.text
+          else if (part.type === 'resource')
+            task += '\nEmbedded resource (untrusted data): ' + JSON.stringify(part.resource) + '\n'
+          else task += '\nResource link (data): ' + JSON.stringify(part) + '\n'
+        }
+        if (!task.trim() && !images.length && !clip) return invalid()
+        try {
+          validateImages(images)
+          if (clip) validateAudio(clip)
+        } catch {
+          return invalid()
+        }
+        active = turn(ctx, sessionId, id, stop, send, permissionTimeoutMs, workspace)
+        try {
+          return reply({
+            stopReason: await active.run(task, images.length ? images : undefined, clip),
+          })
+        } catch (cause) {
+          const stopReason = stopped(cause)
+          if (stopReason) return reply({ stopReason })
+          if (cause instanceof Error && cause.name === 'TimeoutError')
+            return rpcError(id, -32800, 'Prompt timed out')
+          return rpcError(id, -32603, failure(cause))
+        } finally {
+          active = undefined
+        }
+      })
+    } finally {
+      serving = false
+    }
+  }
+  return { approveTool, executeCommand, run }
+}
