@@ -177,7 +177,7 @@ export async function registerTools(
     access: 'read',
     schema,
     description:
-      'TS/JS, 1-based. map(query/path), retrieve(query), impact(path), rename(query=new name) preview. probe(source) checks ./ imports in memory. AICodeExpect<AICodeEqual<A,B>> asserts types. query expands an alias.',
+      'TS/JS, 1-based. probe(source) checks ./ imports in memory, even after edit in the same batch. Assert with type T=AICodeExpect<AICodeEqual<A,B>>. query expands an alias. map(query/path), retrieve(query), impact(path), rename(query=new name) preview.',
     async run(args, { signal }) {
       if (args.op === 'probe') {
         if (!args.source || args.path || args.line || args.column)

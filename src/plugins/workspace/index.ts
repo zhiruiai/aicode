@@ -83,7 +83,7 @@ export function workspaceTools(
     defineTool({
       name: 'edit',
       description:
-        'Unique exact old/new or atomic disjoint edits. whole:true + new needs a full read, attachment or version hash.',
+        'Unique exact old/new or atomic disjoint edits. whole:true + new needs a full read or version hash. Attached files count as read.',
       access: 'write',
       schema: edit.extend({ path }),
       async run({ path, ...args }, { signal }) {
