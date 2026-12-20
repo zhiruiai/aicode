@@ -6,6 +6,7 @@ import {
   type ModelRequest,
   type ModelResponse,
 } from '../../contracts.ts'
+import { validate } from './config.ts'
 import { effort, wireProvider } from './thinking.ts'
 
 export interface HttpOptions {
@@ -179,32 +180,6 @@ async function send(post: () => Promise<Response>, signal: AbortSignal) {
     }
     await delay(wait, undefined, { signal })
   }
-}
-
-export function validate({ baseURL, model, apiKey, timeoutMs }: HttpOptions) {
-  if (!model?.trim() || /\p{Cc}/u.test(model)) throw new Error('Invalid model name')
-  if (apiKey && !/^[!-~]+$/.test(apiKey)) throw new Error('Invalid model API key')
-  if (
-    timeoutMs !== undefined &&
-    (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2147483647)
-  )
-    throw new RangeError('Invalid model timeout')
-  const endpoint = URL.parse(baseURL)
-  if (
-    !endpoint ||
-    !['https:', 'http:'].includes(endpoint.protocol) ||
-    endpoint.username ||
-    endpoint.password ||
-    endpoint.hash
-  )
-    throw new Error('Invalid model base URL')
-  if (
-    apiKey &&
-    endpoint.protocol === 'http:' &&
-    !['127.0.0.1', '[::1]', 'localhost'].includes(endpoint.hostname)
-  )
-    throw new Error('Model API keys require HTTPS outside loopback')
-  return endpoint
 }
 
 interface Protocol {

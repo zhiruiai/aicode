@@ -1,18 +1,6 @@
 import { z } from 'zod'
-import { jsonOnce, validate } from './http.ts'
-
-/** Pin both management and inference to the same explicitly configured local server. */
-export function llamaURL(value: string | undefined) {
-  if (!value) return ''
-  const endpoint = URL.parse(value)
-  if (
-    !endpoint ||
-    !/^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::[1-9]\d{0,4})?(?:\/v1)?\/?$/i.test(value)
-  )
-    throw Error('AICODE_LLAMA_URL requires a loopback HTTP(S) URL with optional /v1')
-  if (endpoint.hostname === 'localhost') endpoint.hostname = '127.0.0.1'
-  return endpoint.origin + '/v1?autoload=false'
-}
+import { llamaURL, validate } from './config.ts'
+import { jsonOnce } from './http.ts'
 
 const catalogue = z.object({
   data: z

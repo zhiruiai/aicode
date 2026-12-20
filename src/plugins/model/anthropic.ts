@@ -1,3 +1,4 @@
+import { anthropicURL } from './config.ts'
 import { z } from 'zod'
 import {
   IncompleteResponse,
@@ -17,7 +18,6 @@ import {
 } from './http.ts'
 
 export type AnthropicOptions = Omit<HttpOptions, 'baseURL'> & { baseURL?: string }
-export const anthropicURL = 'https://api.anthropic.com/v1'
 
 const thinking = z.object({
   type: z.literal('thinking'),

@@ -59,7 +59,7 @@ async function operation(
       typescript: available('typescript'),
     }
     try {
-      const model = (await import('../plugins/model/index.ts')).modelInfo()
+      const model = (await import('../plugins/model/config.ts')).modelInfo()
       if ((v.code || v.contract || v['test-first'] || v['check-code']) && !details.typescript)
         throw Error('Install typescript to use code tools')
       return { ...details, ready: true, ...model }
@@ -71,9 +71,9 @@ async function operation(
   const chat = ['sessions', 'export', 'fork'].includes(action)
   const changes = ['history', 'undo', 'recover'].includes(action)
   const { boot } = await import('../core/index.ts')
-  const { database, sessionStore } = await import('../plugins/state.ts')
+  const { database } = await import('../plugins/database.ts')
   const plugins = chat
-    ? [sessionStore(false, v.recall)]
+    ? [(await import('../plugins/state.ts')).sessionStore(false, v.recall)]
     : changes
       ? [(await import('../plugins/history.ts')).history(root)]
       : (await import('../plugins/evolution.ts')).projectLearning(root)

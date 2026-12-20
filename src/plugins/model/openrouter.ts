@@ -1,7 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { jsonOnce } from './http.ts'
-
-export const openRouterURL = 'https://openrouter.ai/api/v1'
+import { openRouterURL } from './config.ts'
 
 /** OpenRouter's headless PKCE flow returns a single-use code in the browser. */
 export function openRouterAuth(fetch: typeof globalThis.fetch, known: (value: string) => boolean) {

@@ -1,7 +1,7 @@
 import { emitKeypressEvents, type Key } from 'node:readline'
 import { restoreInput } from '../plugins/tui/input.ts'
 import type { Model } from '../contracts.ts'
-import { validate } from '../plugins/model/http.ts'
+import { validate } from '../plugins/model/config.ts'
 import { switchableModelFromEnv, withStoredCredential } from '../plugins/model/index.ts'
 import { openRouterAuth } from '../plugins/model/openrouter.ts'
 import { redactor } from '../plugins/redaction.ts'

@@ -45,12 +45,14 @@ function fingerprint(p: Project, file: string, offset: number, name: string) {
 // Resolve the transformed symbol in an isolated overlay and require exactly
 // the same set of references, accounting for shorthand and import aliases.
 function checkPlan(p: Project, edits: Edit[], file: string, position: number, signal: AbortSignal) {
-  const { ts, host } = p
+  using trial = p.overlay(signal)
+  const { service } = trial
   const locations = new Set<string>()
-  const files = new Map<string, string>()
+  const affected = new Set<string>()
   let anchor = -1
   for (const { key, ranges, content } of edits) {
-    files.set(key, content)
+    affected.add(key)
+    trial.set(key, content)
     let delta = 0
     for (const range of ranges) {
       const next = range.start + delta + range.prefix
@@ -59,41 +61,27 @@ function checkPlan(p: Project, edits: Edit[], file: string, position: number, si
       delta += range.text.length - (range.end - range.start)
     }
   }
-  const service = ts.createLanguageService({
-    ...host,
-    getScriptSnapshot: (path) =>
-      files.has(path)
-        ? ts.ScriptSnapshot.fromString(files.get(path)!)
-        : host.getScriptSnapshot(path),
-    readFile: (path) => files.get(path) ?? host.readFile(path),
-    getCancellationToken: () => ({ isCancellationRequested: () => signal.aborted }),
-  })
-  try {
-    const renamed =
-      anchor < 0 ? [] : service.findRenameLocations(file, anchor, false, false, preferences)
-    if (
-      !renamed ||
-      renamed.length !== locations.size ||
-      renamed.some((item) => !locations.delete(item.fileName + ':' + item.textSpan.start))
-    )
-      throw Error('Rename conflict: symbol references would change')
-    // An unchanged barrel can acquire a duplicate export through export *.
-    const affected = new Set(files.keys())
-    if (!p.partial)
-      for (const key of files.keys()) for (const { name } of p.impact(key)) affected.add(name)
-    for (const path of p.incompleteImpact ? p.files.keys() : affected) {
-      signal.throwIfAborted()
-      const diagnostics = (s: typeof service) => [
-        ...s.getSyntacticDiagnostics(path),
-        ...s.getSemanticDiagnostics(path),
-      ]
-      const after = diagnostics(service)
-      if (!after.length) continue
-      const issue = newDiagnostics(ts, diagnostics(p.service), after).next().value
-      if (issue) throw Error('Rename conflict in ' + display(path) + ' (TS' + issue.code + ')')
-    }
-  } finally {
-    service.dispose()
+  const renamed =
+    anchor < 0 ? [] : service.findRenameLocations(file, anchor, false, false, preferences)
+  if (
+    !renamed ||
+    renamed.length !== locations.size ||
+    renamed.some((item) => !locations.delete(item.fileName + ':' + item.textSpan.start))
+  )
+    throw Error('Rename conflict: symbol references would change')
+  // An unchanged barrel can acquire a duplicate export through export *.
+  if (!p.partial)
+    for (const { key } of edits) for (const { name } of p.impact(key)) affected.add(name)
+  for (const path of p.incompleteImpact ? p.files.keys() : affected) {
+    signal.throwIfAborted()
+    const diagnostics = (s: typeof service) => [
+      ...s.getSyntacticDiagnostics(path),
+      ...s.getSemanticDiagnostics(path),
+    ]
+    const after = diagnostics(service)
+    if (!after.length) continue
+    const issue = newDiagnostics(p.ts, diagnostics(p.service), after).next().value
+    if (issue) throw Error('Rename conflict in ' + display(path) + ' (TS' + issue.code + ')')
   }
 }
 

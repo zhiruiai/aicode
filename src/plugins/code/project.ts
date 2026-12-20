@@ -175,9 +175,39 @@ export function project(
     readDirectory: () => [],
     getDirectories: () => [],
   }
-  const service = ts.createLanguageService(host)
+  const registry = ts.createDocumentRegistry(true, base)
+  const service = ts.createLanguageService(host, registry)
   const wide = catalog(ts, options)
   let snapshots: Files = new Map()
+
+  // Share parsing within one project. Virtual revisions must never collide
+  // with disk versions or with another preview of the same path.
+  let serial = 0
+  function overlay(signal: AbortSignal, roots = host.getScriptFileNames) {
+    const changes: Files = new Map()
+    let version = ''
+    const service = ts.createLanguageService(
+      {
+        ...host,
+        getProjectVersion: () => version,
+        getScriptFileNames: roots,
+        getScriptVersion: (name) => changes.get(name)?.version ?? host.getScriptVersion(name),
+        getScriptSnapshot: (name) => changes.get(name)?.snapshot ?? host.getScriptSnapshot(name),
+        // Leave fileExists unchanged so synthetic roots cannot satisfy real imports.
+        readFile: (name) => changes.get(name)?.text ?? host.readFile(name),
+        getCancellationToken: () => ({ isCancellationRequested: () => signal.aborted }),
+      },
+      registry,
+    )
+    return {
+      service,
+      set(name: string, text: string) {
+        version = 'overlay:' + ++serial
+        changes.set(name, script(text, version))
+      },
+      [Symbol.dispose]: () => service.dispose(),
+    }
+  }
 
   // Ordinary probes have a single root. Proposed edits must also satisfy
   // the pinned contracts, using only indexed snapshots and bundled libraries.
@@ -201,31 +231,17 @@ export function project(
       text = variant.text + '\n' + text
     } else if (owner) text = owner.text + '\n' + text
     else for (let n = 1; files.has(file); n++) file = base + 'probe-' + n + '.ts'
-    let example = script(text, '1')
-    const alternative = variant && !inline ? script(variant.text, 'candidate') : undefined
-    const local = (name: string) =>
-      name === file ? example : name === variant?.file ? alternative : undefined
-    const overlay = ts.createLanguageService({
-      ...host,
-      getProjectVersion: () => example.version,
-      getScriptFileNames: () =>
-        inline
-          ? Array.from(files.keys())
-          : variant
-            ? [file, ...(variant.mode === 'workspace' ? files : contracts).keys()]
-            : [file],
-      getScriptVersion: (name) => local(name)?.version ?? host.getScriptVersion(name),
-      getScriptSnapshot: (name) => local(name)?.snapshot ?? host.getScriptSnapshot(name),
-      // Synthetic roots are loaded by snapshot only. An import of ./probe
-      // in an existing module must still resolve against the real index.
-      readFile: (name) => local(name)?.text ?? host.readFile(name),
-      getCancellationToken: () => ({ isCancellationRequested: () => signal.aborted }),
+    const trial = overlay(signal, () => {
+      if (inline) return host.getScriptFileNames()
+      return variant ? [file, ...(variant.mode === 'workspace' ? files : contracts).keys()] : [file]
     })
+    if (variant && !inline) trial.set(variant.file, variant.text)
+    trial.set(file, text)
     // Append only missing type helpers. Existing declarations and imports win,
     // diagnostics keep their original positions and no helper enters globals.
     if (!owner && !inline && text.includes('AICode')) {
       try {
-        const program = overlay.getProgram()!
+        const program = trial.service.getProgram()!
         const source = program.getSourceFile(file)!
         const checker = program.getTypeChecker()
         const missing = new Set<string>()
@@ -242,13 +258,13 @@ export function project(
           ts.forEachChild(node, visit)
         }
         visit(source)
-        if (missing.size) example = script([text, 'export {}', ...missing].join('\n'), '2')
+        if (missing.size) trial.set(file, [text, 'export {}', ...missing].join('\n'))
       } catch (error) {
-        overlay.dispose()
+        trial[Symbol.dispose]()
         throw error
       }
     }
-    return { service: overlay, file, [Symbol.dispose]: () => overlay.dispose() }
+    return { ...trial, file }
   }
   function specifiers(text: string) {
     return new Set(importSpecifiers(ts, text).map((ref) => ref.fileName))
@@ -503,6 +519,7 @@ export function project(
     nameOf,
     sourceName,
     imports,
+    overlay,
     probe,
     probeImports: (text: string) => addImports(new Set(), base + 'probe.ts', text),
     get files() {

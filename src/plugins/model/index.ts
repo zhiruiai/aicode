@@ -1,97 +1,20 @@
 import type { Model } from '../../contracts.ts'
-import { anthropicModel, anthropicURL, type AnthropicOptions } from './anthropic.ts'
+import { anthropicModel, type AnthropicOptions } from './anthropic.ts'
 import { chatModel, type ChatOptions } from './chat.ts'
-import { validate } from './http.ts'
-import { effort, levels, wireProvider } from './thinking.ts'
-import { llamaRouter, llamaURL } from './llama.ts'
+import { checkName, configuration, providersFor, suggestions, type Provider } from './config.ts'
+import { levels } from './thinking.ts'
+import { llamaRouter } from './llama.ts'
 import { official } from './credentials.ts'
-import { openRouterAuth, openRouterURL } from './openrouter.ts'
+import { openRouterAuth } from './openrouter.ts'
+export { modelInfo } from './config.ts'
 export { withStoredCredential } from './credentials.ts'
 export { anthropicModel, chatModel, type AnthropicOptions, type ChatOptions }
-
-const suggestions = {
-  deepseek: ['deepseek-flash', 'deepseek-v4-pro'],
-  anthropic: ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-haiku-5-5'],
-  openai: ['gpt-5.4', 'gpt-5.4-mini'],
-  openrouter: ['openrouter/auto-code', 'openrouter/auto'],
-  custom: [],
-  llama: [],
-} as const
-type Provider = keyof typeof suggestions
-
-function providersFor(env: NodeJS.ProcessEnv) {
-  return {
-    deepseek: {
-      key: 'DEEPSEEK_API_KEY',
-      baseURL: 'https://api.deepseek.com',
-      model: suggestions.deepseek[0],
-    },
-    openai: { key: 'OPENAI_API_KEY', baseURL: 'https://api.openai.com/v1', model: '' },
-    openrouter: {
-      key: 'OPENROUTER_API_KEY',
-      baseURL: openRouterURL,
-      model: suggestions.openrouter[0],
-    },
-    anthropic: { key: 'ANTHROPIC_API_KEY', baseURL: anthropicURL, model: suggestions.anthropic[0] },
-    custom: { key: 'AICODE_API_KEY', baseURL: env.AICODE_BASE_URL ?? '', model: '' },
-    llama: { key: 'AICODE_LLAMA_API_KEY', baseURL: llamaURL(env.AICODE_LLAMA_URL), model: '' },
-  }
-}
-
-function checkName(model: string, keys: Iterable<string | undefined>) {
-  if (!model.isWellFormed() || /[\p{Bidi_Control}\u2028\u2029]/u.test(model))
-    throw new Error('Invalid model name')
-  for (const key of keys)
-    if (key && key.length >= 8 && model.includes(key)) throw new Error('Invalid model name')
-}
-
-function configuration(env: NodeJS.ProcessEnv, priorKeys: Iterable<string> = []) {
-  const providers = providersFor(env)
-  let provider = env.AICODE_PROVIDER ?? (env.AICODE_BASE_URL ? 'custom' : undefined)
-  if (!provider) {
-    const candidates = Object.entries(providers).filter(
-      ([name, { key }]) => official(name) && env[key],
-    )
-    if (candidates.length > 1)
-      throw new Error('Multiple keys found. Set AICODE_PROVIDER explicitly.')
-    provider = candidates[0]?.[0] ?? (env.AICODE_LLAMA_URL ? 'llama' : undefined)
-  }
-  if (!provider)
-    throw new Error(
-      'Set DEEPSEEK_API_KEY, ANTHROPIC_API_KEY, OPENROUTER_API_KEY, or AICODE_MODEL and either OPENAI_API_KEY or AICODE_BASE_URL',
-    )
-  if (!Object.hasOwn(providers, provider))
-    throw new Error(
-      'Unknown AICODE_PROVIDER. Choose deepseek, openai, openrouter, anthropic, llama or custom.',
-    )
-  const entry = providers[provider as keyof typeof providers]
-  const apiKey = env[entry.key]
-  const model = env.AICODE_MODEL ?? entry.model
-  if (!apiKey && official(provider)) throw new Error(`Set ${entry.key}`)
-  if (provider === 'llama' && !entry.baseURL) throw new Error('Set AICODE_LLAMA_URL')
-  if (!entry.baseURL) throw new Error('Set AICODE_MODEL with AICODE_BASE_URL')
-  if (!model) throw new Error('Set AICODE_MODEL')
-  checkName(model, [...priorKeys, ...Object.values(providers).map(({ key }) => env[key])])
-  const options = { model, baseURL: entry.baseURL, apiKey, thinking: env.AICODE_THINKING }
-  const protocol = wireProvider(validate(options), provider === 'anthropic')
-  effort(protocol, model, options.thinking)
-  return { provider: provider as Provider, protocol, options }
-}
 
 function create(
   { provider, options }: ReturnType<typeof configuration>,
   fetch?: typeof globalThis.fetch,
 ) {
   return (provider === 'anthropic' ? anthropicModel : chatModel)({ ...options, fetch })
-}
-
-/** Resolve the same local configuration as modelFromEnv without exposing secrets. */
-export function modelInfo(env: NodeJS.ProcessEnv = process.env): {
-  provider: string
-  model: string
-} {
-  const { provider, options } = configuration(env)
-  return { provider, model: options.model }
 }
 
 export function modelFromEnv(
