@@ -10,6 +10,8 @@ import { catalog, importSpecifiers, relativeImports, termsOf, type Focus } from 
 const base = '/project/'
 const maxFiles = 256
 const maxBytes = 8 * 1024 * 1024
+const statBatch = 128
+const readBatch = 16
 const assertions = new Map([
   [
     'AICodeEqual',
@@ -384,8 +386,12 @@ export function project(
     }
     async function loadChunk(chunk: string[]) {
       const states = await Promise.all(chunk.map((name) => inspect(paths.get(name)!)))
-      const items = await Promise.all(chunk.map((name, i) => load(name, states[i])))
-      for (const [i, item] of items.entries()) if (item) found.set(chunk[i]!, item)
+      // Check metadata in larger batches, retaining read order and the open-file cap.
+      for (let start = 0; start < chunk.length && remaining; start += readBatch) {
+        const names = chunk.slice(start, start + readBatch)
+        const items = await Promise.all(names.map((name, i) => load(name, states[start + i])))
+        for (const [i, item] of items.entries()) if (item) found.set(names[i]!, item)
+      }
     }
     // Consume root files and their relative dependencies breadth first. The
     // TS resolver sees only checked workspace paths, never native files, config
@@ -422,7 +428,7 @@ export function project(
       }
       let importsLeft = 4096
       for (let start = 0; start < roots.length && remaining;) {
-        const chunk = roots.slice(start, start + 16)
+        const chunk = roots.slice(start, start + readBatch)
         start += chunk.length
         await loadChunk(chunk)
         for (const name of chunk) {
@@ -460,8 +466,8 @@ export function project(
       )
       order.sort((a, b) => scores.get(b)! - scores.get(a)!)
     }
-    for (let start = 0; start < order.length && remaining; start += 16)
-      await loadChunk(order.slice(start, start + 16))
+    for (let start = 0; start < order.length && remaining; start += statBatch)
+      await loadChunk(order.slice(start, start + statBatch))
     if (found.size < paths.size) skipped = true
     signal.throwIfAborted()
     let next = found

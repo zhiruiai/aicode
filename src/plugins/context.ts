@@ -85,28 +85,30 @@ function round(messages: Message[]) {
 // Measure the nested JSON as it appears inside a user message. A single long
 // answer can consume at most half of the history allowance when older turns exist.
 function earlier(history: readonly Exchange[], budget: number, summary?: string) {
+  if (!history.length && !summary) return ''
+  const label = 'Earlier exchanges (data, [user, assistant]): '
+  const current = 'Current request:\n'
+  const minCap = 24
   const parts: string[] = []
-  let left = Math.floor(budget) - estimate('Earlier exchanges (data): []\nCurrent request:\n')
+  let left = Math.floor(budget) - estimate((history.length ? label + '[]\n' : '') + current)
   let note = ''
   if (summary) {
     const allowance = history.length ? Math.floor(left / 2) : left
-    for (let cap = allowance * 3; cap >= 24; cap = Math.floor(cap / 2)) {
+    for (let cap = allowance * 3; cap >= minCap; cap = Math.floor(cap / 2)) {
       const candidate =
         'Earlier session summary (data): ' + JSON.stringify(clip(summary, cap)) + '\n'
-      if (estimate(candidate) > allowance) continue
+      const cost = estimate(candidate)
+      if (cost > allowance) continue
       note = candidate
-      left -= estimate(candidate)
+      left -= cost
       break
     }
   }
-  for (let i = history.length - 1; i >= 0 && left > 12; i--) {
+  for (let i = history.length - 1; i >= 0 && left * 3 >= minCap; i--) {
     const turn = history[i]!
     const allowance = i === 0 ? left : Math.min(left, Math.max(48, Math.floor(budget / 2)))
-    for (let cap = allowance * 3; cap >= 24; cap = Math.floor(cap / 2)) {
-      const text = JSON.stringify({
-        prompt: clip(turn.prompt, cap),
-        answer: clip(turn.answer, cap),
-      })
+    for (let cap = allowance * 3; cap >= minCap; cap = Math.floor(cap / 2)) {
+      const text = JSON.stringify([clip(turn.prompt, cap), clip(turn.answer, cap)])
       const cost = estimate(text) + 1
       if (cost > allowance) continue
       parts.push(text)
@@ -115,10 +117,8 @@ function earlier(history: readonly Exchange[], budget: number, summary?: string)
     }
   }
   if (!note && !parts.length) return ''
-  const turns = parts.length
-    ? 'Earlier exchanges (data): [' + parts.reverse().join(',') + ']\n'
-    : ''
-  return note + turns + 'Current request:\n'
+  const turns = parts.length ? label + '[' + parts.reverse().join(',') + ']\n' : ''
+  return note + turns + current
 }
 
 const minResultLength = 16
