@@ -260,7 +260,8 @@ export function project(
           }
           ts.forEachChild(node, visit)
         }
-        visit(source)
+        // Keep parse errors on the submitted text, including at end of input.
+        if (!program.getSyntacticDiagnostics(source).length) visit(source)
         if (missing.size) trial.set(file, [text, 'export {}', ...missing].join('\n'))
       } catch (error) {
         trial[Symbol.dispose]()

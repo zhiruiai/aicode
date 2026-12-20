@@ -229,15 +229,19 @@ function inspect(
     const at = source.getLineAndCharacterOfPosition(alias.name.getStart(source))
     return ` | left type declared at ${path}:${at.line + 1}:${at.character + 1}`
   }
-  const rows = issues.slice(0, limit).map((issue) => {
-    const at = unit.getLineAndCharacterOfPosition(issue.start ?? 0)
-    return (
+  // A single parse error can produce a cascade. Show where it starts.
+  const rows = issues.slice(0, syntax.length ? 1 : limit).map((issue) => {
+    const pos = issue.start ?? 0
+    const at = unit.getLineAndCharacterOfPosition(pos)
+    const report =
       `${display(file)}:${at.line + 1}:${at.character + 1} ` +
-      describeIssue(p.ts, program, issue, source.length, undefined, locate) +
-      negativeExample(p.ts, unit, issue, issues, source.length)
-    )
+      describeIssue(p.ts, program, issue, source.length, undefined, locate)
+    if (!syntax.length) return report + negativeExample(p.ts, unit, issue, issues, source.length)
+    const left = source.slice(Math.max(0, pos - 60), pos)
+    const right = source.slice(pos, pos + 32)
+    return report + ' | ' + JSON.stringify(left + '▏' + right)
   })
-  if (issues.length > limit) rows.push('[truncated]')
+  if (issues.length > rows.length) rows.push('[truncated]')
   if (!issues.length && query) rows.push(query + ' = ' + expandAlias(p.ts, program, file, query))
   // A true/false alias (or a comment describing the expected value) compiles
   // either way. Show what the compiler inferred and leave real assertions intact.
