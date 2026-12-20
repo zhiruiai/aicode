@@ -17,7 +17,8 @@ const assertions = new Map([
   ],
   ['AICodeExpect', 'type AICodeExpect<T extends true> = T'],
 ])
-const virtual = (root: string, file: string) => base + relative(root, file).split(sep).join('/')
+export const virtual = (root: string, file: string) =>
+  base + relative(root, file).split(sep).join('/')
 export const display = (name: string) => name.slice(base.length)
 const generated = /\/(?:dist|coverage|\.next)\//
 export const isSource = (name: string) =>
@@ -546,3 +547,9 @@ export function project(
 }
 
 export type Project = ReturnType<typeof project>
+
+export interface CodeWorkspace {
+  root: string
+  contracts: Project['contracts']
+  getProject(): Project
+}

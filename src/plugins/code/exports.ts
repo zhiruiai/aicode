@@ -187,7 +187,7 @@ function review(
 }
 
 // Advisory only, once per original request. Never discover additional files.
-export function entryReview(ctx: Context, p: Project, sourceName: (path: string) => string) {
+export function entryReview(ctx: Context, sourceName: (path: string) => string) {
   const active = new WeakMap<AbortSignal, NonNullable<ReturnType<typeof request>>>()
   ctx.on('agent/open', (signal, { prompt, attachments, mask }) => {
     if (attachments) return
@@ -199,7 +199,7 @@ export function entryReview(ctx: Context, p: Project, sourceName: (path: string)
   }
   ctx.on('agent/steer', clear)
   ctx.on('agent/finish', clear)
-  return (signal: AbortSignal, changed: ReadonlySet<string>) => {
+  return (p: Project, signal: AbortSignal, changed: ReadonlySet<string>) => {
     const task = active.get(signal)
     if (!task || p.partial || !task.files.some((file) => changed.has(file))) return
     const note = review(p, task, changed)

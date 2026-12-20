@@ -2,7 +2,7 @@ import type { Context } from 'cordis'
 import { z } from 'zod'
 import { defineTool } from '../../contracts.ts'
 import { clip } from '../../shared.ts'
-import { diagnosticText, display, positionOf, type Project } from './project.ts'
+import { diagnosticText, display, positionOf, type CodeWorkspace, type Project } from './project.ts'
 import { examples } from './examples.ts'
 import { previewRename, registerRename } from './rename.ts'
 import { retrieve } from './retrieve.ts'
@@ -161,16 +161,16 @@ function* answers(p: Project, args: z.output<typeof schema>, file?: string) {
 
 export async function registerTools(
   ctx: Context,
-  base: string,
-  p: Project,
+  workspace: CodeWorkspace,
   { repoMap, checking, testFirst }: { repoMap: boolean; checking: boolean; testFirst: boolean },
 ) {
-  if (repoMap) registerMap(ctx, p)
-  const checks = examples(ctx, p, checking)
+  const { getProject } = workspace
+  if (repoMap) registerMap(ctx, getProject())
+  const checks = examples(ctx, getProject, checking)
   if (checking) {
     const { verifyEdits } = await import('./verify.ts')
-    const cases = testFirst ? (await import('./cases.ts')).typeCases(ctx, p) : undefined
-    verifyEdits(ctx, base, p, checks, cases)
+    const cases = testFirst ? (await import('./cases.ts')).typeCases(ctx, getProject) : undefined
+    verifyEdits(ctx, workspace, checks, cases)
   }
   const tool = defineTool({
     name: 'code',
@@ -186,6 +186,7 @@ export async function registerTools(
       } else if (args.source !== undefined) throw new Error('Source is only valid for probe')
       if (args.op === 'map' && (args.line || args.column || (args.path && args.query)))
         throw new Error('map expects an optional path or query and limit')
+      const p = getProject()
       const file = args.path ? await p.sourceName(args.path, signal) : undefined
       const query =
         !file && (args.op === 'symbols' || args.op === 'retrieve' || args.op === 'map')
@@ -212,5 +213,5 @@ export async function registerTools(
     },
   })
   ctx.effect(() => ctx.tools.add(tool))
-  registerRename(ctx, base, p)
+  registerRename(ctx, workspace.root, getProject)
 }

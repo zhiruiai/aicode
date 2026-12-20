@@ -1,5 +1,7 @@
 import { realpathSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import type { Plugin } from '../../core/index.ts'
+import type { Project } from './project.ts'
 
 export interface TypeCaseReport {
   phase: 'baseline' | 'revision' | 'recheck'
@@ -43,15 +45,26 @@ export function codeIntelligence(
     inject: repoMap ? ['tools', 'window'] : ['tools'],
     async apply(ctx) {
       const base = realpathSync.native(root)
-      const { default: ts } = await import('typescript').catch((cause) => {
+      const require = createRequire(import.meta.url)
+      let compiler: string
+      try {
+        compiler = require.resolve('typescript')
+      } catch (cause) {
         throw new Error('The code plugin requires the optional typescript package', { cause })
-      })
+      }
       const { project, contractFiles } = await import('./project.ts')
-      const p = project(ts, base, await contractFiles(base, contracts))
-      ctx.effect(() => () => p.service.dispose())
-      const checking = testFirst || verify || contracts.length > 0
+      // Pin contracts before any writes, but only start TypeScript on first use.
+      const pinned = await contractFiles(base, contracts)
+      let active: Project | undefined
+      function getProject() {
+        ctx.fiber.assertRunning()
+        return (active ??= project(require(compiler), base, pinned))
+      }
+      ctx.effect(() => () => active?.service.dispose())
       const { registerTools } = await import('./tools.ts')
-      await registerTools(ctx, base, p, { repoMap, checking, testFirst })
+      const checking = testFirst || verify || pinned.size > 0
+      const workspace = { root: base, contracts: pinned, getProject }
+      await registerTools(ctx, workspace, { repoMap, checking, testFirst })
     },
   }
 }

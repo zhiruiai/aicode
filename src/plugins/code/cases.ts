@@ -239,14 +239,14 @@ function evaluate(p: Project, signal: AbortSignal, suite: Suite, recheck: boolea
 }
 
 /** Keep the initial expectations separate from throwaway probes and operator contracts. */
-export function typeCases(ctx: Context, p: Project) {
+export function typeCases(ctx: Context, getProject: () => Project) {
   const active = new WeakMap<AbortSignal, Suite>()
   const missing = new WeakSet<AbortSignal>()
   const pending = new WeakSet<AbortSignal>()
   const instruction =
     'Before editing TS/JS, call type_cases once with 3-5 focused public API checks. Test distinct requirements. For generics include a mixed union and edge types such as never. A failing baseline is expected. Then batch all related edits including exports. Rechecks are automatic.'
   function check(signal: AbortSignal, suite: Suite, phase: TypeCaseReport['phase']) {
-    const { summary, text } = evaluate(p, signal, suite, phase === 'recheck')
+    const { summary, text } = evaluate(getProject(), signal, suite, phase === 'recheck')
     suite.failure = summary.failed.length ? 'Fix type cases before finishing:\n' + text : undefined
     active.set(signal, suite)
     missing.delete(signal)
@@ -263,6 +263,7 @@ export function typeCases(ctx: Context, p: Project) {
       'Define 1-8 exact TS type checks. setup: ./ imports and optional type aliases. Example case: {name:"literal",actual:"Box<1>",expected:"{value:1}"}. Fix code on failure. Only to correct mistaken tests resubmit all names with reason.',
     schema,
     async run(input, { signal }) {
+      const p = getProject()
       const suite = prepare(p, input)
       await p.refresh(signal, suite.roots)
       signal.throwIfAborted()
@@ -313,7 +314,7 @@ export function typeCases(ctx: Context, p: Project) {
     async recheck(signal: AbortSignal, refreshed: boolean) {
       const suite = active.get(signal)
       if (!suite || !pending.has(signal)) return
-      if (!refreshed) await p.refresh(signal, suite.roots)
+      if (!refreshed) await getProject().refresh(signal, suite.roots)
       signal.throwIfAborted()
       return check(signal, suite, 'recheck')
     },

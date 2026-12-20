@@ -9,7 +9,15 @@ import type { typeCases } from './cases.ts'
 import { entryReview } from './exports.ts'
 import type { examples } from './examples.ts'
 import { typeReview } from './probe.ts'
-import { diagnosticText, display, isSource, newDiagnostics, type Project } from './project.ts'
+import {
+  diagnosticText,
+  display,
+  isSource,
+  newDiagnostics,
+  virtual,
+  type CodeWorkspace,
+  type Project,
+} from './project.ts'
 
 interface Pending {
   diagnostics?: number
@@ -195,27 +203,26 @@ async function compare(
 
 export function verifyEdits(
   ctx: Context,
-  root: string,
-  p: Project,
+  { root, getProject, contracts: pinned }: CodeWorkspace,
   checks: ReturnType<typeof examples>,
   cases?: ReturnType<typeof typeCases>,
 ) {
   const advised = new WeakMap<AbortSignal, string[]>()
   const paths = new WeakMap<ToolCall, string>()
   const renames = new WeakMap<AbortSignal, readonly string[]>()
-  const sourceName = (path: string) => p.nameOf(resolve(root, path.replaceAll('\\', '/')))
-  const publicExports = entryReview(ctx, p, sourceName)
+  const sourceName = (path: string) => virtual(root, resolve(root, path.replaceAll('\\', '/')))
+  const publicExports = entryReview(ctx, sourceName)
   const states = new WeakMap<AbortSignal, Pending>()
   const identity = (path: string) =>
     process.platform === 'linux' ? path : path.normalize().toLowerCase()
-  const protectedFiles = new Set(Array.from(p.contracts.keys(), identity))
+  const protectedFiles = new Set(Array.from(pinned.keys(), identity))
   async function check(signal: AbortSignal, state: Pending) {
     const roots = new Set([
       ...state.files,
       ...(cases?.roots(signal) ?? []),
       ...checks.roots(signal),
     ])
-    const errors = await compare(p, state, signal, roots).catch((error: unknown) => {
+    const errors = await compare(getProject(), state, signal, roots).catch((error: unknown) => {
       // The agent and toolkit rethrow the original abort after listeners settle.
       if (signal.aborted) return undefined
       throw error
@@ -226,7 +233,7 @@ export function verifyEdits(
       states.delete(signal)
       return undefined
     }
-    const label = p.contracts.size
+    const label = pinned.size
       ? 'Fix TypeScript contracts and new errors before finishing'
       : 'Fix new TypeScript errors before finishing'
     state.failure = label + ':\n' + clip(errors.join('\n'), 2048)
@@ -236,9 +243,9 @@ export function verifyEdits(
   ctx.on('agent/start', async (signal, notes, data) => {
     const resumed: readonly string[] = (await ctx.get('tasks')?.resuming(signal)) ?? []
     const changed = new Set(resumed.map(sourceName).filter(isSource))
-    if (!p.contracts.size && !changed.size) return
-    if (p.contracts.size) {
-      const files = Array.from(p.contracts.keys(), display)
+    if (!pinned.size && !changed.size) return
+    if (pinned.size) {
+      const files = Array.from(pinned.keys(), display)
       notes.push(
         'Meet the public TypeScript contracts. Read-only test files: ' +
           clip(JSON.stringify(files), 1000) +
@@ -261,7 +268,7 @@ export function verifyEdits(
     if (!isSource(name)) return
     cases?.require(signal)
     if (call.name === 'rename') return // The refactor scans the full project before preparing edits.
-    if (!states.get(signal)?.files.size) await p.refresh(signal, new Set([name]))
+    if (!states.get(signal)?.files.size) await getProject().refresh(signal, new Set([name]))
     paths.set(call, name)
   })
   ctx.on('code/renamed', (files, signal) => {
@@ -274,7 +281,7 @@ export function verifyEdits(
     if (!renamed && (!name || !result.ok || result.access !== 'write')) return
     // The index still holds the pre-edit files. A failed write never triggers the compiler.
     const state: Pending = states.get(signal) ?? { files: new Set() }
-    if (!state.resumed) state.before ??= p.service.getProgram()
+    if (!state.resumed) state.before ??= getProject().service.getProgram()
     if (renamed) {
       renames.delete(signal)
       for (const file of renamed) state.files.add(file)
@@ -288,7 +295,7 @@ export function verifyEdits(
   ctx.on('tools/complete', async (results, signal) => {
     const state: Pending = states.get(signal) ?? { files: new Set() }
     const changed = state.last !== undefined
-    const refresh = changed || p.contracts.size > 0
+    const refresh = changed || pinned.size > 0
     if (!refresh && !cases) return
     const result = state.last ?? results.at(-1)
     const previous = state.failure
@@ -298,7 +305,7 @@ export function verifyEdits(
     const summary = await cases?.recheck(signal, refresh)
     if (!result) return
     if (changed || previous !== failure) {
-      const contracts = p.contracts.size ? 'TypeScript contracts passed. ' : ''
+      const contracts = pinned.size ? 'TypeScript contracts passed. ' : ''
       const existing = state.diagnostics ? ' Existing: ' + state.diagnostics + '.' : ''
       result.content +=
         '\n' + (failure ?? contracts + 'No new errors in bounded TS/JS check.' + existing)
@@ -306,7 +313,7 @@ export function verifyEdits(
     if (summary) result.content += '\n' + summary
     const shown = advised.get(signal) ?? []
     if (changed && (!failure || state.contractFailure) && shown.length < 2) {
-      const review = typeReview(p, state.files, signal, state.before)
+      const review = typeReview(getProject(), state.files, signal, state.before)
       if (review) {
         const { candidate, message } = review
         if (message && !shown.includes(message) && checks.visible(signal, message)) {
@@ -322,7 +329,7 @@ export function verifyEdits(
       }
     }
     if (changed && !failure) {
-      const missing = publicExports(signal, state.files)
+      const missing = publicExports(getProject(), signal, state.files)
       if (missing) result.content += '\n' + missing
       const feedback = checks.recheck(signal)
       if (feedback) result.content += '\n' + feedback

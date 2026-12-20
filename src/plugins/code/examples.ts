@@ -325,7 +325,7 @@ function changedInputs(p: Project, previous: Example) {
 
 /** Model examples are advisory. Neither an old assumption nor a failed
  * experiment may override a user contract or prevent a valid answer. */
-export function examples(ctx: Context, p: Project, verify: boolean) {
+export function examples(ctx: Context, getProject: () => Project, verify: boolean) {
   const saved = new WeakMap<AbortSignal, Example>()
   // Keep at most one independent, previously verified consumer for a fresh
   // regression check. Only the latest example can ever answer a cache hit.
@@ -339,7 +339,7 @@ export function examples(ctx: Context, p: Project, verify: boolean) {
     candidates.delete(signal)
   }
   ctx.on('agent/steer', finish)
-  const { visible, suggestion } = candidateChecks(ctx, p)
+  const { visible, suggestion } = candidateChecks(ctx, getProject)
   function advice(signal: AbortSignal, result: Example) {
     if (!result.watchable || result.missing) return ''
     const alternate = result.alternative
@@ -371,7 +371,7 @@ export function examples(ctx: Context, p: Project, verify: boolean) {
   }
   function replay(signal: AbortSignal, previous: Example, earlier = false) {
     const result = inspect(
-      p,
+      getProject(),
       signal,
       previous.source,
       previous.roots,
@@ -383,7 +383,7 @@ export function examples(ctx: Context, p: Project, verify: boolean) {
       ctx.emit('code/probe', { passed: result.passed, recheck: true }, signal)
     return result
   }
-  function regression(signal: AbortSignal) {
+  function regression(p: Project, signal: AbortSignal) {
     const previous = prior.get(signal)
     if (!previous || !p.complete || !changedInputs(p, previous)) return ''
     try {
@@ -418,6 +418,7 @@ export function examples(ctx: Context, p: Project, verify: boolean) {
       candidates.set(signal, { candidate, sampled: false })
     },
     async run(signal: AbortSignal, source: string, limit: number, query?: string) {
+      const p = getProject()
       const roots = p.probeImports(source)
       await p.refresh(signal, roots)
       signal.throwIfAborted()
@@ -468,7 +469,8 @@ export function examples(ctx: Context, p: Project, verify: boolean) {
     recheck(signal: AbortSignal) {
       const previous = saved.get(signal)
       if (!previous) return
-      const notice = regression(signal)
+      const p = getProject()
+      const notice = regression(p, signal)
       const report = (text: string) => [text, notice].filter(Boolean).join('\n')
       if (!changedInputs(p, previous))
         // An explicit probe in this batch may have run on the new version

@@ -181,7 +181,7 @@ export function previewRename(
   return rows.join('\n')
 }
 
-export function registerRename(ctx: Context, root: string, p: Project) {
+export function registerRename(ctx: Context, root: string, getProject: () => Project) {
   const workspace = ctx.get('workspaceEdits')
   if (!workspace || workspace.root !== root) return
   ctx.effect(() =>
@@ -198,6 +198,7 @@ export function registerRename(ctx: Context, root: string, p: Project) {
           version: z.string().regex(/^[a-f0-9]{16}$/),
         }),
         async run(args, { signal }) {
+          const p = getProject()
           const file = await p.sourceName(args.path, signal)
           await p.focus(signal, { file })
           if (!p.complete)

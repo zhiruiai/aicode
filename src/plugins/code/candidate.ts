@@ -58,7 +58,7 @@ function tryCandidate(p: Project, signal: AbortSignal, c: Candidate, source?: st
   )
 }
 
-export function candidateChecks(ctx: Context, p: Project) {
+export function candidateChecks(ctx: Context, getProject: () => Project) {
   const masks = new WeakMap<AbortSignal, (text: string) => string>()
   ctx.on('agent/open', (signal, { mask }) => {
     masks.set(signal, mask)
@@ -72,7 +72,7 @@ export function candidateChecks(ctx: Context, p: Project) {
   function suggestion(signal: AbortSignal, candidate: Candidate, source?: string) {
     try {
       if (!visible(signal, candidate.old, candidate.replacement, candidate.example)) return ''
-      const text = tryCandidate(p, signal, candidate, source) ?? ''
+      const text = tryCandidate(getProject(), signal, candidate, source) ?? ''
       const mask = masks.get(signal)
       return mask && mask(text) !== text ? '' : text
     } catch {

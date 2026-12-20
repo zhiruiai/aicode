@@ -123,8 +123,8 @@ function outline(
 
 interface Module {
   name: string
-  entries: Entry[]
-  total: number
+  candidates: Entry[]
+  rows(): { entries: Entry[]; total: number }
   imports: Set<Module>
   users: Set<Module>
   score: number
@@ -154,30 +154,39 @@ export function repositoryMap(
 ) {
   const terms = query ? termsOf(query) : []
   const files = new Map<string, Module>()
-  for (const [name, { snapshot }] of p.files) {
+  for (const [name, { snapshot, text }] of p.files) {
     signal.throwIfAborted()
-    // Stable top-k selection. Exact matches late in a large file can still
-    // displace low-ranked rows, with no full-file allocation or sort.
-    const scored: { entry: Entry; rank: number; priority: number }[] = []
-    let total = 0
-    outline(p.ts, name, snapshot, (entry) => {
-      if (++total % 512 === 0) signal.throwIfAborted()
-      const rank = match(entry.name, terms)
-      const priority = rank * 2 + Number(entry.exported)
-      if (scored.length === visibleEntries && priority <= scored[visibleEntries - 1]!.priority)
-        return
-      let index = scored.length
-      while (index && scored[index - 1]!.priority < priority) index--
-      scored.splice(index, 0, { entry, rank, priority })
-      if (scored.length > visibleEntries) scored.pop()
-    })
-    const score =
-      file === name ? 32 : Math.max(scored[0]?.rank ?? 0, match(display(name), terms) / 2)
+    function select() {
+      // Stable top-k selection. Exact matches late in a large file can still
+      // displace low-ranked rows, with no full-file allocation or sort.
+      const scored: { entry: Entry; rank: number; priority: number }[] = []
+      let total = 0
+      outline(p.ts, name, snapshot, (entry) => {
+        if (++total % 512 === 0) signal.throwIfAborted()
+        const rank = match(entry.name, terms)
+        const priority = rank * 2 + Number(entry.exported)
+        if (scored.length === visibleEntries && priority <= scored[visibleEntries - 1]!.priority)
+          return
+        let index = scored.length
+        while (index && scored[index - 1]!.priority < priority) index--
+        scored.splice(index, 0, { entry, rank, priority })
+        if (scored.length > visibleEntries) scored.pop()
+      })
+      return { entries: scored.map((s) => s.entry), total, rank: scored[0]?.rank ?? 0 }
+    }
+    // Plain ASCII identifiers must occur verbatim in the source. Parse possible
+    // escapes and Unicode conservatively. Other modules only need rows if displayed.
+    const hit =
+      terms.length &&
+      (outlines.has(snapshot) || /\\|[^\p{ASCII}]/u.test(text) || match(text, terms))
+        ? select()
+        : undefined
+    const score = file === name ? 32 : Math.max(hit?.rank ?? 0, match(display(name), terms) / 2)
     files.set(name, {
       name: display(name),
       score,
-      total,
-      entries: scored.map((s) => s.entry),
+      candidates: hit?.entries ?? [],
+      rows: () => hit ?? select(),
       imports: new Set(),
       users: new Set(),
     })
@@ -200,11 +209,11 @@ export function repositoryMap(
     const used = new Set(
       modules
         .filter((m) => m.users.size)
-        .flatMap((m) => m.entries.filter((e) => e.exported).map((e) => e.name.toLowerCase())),
+        .flatMap((m) => m.candidates.filter((e) => e.exported).map((e) => e.name.toLowerCase())),
     )
     for (const mod of modules) {
       if (mod.users.size || !mod.score) continue
-      const hits = mod.entries.filter((e) => terms.includes(e.name.toLowerCase()))
+      const hits = mod.candidates.filter((e) => terms.includes(e.name.toLowerCase()))
       if (hits.length && hits.every((e) => used.has(e.name.toLowerCase()))) mod.score = 0
     }
   }
@@ -239,12 +248,13 @@ export function repositoryMap(
           (set.size > 3 ? ',…' : '')
         : ''
     let edges = links(mod.imports, ' -> ') + links(mod.users, ' <- ')
-    const entries = mod.entries.map((row) => ' L' + row.line + ' ' + row.label)
+    const { entries: rows, total } = mod.rows()
+    const entries = rows.map((row) => ' L' + row.line + ' ' + row.label)
     const suffix = lines.length + 1 < ranked.length ? ['[truncated]', ...partial] : partial
     const row = () =>
       mod.name +
       entries.join('') +
-      (entries.length < mod.total || (!edges && (mod.imports.size || mod.users.size)) ? ' …' : '') +
+      (entries.length < total || (!edges && (mod.imports.size || mod.users.size)) ? ' …' : '') +
       edges
     const fitsRow = () => fits([...lines, row(), ...suffix].join('\n'))
     // Drop expensive links before sacrificing an exact hit, and charge the
