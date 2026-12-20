@@ -35,6 +35,7 @@ export function* newDiagnostics(
   before: readonly TS.Diagnostic[],
   after: readonly TS.Diagnostic[],
 ) {
+  if (!before.length) return yield* after
   const unchanged = before[0]?.file && before[0].file.text === after[0]?.file?.text
   const identity = (error: TS.Diagnostic) => {
     const message = diagnosticText(ts, error)

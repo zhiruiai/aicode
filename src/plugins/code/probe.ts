@@ -9,7 +9,7 @@ import { tupleReview } from './tuple.ts'
 import { comparisonTerms, genericComparison, nestedComparison } from './nested.ts'
 
 const advice =
-  'Type review: extends checks one-way assignability. Tuple wrapping prevents distribution, but even two-way assignability can conflate any with other types. Probe exact types with mixed unions and never.'
+  'Type review: extends checks assignability. Tuple wrapping stops distribution. One probe with plain type aliases shows inferred results together, including unions and never.'
 
 // Look for a concrete subtype the compiler accepts in one direction only.
 // This is an observation, not a project requirement. The user's intended

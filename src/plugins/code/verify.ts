@@ -174,8 +174,9 @@ async function compare(
         return known.imports.has(name) || name === 'AICodeExpect' || name === 'AICodeEqual'
       })
     }
-    const before = contract ? [] : diagnostics(state.before)
     const after = diagnostics(current)
+    if (!after.length) continue
+    const before = contract ? [] : diagnostics(state.before)
     state.diagnostics += after.length
     for (const error of newDiagnostics(p.ts, before, after)) {
       const key = diagnosticText(p.ts, error)

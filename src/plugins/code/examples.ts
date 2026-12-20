@@ -43,6 +43,8 @@ function mismatch(
   const checker = program.getTypeChecker()
   const start = issue.start
   const unit = issue.file
+  const injected = (alias: TS.TypeAliasDeclaration | undefined, name: string) =>
+    alias?.name.text === name && alias.getSourceFile() === unit && alias.getStart() >= length
   function visit(node: TS.Node): string | undefined {
     if (node.pos > start || start >= node.end) return
     if (
@@ -50,15 +52,13 @@ function mismatch(
       node.getStart() !== start
     )
       return ts.forEachChild(node, visit)
-    const ref = concreteReference(ts, checker, unit, node)
     if (
-      !ref ||
-      ref.alias.getSourceFile() !== unit ||
-      ref.alias.getStart() < length ||
-      ref.alias.name.text !== 'AICodeEqual' ||
-      ref.type.typeArguments?.length !== 2
+      !ts.isTypeReferenceNode(node.parent) ||
+      !injected(referencedAlias(ts, checker, node.parent), 'AICodeExpect')
     )
       return
+    const ref = concreteReference(ts, checker, unit, node)
+    if (!injected(ref?.alias, 'AICodeEqual') || ref?.type.typeArguments?.length !== 2) return
     const [actual, expected] = ref.type.typeArguments.map((arg) =>
       clip(
         checker.typeToString(checker.getTypeFromTypeNode(arg), arg, ts.TypeFormatFlags.InTypeAlias),
@@ -81,8 +81,8 @@ export function describeIssue(
   locate?: DeclarationHint,
 ) {
   const difference = mismatch(ts, program, issue, length, locate)
-  if (expression && difference) return clip(expression, 160) + difference
-  return clip(diagnosticText(ts, issue), 300) + difference
+  if (!difference) return clip(diagnosticText(ts, issue), 300)
+  return (expression ? clip(expression, 160) : 'TS' + issue.code) + difference
 }
 
 // Only follow assertions actually used in the example. A bare declaration
@@ -452,8 +452,7 @@ export function examples(ctx: Context, getProject: () => Project, verify: boolea
         signal,
       )
       const text = result.observation
-        ? 'Inferred only, no assertion checked. Comments do not test types. Use AICodeExpect<AICodeEqual<Actual,Expected>>.\n' +
-          result.detail
+        ? 'Inferred only, no assertion checked.\n' + result.detail
         : result.passed
           ? ('TypeScript probe passed. ' + result.detail).trimEnd()
           : result.detail
