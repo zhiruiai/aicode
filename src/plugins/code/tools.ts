@@ -2,13 +2,13 @@ import type { Context } from 'cordis'
 import { z } from 'zod'
 import { defineTool } from '../../contracts.ts'
 import { clip } from '../../shared.ts'
+import { filePosition } from '../workspace/schema.ts'
 import { diagnosticText, display, positionOf, type CodeWorkspace, type Project } from './project.ts'
 import { examples } from './examples.ts'
 import { previewRename, registerRename } from './rename.ts'
 import { retrieve } from './retrieve.ts'
 import { registerMap, repositoryMap } from './map.ts'
 
-const position = z.int().positive().optional()
 const schema = z.strictObject({
   op: z.enum([
     'symbols',
@@ -29,9 +29,7 @@ const schema = z.strictObject({
     .max(4096)
     .refine((s) => !!s.trim() && s.isWellFormed())
     .optional(),
-  path: z.string().min(1).max(2048).optional(),
-  line: position,
-  column: position,
+  ...filePosition.partial().shape,
   query: z.string().trim().min(1).max(200).optional(),
   limit: z.int().min(1).max(50).default(12),
 })

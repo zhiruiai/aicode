@@ -8,6 +8,7 @@ import { visibleVersions } from './versions.ts'
 import { focusFiles } from './focus.ts'
 import { commit, type Journal, resolvePath, snapshot, workspaceEdits } from './files.ts'
 import { numberedLines, scan } from './scan.ts'
+import { limit, path, readRange } from './schema.ts'
 
 export type { FileApproval, FileChange } from './approval.ts'
 
@@ -16,9 +17,6 @@ declare module 'cordis' {
     workspaceEdits: ReturnType<typeof workspaceEdits>
   }
 }
-
-const path = z.string().min(1).max(2048)
-const limit = z.int().min(1).max(300).optional()
 
 export function workspaceTools(
   root: string,
@@ -59,8 +57,8 @@ export function workspaceTools(
       name: 'read',
       description: 'Numbered UTF-8 lines (1-based) and version.',
       access: 'read',
-      schema: z.strictObject({ path, start: z.int().min(1).optional(), limit }),
-      async run({ path, start = 1, limit = 120 }, { signal }) {
+      schema: readRange,
+      async run({ path, start, limit }, { signal }) {
         const file = await resolvePath(base, path, signal)
         const before = await snapshot(file, signal)
         const { rows, count } = numberedLines(before.content, limit, start)

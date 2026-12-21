@@ -8,6 +8,7 @@ import { clip } from '../../shared.ts'
 import { commandTool } from '../command.ts'
 import { stdioConfig } from '../stdio.ts'
 import { resolvePath, snapshot } from '../workspace/files.ts'
+import { filePosition } from '../workspace/schema.ts'
 import { stdio } from './stdio.ts'
 
 export const lspConfig = stdioConfig.extend({ languageId: z.string().trim().min(1).max(80) })
@@ -64,11 +65,8 @@ function queryTool(client: ReturnType<typeof stdio>, root: string, languageId: s
     name: 'lsp',
     access: 'read',
     description: 'Inspect a workspace symbol. Use 1-based line and UTF-16 column.',
-    schema: z.strictObject({
+    schema: filePosition.extend({
       op: z.enum(['hover', 'definition', 'references']),
-      path: z.string().min(1).max(2048),
-      line: z.int().positive(),
-      column: z.int().positive(),
     }),
     async run({ op, path, line, column }, { signal }) {
       const file = await resolvePath(root, path, signal)

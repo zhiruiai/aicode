@@ -6,6 +6,7 @@ import { errorText } from '../../shared.ts'
 import type { Replacement } from '../workspace/approval.ts'
 import { combine } from '../workspace/edit.ts'
 import { SnapshotCommitError } from '../workspace/files.ts'
+import { filePosition } from '../workspace/schema.ts'
 import { display, newDiagnostics, positionOf, type Project } from './project.ts'
 
 type Request = { line?: number; column?: number; query?: string; version?: string }
@@ -190,10 +191,7 @@ export function registerRename(ctx: Context, root: string, getProject: () => Pro
         name: 'rename',
         access: 'write',
         description: 'Apply matching code rename preview.',
-        schema: z.strictObject({
-          path: z.string().min(1).max(2048),
-          line: z.int().positive(),
-          column: z.int().positive(),
+        schema: filePosition.extend({
           query: z.string().min(1).max(128),
           version: z.string().regex(/^[a-f0-9]{16}$/),
         }),

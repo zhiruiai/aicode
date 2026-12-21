@@ -3,13 +3,13 @@ import { z } from 'zod'
 import { defineTool, type Tool } from '../../contracts.ts'
 import { resolvePath, readText } from '../workspace/files.ts'
 import { numberedLines } from '../workspace/scan.ts'
+import { path, readRange } from '../workspace/schema.ts'
 import type { turn } from './turn.ts'
 
 export const clientFiles = z.object({
   readTextFile: z.boolean().optional(),
   writeTextFile: z.boolean().optional(),
 })
-const path = z.string().min(1).max(2048)
 const content = z
   .string()
   .max(128 * 1024)
@@ -44,11 +44,7 @@ export function bufferTools(
       access: 'read',
       description:
         'Read an existing file from the editor, including unsaved changes. Separate from disk.',
-      schema: z.strictObject({
-        path,
-        start: z.int().positive().default(1),
-        limit: z.int().min(1).max(300).default(120),
-      }),
+      schema: readRange,
       async run({ path, start, limit }, { signal }) {
         const { version, content } = await snapshot(path, signal)
         const { rows, count } = numberedLines(content, limit, start)
