@@ -73,6 +73,7 @@ const allowed =
 for (const path of files)
   assert(allowed.test(path) || assets.includes(path), `Unexpected package file ${path}`)
 for (const path of [
+  'LICENSE',
   'README.md',
   'docs/acp.md',
   'docs/evaluation.md',

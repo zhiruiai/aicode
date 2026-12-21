@@ -1,5 +1,7 @@
 # AICode Harness
 
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
+
 一套可嵌入的 TypeScript 编程 Agent，提供命令行、全屏 TUI、本机 Web 工作台、独立浏览器窗口、ACP、JSON-RPC 与 SDK。默认只读。核心只依赖 Cordis，业务插件用 Zod 统一生成工具参数说明和运行时校验。会话与学习记录使用 Node 内置 SQLite。
 
 [安装与交付验证](docs/release.md) · [终端与会话](docs/terminal.md) · [Web 与桌面](docs/web.md) · [ACP 编辑器](docs/acp.md) · [模型接入](docs/models.md) · [编程与扩展](docs/workflows.md) · [JSON-RPC](docs/rpc.md) · [模型实测](docs/evaluation.md) · [容器验收](docs/sandbox.md)
@@ -224,6 +226,12 @@ try {
 | `npm.cmd run eval -- --suite all --contracts` | 四道独立练习，启用公开类型示例。隐藏断言保留在离线评分器中，参见[对照结果和局限](docs/evaluation.md) |
 
 评测输出包含任务通过情况、调用次数、耗时与可用的 token 数据。合成题适合做小规模回归，无法据此推断综合排名。比较模型时应固定版本、权限、预算和题集，同时报告通过率、耗时和每个成功任务的费用。
+
+## 许可证
+
+AICode 原创内容采用 [MIT + NO CLAUDE（MITNC-1.0）](LICENSE)。该许可证排除 Anthropic 及第 2 条所列主体，属于源码可用许可，不符合 [OSI 开源定义第 5 条](https://opensource.org/osd)。
+
+独立用户可以自行选择工具开展与 Anthropic 无关的工作。这不会授予 Anthropic 留存本项目或将其用于训练、评估等用途的权利。再分发时须保留版权声明、许可声明和第 2 条，衍生作品也须遵守该条。第三方依赖和示例中另有许可声明的内容沿用各自的许可证。
 
 ## 参考设计
 
