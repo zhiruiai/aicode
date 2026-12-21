@@ -63,7 +63,11 @@ AICode 实现了 [Agent Client Protocol v1](https://agentclientprotocol.com/prot
 
 也可发送 `$/cancel_request` 并指定 `params.requestId`。结束会话用 `session/close`，它会取消该会话未完成的工作。此操作可以重复调用。
 
+当提供方返回完整的 Token 用量时，`session/prompt` 的成功响应还包含本轮的 `usage`。字段为 `inputTokens`、`outputTokens`、`totalTokens` 和 `cachedReadTokens`，输入数已包含缓存读取。启用历史后，`session/load` 可通过 `_meta["aicode/sessionUsage"]` 返回相同结构的会话累计值。缺失记录或含估算值时省略相应用量，客户端应将其视为未知。
+
 ## 跨进程恢复
+
+依赖历史轮次编号的客户端可在持久会话的 `session/prompt` 请求参数中添加 `_meta["aicode/expectedRevision"]`，值为已保存的轮数。如果其他客户端已追加记录，服务端返回 `-32003`。此时应重新加载会话，避免把新回答关联到旧轮次。
 
 默认会话随进程结束而释放。将启动参数改为 `["--acp", "--acp-history"]` 后，AICode 会在用户目录下的 `~/.aicode/<工作区路径哈希>.sqlite.acp` 保存编辑器会话。数据库与普通终端会话分开。标题、用户输入、回答和有限的工具元数据以明文保存，可能包含源码或敏感信息。仅在可信设备上启用，连接同一工作区的编辑器可读取这些记录。
 

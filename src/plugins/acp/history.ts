@@ -4,7 +4,7 @@ import { setImmediate } from 'node:timers/promises'
 import type { Context } from 'cordis'
 import { pageEnd } from '../../shared.ts'
 import { historyMask, redactor } from '../redaction.ts'
-import { toolStart, toolEnd } from './turn.ts'
+import { tokenUsage, toolStart, toolEnd } from './turn.ts'
 
 // Only IDs issued by this bridge for this workspace can be attached.
 // Transcripts, tool metadata and compaction stay in the shared session store.
@@ -81,7 +81,11 @@ export function history(ctx: Context, cwd: string) {
         await replayText('agent_message_chunk', entry.answer)
       }
       signal.throwIfAborted()
+      const usage = sessions.usage(id)
       if (sessions.revision(id) !== end) throw Error('Session changed during load')
+      return !usage.estimated && usage.turns === end
+        ? { 'aicode/sessionUsage': tokenUsage(usage) }
+        : undefined
     },
   }
 }

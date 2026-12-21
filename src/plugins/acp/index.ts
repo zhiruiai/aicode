@@ -57,6 +57,7 @@ const cancellation = z.object({ requestId: rpcId })
 const text = z.string().refine((value) => value.isWellFormed())
 const rename = session.extend({ title: text.max(1024) })
 const prompt = session.extend({
+  _meta: z.object({ 'aicode/expectedRevision': z.int().nonnegative().optional() }).nullish(),
   prompt: z
     .array(
       z.discriminatedUnion('type', [
@@ -240,13 +241,14 @@ export function acp({
             const sessionId = parsed.data.sessionId ?? randomUUID()
             if (!sessions.has(sessionId) && sessions.size >= 128)
               return rpcError(id, -32602, 'Close an existing session first')
+            let metadata
             if (method === 'session/new') saved?.create(sessionId)
             else if (!saved?.has(sessionId)) return missing(sessionId)
             else if (method === 'session/load') {
               if (active) return rpcError(id, -32600, 'Prompt or load in progress')
               active = turn(ctx, sessionId, id, stop, send, permissionTimeoutMs, workspace)
               try {
-                await saved.replay(sessionId, active.signal, output, active.update)
+                metadata = await saved.replay(sessionId, active.signal, output, active.update)
                 active.signal.throwIfAborted()
               } catch (cause) {
                 if (active.signal.aborted) return rpcError(id, -32800, 'Session load cancelled')
@@ -256,7 +258,7 @@ export function acp({
               }
             }
             sessions.add(sessionId)
-            return reply(method === 'session/new' ? { sessionId } : {})
+            return reply(method === 'session/new' ? { sessionId } : { _meta: metadata })
           }
         } catch {
           return rpcError(id, -32603, 'Session storage unavailable or changed')
@@ -281,6 +283,9 @@ export function acp({
         const { sessionId } = parsed.data
         if (!sessions.has(sessionId)) return missing(sessionId)
         if (active) return rpcError(id, -32600, 'Prompt in progress')
+        const expected = parsed.data._meta?.['aicode/expectedRevision']
+        if (expected !== undefined && (!saved || ctx.sessions.revision(sessionId) !== expected))
+          return rpcError(id, -32003, 'Session history changed. Reload before prompting.')
         const images: ImageAttachment[] = []
         let clip: AudioAttachment | undefined
         let task = ''
@@ -303,9 +308,7 @@ export function acp({
         }
         active = turn(ctx, sessionId, id, stop, send, permissionTimeoutMs, workspace)
         try {
-          return reply({
-            stopReason: await active.run(task, images.length ? images : undefined, clip),
-          })
+          return reply(await active.run(task, images.length ? images : undefined, clip))
         } catch (cause) {
           const stopReason = stopped(cause)
           if (stopReason) return reply({ stopReason })

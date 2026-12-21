@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { addAbortListener } from 'node:events'
 import type { Context } from 'cordis'
 import { z } from 'zod'
-import type { AudioAttachment, ImageAttachment, ToolCall } from '../../contracts.ts'
+import type { AudioAttachment, ImageAttachment, ToolCall, Usage } from '../../contracts.ts'
 import { clip } from '../../shared.ts'
 import { commandSchema } from '../command.ts'
 import { redactor } from '../redaction.ts'
@@ -20,6 +20,15 @@ function kind(name: string) {
   if (name === 'run') return 'execute'
   if (name === 'search' || name === 'list') return 'search'
   return name === 'read' || name === 'readBuffer' ? 'read' : 'other'
+}
+
+export function tokenUsage({ input, output, cached }: Usage) {
+  return {
+    inputTokens: input,
+    outputTokens: output,
+    totalTokens: input + output,
+    cachedReadTokens: cached,
+  }
 }
 
 export function toolStart(toolCallId: string, name: string) {
@@ -255,9 +264,12 @@ export function turn(
         const result = await ctx.agent.run(prompt, { session: sessionId, signal, images, audio })
         if (!streamed) output(result.answer)
         output()
-        return 'end_turn'
+        return {
+          stopReason: 'end_turn',
+          usage: result.estimated ? undefined : tokenUsage(result.usage),
+        }
       } catch (cause) {
-        if (signal.aborted) return 'cancelled'
+        if (signal.aborted) return { stopReason: 'cancelled' }
         throw cause
       } finally {
         for (const off of release) off()

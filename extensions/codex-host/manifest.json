@@ -1,0 +1,40 @@
+{
+  "manifestVersion": 1,
+  "adapterApiVersion": 1,
+  "id": "aicode",
+  "name": "AICode",
+  "version": "0.1.0",
+  "entry": "./plugin.mjs",
+  "launchCommand": true,
+  "iconStyle": {
+    "vector": {
+      "viewBox": "0 0 24 24",
+      "color": "#2463eb",
+      "paths": [
+        { "d": "M1 21 9 3h4l8 18h-4.5L11 8 5.5 21Z" },
+        { "d": "M9 19a2 2 0 1 0 4 0 2 2 0 1 0-4 0M17 3h5v4h-5Z" }
+      ]
+    }
+  },
+  "links": {
+    "website": "https://github.com/zhiruiai/aicode",
+    "documentation": "https://github.com/zhiruiai/aicode/blob/main/docs/acp.md"
+  },
+  "installation": {
+    "commands": [
+      { "terminal": "Node.js 24.12+", "command": "npm ci --ignore-scripts && npm run build" }
+    ],
+    "before": {
+      "en": "Run in a trusted checkout of zhiruiai/aicode.",
+      "zh-CN": "在可信的 zhiruiai/aicode 源码根目录中构建。"
+    },
+    "after": {
+      "en": "Select the installation directory or set AICODE_CLI to the absolute path of dist/cli.js. Start CodexHost with the AICode model environment.",
+      "zh-CN": "选择安装目录或将 AICODE_CLI 指向 dist/cli.js 的绝对路径，带上 AICode 模型环境变量启动 CodexHost。"
+    }
+  },
+  "notice": {
+    "en": "File changes require individual approval. Shell execution is disabled. Conversations are saved locally.",
+    "zh-CN": "文件修改需逐次审批。未开启 Shell 执行。会话保存在本机。"
+  }
+}
