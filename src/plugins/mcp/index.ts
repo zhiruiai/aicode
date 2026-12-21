@@ -119,6 +119,17 @@ function readOutput(value: unknown) {
   return output || 'MCP tool completed without text output'
 }
 
+/** Make a single anonymous MCP call after approval, without discovering tools or sharing roots. */
+export async function callPublicTool(url: string, name: string, args: object, signal: AbortSignal) {
+  const client = streamable(httpConfig.parse({ url }))
+  try {
+    await initialize(client, false, signal)
+    return readOutput(await client.request('tools/call', { name, arguments: args }, signal))
+  } finally {
+    await client.close()
+  }
+}
+
 async function discover(
   client: Client,
   config: McpOptions,

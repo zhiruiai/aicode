@@ -18,7 +18,7 @@ const options = [
 function kind(name: string) {
   if (name === 'write' || name === 'edit' || name === 'writeBuffer') return 'edit'
   if (name === 'run') return 'execute'
-  if (name === 'search' || name === 'list') return 'search'
+  if (name === 'search' || name === 'web_search' || name === 'list') return 'search'
   return name === 'read' || name === 'readBuffer' ? 'read' : 'other'
 }
 

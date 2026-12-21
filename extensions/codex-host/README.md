@@ -1,6 +1,6 @@
 # AICode for CodexHost
 
-这是 [CodexHost](https://github.com/BytePioneer-AI/codex-host) 的独立用户插件，ID 为 `aicode`。它在当前项目目录启动本机 AICode，通过 ACP v1 传递流式回答、工具进度、审批和取消请求。插件使用 CodexHost 公共契约，无需修改 Host、Renderer 或预装清单。
+这是 [CodexHost](https://github.com/BytePioneer-AI/codex-host) 的独立用户插件，ID 为 `aicode`。它在当前项目目录启动本机 AICode，通过 ACP v1 传递流式回答、工具进度、审批和取消请求。普通对话和摘要审批兼容原版 CodexHost。
 
 ## 构建
 
@@ -30,11 +30,12 @@ codexhost app
 
 在新会话的 Harness 选择器中选择 **AICode**。已有 Host 进程需要完全退出并重新启动，才会重新加载插件和模型环境。也可以在连接设置中指定可信的 AICode 安装目录或 `dist/cli.js` 绝对路径，优先级高于 `AICODE_CLI`。两者都缺省时从 PATH 寻找 `aicode`。切勿将启动路径指向待审查的第三方项目。
 
-需要与其他用户插件共存时，把构建结果中的 `aicode` 子目录复制到现有用户插件根目录，并将 `aicode` 加入该根目录 `enabled.json` 的 `enabled` 数组，保留其他条目。不要用示例文件覆盖已有授权列表。安装后可以用 `codexhost harness inspect aicode` 查看状态。卸载时从列表移除该 ID，重启 Host 即可停用。
+需要与其他用户插件共存时，把构建结果中的 `aicode` 子目录复制到现有用户插件根目录，并将 `aicode` 加入该根目录 `enabled.json` 的 `enabled` 数组，保留其他条目。不要用示例文件覆盖已有授权列表。在 Host 提供运行时环境的终端中可以用 `codexhost harness inspect aicode` 查看状态。卸载时从列表移除该 ID，重启 Host 即可停用。
 
 ## 行为和边界
 
-- 默认对写入逐次审批，启用文件快照、代码检查和任务工具。审批卡显示请求参数，宿主最多显示 500 个字符，长内容标记为预览。未能确认完整修改时请拒绝。未开启任意 Shell 执行和客户端 MCP 服务。
+- 默认对写入逐次审批，启用文件快照、代码检查和任务工具。新建与整文件替换展示路径、行数和 UTF-8 大小。局部编辑展示修改片段，行号相对片段。原版 0.53.0 最多预览 4 行、280 个字符。支持 `subject.changes` 的宿主可在主会话中展开长差异，预览不完整时请先拒绝。审批结果仍由原操作 ID 决定。
+- 查询日期可直接使用本轮的本地日历。需要搜索公开资料时，在启动 Host 之前设置 `$env:AICODE_WEB_SEARCH = '1'`，同时将 `AICODE_CLI` 指向包含 `dist/plugins/mcp/web-search.js` 的可信 AICode 安装或其 `dist/cli.js`。插件按次请求批准，获准后才向 [Exa](https://exa.ai/mcp) 发送本次搜索词，不附带会话、工作区路径或模型密钥。请核对关键词中没有私密内容。搜索结果可能过时、缺失或受限，需核对日期与来源。取消该环境变量并重启即可停用。仍不允许任意 Shell 和客户端指定的 MCP 服务。
 - 草稿预热不会写入空会话。首次发消息时建立持久会话，重启后从 AICode 的工作区历史回放。已提交的文件修改不会因取消自动撤销。历史包含明文问答和工具状态，可能包含源码，保存在本机 `~/.aicode/` 下。
 - 单帧限制 1 MiB。长文件建议直接引用路径。用户可在模型启动配置里选择 Model 和 Thinking，当前会话不支持热切换、分支或回滚。只在提供方数据完整时显示累计 Token。
 - 适配器源码按仓库根目录的 [MITNC-1.0](../../LICENSE) 提供。构建使用的 CodexHost 公共包保留上游 LGPL-3.0-only 许可和版权。此处提供本机构建方式，未发布捆绑的二进制发行包。

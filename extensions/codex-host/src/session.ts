@@ -26,6 +26,7 @@ import {
   hostInteractionIdSchema,
   type NativeSessionRef,
 } from '@codexhost/shared-contracts'
+import { approvalDetails } from './approval.js'
 import { project, replay, totals, turnRef, type Update } from './transcript.js'
 
 export const harnessId = harnessIdSchema.parse('aicode')
@@ -52,17 +53,6 @@ type Active = ReturnType<typeof project> & { command: TurnStartCommand; cancelli
 type Accepted = TurnStartAccepted | TurnCancelAccepted | InteractionRespondAccepted
 type Other = Exclude<HostCommand, TurnStartCommand | TurnCancelCommand | InteractionRespondCommand>
 
-function approvalDetails(input: unknown) {
-  const json = JSON.stringify(input)
-  // The Host truncates the approval reason at 500 characters.
-  if (json.length <= 500) return json
-  const path =
-    input && typeof input === 'object' && 'path' in input && typeof input.path === 'string'
-      ? JSON.stringify(input.path) + ' '
-      : ''
-  return path + '(preview, ' + json.length + ' characters) ' + json
-}
-
 export class Session implements HarnessSession {
   readonly harnessId = harnessId
   readonly capabilities = capabilities
@@ -75,9 +65,7 @@ export class Session implements HarnessSession {
         type: 'approval',
         turnId,
         interactionId: hostInteractionIdSchema.parse(randomUUID()),
-        title: toolCall.title ?? 'AICode',
-        description: approvalDetails(toolCall.rawInput),
-        subject: { type: 'nativeAction' },
+        ...approvalDetails(toolCall.title, toolCall.rawInput),
         actions: options.map(({ optionId, name, kind }) => ({
           id: optionId,
           label: name,

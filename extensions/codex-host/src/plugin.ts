@@ -1,5 +1,5 @@
 import { statSync } from 'node:fs'
-import { isAbsolute, join } from 'node:path'
+import { dirname, isAbsolute, join } from 'node:path'
 import type { HarnessAdapter, HarnessInspection } from '@codexhost/harness-adapter'
 import type { HarnessPluginContext } from '@codexhost/harness-adapter/plugin'
 import {
@@ -142,6 +142,10 @@ export function createHarnessAdapter(context: HarnessPluginContext): HarnessAdap
         '--snapshots',
         '--check-code',
       ]
+      if (environment.AICODE_WEB_SEARCH === '1' && cli.args[0]) {
+        const search = join(dirname(cli.args[0]), 'plugins', 'mcp', 'web-search.js')
+        if (statSync(search, { throwIfNoEntry: false })?.isFile()) args.push('--plugin', search)
+      }
       const session = new Session(model, () => sessions.delete(session))
       sessions.add(session)
       return session.open(

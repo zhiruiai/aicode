@@ -67,7 +67,10 @@ export function toolkit(
     apply(ctx) {
       const registry = new Map<string, Tool>()
       const allowed = (tool: Tool) =>
-        ctx.policy.allows(tool) && (!selectTool || selectTool(tool.name))
+        (!tool.requiresApproval || !!approveTool) &&
+        ctx.policy.allows(tool) &&
+        (!selectTool || selectTool(tool.name))
+      const needsApproval = (tool: Tool) => tool.access !== 'read' || tool.requiresApproval
 
       async function execute(
         call: ToolCall,
@@ -84,7 +87,7 @@ export function toolkit(
         let dispatched = false
         try {
           const args: unknown = JSON.parse(call.arguments)
-          if (tool.access !== 'read' && approveTool)
+          if (needsApproval(tool) && approveTool)
             await confirm(approveTool, { ...call }, signal, 'Tool denied by operator')
           if (tool.access === 'write') await ctx.parallel('tool/before', call, signal)
           if (tool.access !== 'read') {
@@ -157,7 +160,8 @@ export function toolkit(
           running = 0
         }
         for (const call of calls) {
-          if (registry.get(call.name)?.access !== 'read') {
+          const tool = registry.get(call.name)
+          if (!tool || needsApproval(tool)) {
             await flush()
             pending.clear()
             if (meter && meter.remaining <= 0)

@@ -20,6 +20,8 @@ export interface ToolContext {
 
 export interface Tool extends ToolSpec {
   access: 'read' | 'write' | 'exec'
+  /** Hide this tool without an approval handler. Ask before each call, even for reads. */
+  requiresApproval?: boolean
   execute(raw: unknown, context: ToolContext): Promise<string>
 }
 
@@ -29,13 +31,12 @@ export function toolParameters(schema: z.ZodObject) {
 }
 
 // The model schema and runtime validator always come from the same definition.
-export function defineTool<S extends z.ZodObject>(input: {
-  name: string
-  description: string
-  access: Tool['access']
-  schema: S
-  run(args: z.output<S>, context: ToolContext): Promise<string> | string
-}): Tool {
+export function defineTool<S extends z.ZodObject>(
+  input: Pick<Tool, 'name' | 'description' | 'access' | 'requiresApproval'> & {
+    schema: S
+    run(args: z.output<S>, context: ToolContext): Promise<string> | string
+  },
+): Tool {
   const { schema, run, ...spec } = input
   return {
     ...spec,
