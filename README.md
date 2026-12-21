@@ -6,6 +6,8 @@
 
 [安装与交付验证](docs/release.md) · [终端与会话](docs/terminal.md) · [Web 与桌面](docs/web.md) · [ACP 编辑器](docs/acp.md) · [模型接入](docs/models.md) · [编程与扩展](docs/workflows.md) · [JSON-RPC](docs/rpc.md) · [模型实测](docs/evaluation.md) · [容器验收](docs/sandbox.md)
 
+使用 Codeg 的开发者可以单独安装 [AICode 桌面插件](https://github.com/zhiruiai/aicode/tree/main/extensions/codeg)，在代理选择器中使用本机 AICode，也可选用配套的深浅色主题。
+
 当前为候选版，适合在有人工复核的工作区试用。默认模型工具只读，不持久化对话。用户仍可主动保存设置、导出会话或策略、准备问题报告和分享问答。请参阅[终端手册](docs/terminal.md)和[与 Pi 的能力对照](docs/pi.md)。
 
 可用 `--focus` 附上点名的小文件，或用 `--repo-map` 提供 TS/JS 项目地图。模型从首轮就能自由选择已授权的工具。开启 `--check-code` 后，编辑结果带有编译诊断。长任务可用 `--tasks` 配合 `--session` 恢复草稿。详见[写入和检查范围](docs/workflows.md)、[任务恢复](docs/terminal.md)和[版本评测](docs/evaluation.md)。

@@ -21,6 +21,7 @@ export const help = `aicode [options] [task]    Omit task for interactive use or
   --desktop           Launch the local UI in a dedicated browser app window
   --acp               Serve ACP editor requests over stdio (temporary sessions)
   --acp-history       Persist ACP sessions separately for list/load/resume (requires --acp)
+  --acp-ignore-mcp    Discard client-supplied MCP servers instead of rejecting the session
   --acp-terminal      Run commands via the editor terminal (requires --acp --exec)
   --acp-files         Offer editor buffer tools when advertised by the client
   --acp-audio         Accept WAV/MP3 prompts for audio-capable Chat Completions models
@@ -104,6 +105,7 @@ export function parse() {
       rpc: flag,
       acp: flag,
       'acp-history': flag,
+      'acp-ignore-mcp': flag,
       'acp-terminal': flag,
       'acp-files': flag,
       'acp-audio': flag,

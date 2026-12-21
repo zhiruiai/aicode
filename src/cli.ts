@@ -41,7 +41,7 @@ async function main() {
     throw Error('Choose one interface')
   if ((protocol || browser) && positionals.length)
     throw Error('The selected interface cannot take a task argument')
-  if (!v.acp && (v['acp-history'] || v['acp-terminal'] || v['acp-files'] || v['acp-audio']))
+  if (!v.acp && Object.entries(v).some(([name, value]) => name.startsWith('acp-') && value))
     throw Error('Editor options require --acp')
   const processes = v['session-processes'] ? 'session' : v.processes
   if (v['acp-terminal'] && (!v.exec || processes || v.pty !== undefined))
@@ -92,6 +92,7 @@ async function main() {
     ? (await import('./plugins/acp/index.ts')).acp({
         root,
         persistent: v['acp-history'],
+        ignoreMcp: v['acp-ignore-mcp'],
         terminal: v['acp-terminal'],
         files: v['acp-files'],
         audio: v['acp-audio'],

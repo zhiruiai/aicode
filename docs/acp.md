@@ -165,5 +165,5 @@ SDK 持久化需设置 `acp({ root, persistent: true })`，为 `createHarness` �
 
 - 一条连接最多保留 128 个活动会话，同时只处理一个提示或一次历史回放。仅 `--acp-history` 启用跨进程加载、列举、重命名和恢复。中断的未完成轮次、工具原始输出和私有推理不参与回放。
 - [stdio](https://agentclientprotocol.com/protocol/v1/transports) 每条输入消息上限 1 MiB，不接受批次。客户端应在等待最终响应时持续读取并处理权限请求。关闭输入、断开输出或中止连接都会取消当前工作。自定义模型和工具需要响应 `AbortSignal`。
-- 当前仅允许启动时显式配置的 MCP 服务。`session/new`、`session/load` 和 `session/resume` 不能添加 MCP 进程或工作区，也不能覆盖系统提示。使用客户端自动注入 MCP 服务的编辑器需要关闭该选项。当前使用 ACP v1。
+- 当前仅允许启动时显式配置的 MCP 服务。`session/new`、`session/load` 和 `session/resume` 不能添加 MCP 进程或工作区，也不能覆盖系统提示。默认拒绝客户端附带的非空 `mcpServers`。无法关闭客户端注入时，可显式使用 `--acp-ignore-mcp`（SDK 使用 `ignoreMcp: true`）丢弃该列表。列表中的服务不会启动，也不会作为工具提供给模型。当前使用 ACP v1。
 - 输入输出使用专用管道。加载自定义插件时请将日志发到标准错误，避免污染协议流。

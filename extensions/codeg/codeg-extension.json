@@ -1,0 +1,68 @@
+{
+  "format": 1,
+  "id": "zhiruiai.aicode",
+  "version": "0.1.0",
+  "codeg": ">=0.56.0",
+  "api": 1,
+  "title": { "en": "AICode" },
+  "description": {
+    "en": "Use your local AICode installation over ACP, with an optional light and dark theme.",
+    "zh-CN": "通过 ACP 使用本机的 AICode，附带可选的浅色和深色主题。"
+  },
+  "contributes": {
+    "agents": [
+      {
+        "id": "aicode",
+        "name": "AICode",
+        "license": "LicenseRef-MITNC-1.0",
+        "distribution": {
+          "bundled": {
+            "node": "agent.mjs",
+            "env": { "NODE_OPTIONS": "--preserve-symlinks-main" },
+            "args": [
+              "--acp",
+              "--acp-history",
+              "--acp-ignore-mcp",
+              "--tasks",
+              "--write",
+              "--snapshots",
+              "--check-code"
+            ]
+          }
+        }
+      }
+    ],
+    "themes": [
+      {
+        "id": "aicode",
+        "title": { "en": "AICode" },
+        "light": {
+          "background": "#ffffff",
+          "foreground": "#1b202b",
+          "primary": "#3b55da",
+          "primary-foreground": "#ffffff",
+          "accent": "#e7ecff",
+          "accent-foreground": "#2846c9",
+          "sidebar": "#f5f6f8",
+          "sidebar-accent": "#e7ecff",
+          "sidebar-accent-foreground": "#2846c9",
+          "border": "#e6e7ec",
+          "ring": "#3b55da"
+        },
+        "dark": {
+          "background": "#181a20",
+          "foreground": "#f0f1f7",
+          "primary": "#9caeff",
+          "primary-foreground": "#10152b",
+          "accent": "#252e4e",
+          "accent-foreground": "#c2cdff",
+          "sidebar": "#14161b",
+          "sidebar-accent": "#252e4e",
+          "sidebar-accent-foreground": "#c2cdff",
+          "border": "#30333f",
+          "ring": "#9caeff"
+        }
+      }
+    ]
+  }
+}

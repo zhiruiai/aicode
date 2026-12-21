@@ -20,6 +20,8 @@ export interface AcpOptions {
   permissionTimeoutMs?: number
   /** Requires a dedicated persistent session store. */
   persistent?: boolean
+  /** Discard client MCP declarations without ever starting their servers. */
+  ignoreMcp?: boolean
   /** Pass the returned executeCommand to the same harness. */
   terminal?: boolean
   /** Offer editor buffers independently of the disk tools. */
@@ -46,7 +48,7 @@ const session = z.object({ sessionId: z.string().min(1).max(256) })
 const setup = z.object({
   sessionId: session.shape.sessionId.optional(),
   cwd: z.string().refine(isAbsolute),
-  mcpServers: z.array(z.unknown()).max(0).optional(),
+  mcpServers: z.array(z.unknown()).optional(),
   additionalDirectories: z.array(z.unknown()).max(0).nullish(),
   systemPrompt: z.null().optional(),
 })
@@ -131,6 +133,7 @@ export function acp({
   root,
   permissionTimeoutMs = 120_000,
   persistent = false,
+  ignoreMcp = false,
   terminal = false,
   files = false,
   audio = false,
@@ -229,6 +232,7 @@ export function acp({
           ) {
             const parsed = setup.safeParse(params)
             if (!parsed.success || id === undefined) return invalid()
+            if (!ignoreMcp && parsed.data.mcpServers?.length) return invalid()
             if ((method === 'session/new') !== (parsed.data.sessionId === undefined))
               return invalid()
             if (!sameWorkspace(workspace, parsed.data.cwd))
