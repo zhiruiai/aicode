@@ -22,7 +22,12 @@ const search = defineTool({
     const result = await callPublicTool(
       'https://mcp.exa.ai/mcp',
       'web_search_exa',
-      { query, numResults: 5 },
+      {
+        query,
+        objective:
+          'Prefer recent primary sources. Return dates, URLs and evidence relevant to the query, excluding stale duplicates.',
+        numResults: 5,
+      },
       AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
     )
     return clip(result, 6000)
