@@ -309,7 +309,8 @@ export function verifyEdits(
       const contracts = pinned.size ? 'TypeScript contracts passed. ' : ''
       const existing = state.diagnostics ? ' Existing: ' + state.diagnostics + '.' : ''
       result.content +=
-        '\n' + (failure ?? contracts + 'No new errors in bounded TS/JS check.' + existing)
+        '\n' +
+        (failure ?? contracts + 'No new errors in bounded TS/JS check of saved files.' + existing)
     }
     if (summary) result.content += '\n' + summary
     const shown = advised.get(signal) ?? []

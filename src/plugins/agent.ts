@@ -209,11 +209,7 @@ async function loop(
       messages,
       tokens,
       tools: available = tools,
-    } = view.snapshot(
-      hints,
-      finalAnswerOnly,
-      step > 1 ? { steps: left, remaining: meter.remaining } : undefined,
-    )
+    } = view.snapshot(hints, finalAnswerOnly, { steps: left, remaining: meter.remaining })
     if (retry && !messages.at(-1)?.content.includes(instruction)) throw Error(retry.reason)
     ctx.emit('agent/context', messages, signal, tokens)
     checkReferences(messages)

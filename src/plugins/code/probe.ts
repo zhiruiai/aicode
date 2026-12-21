@@ -8,8 +8,7 @@ import { correlation } from './correlation.ts'
 import { tupleReview } from './tuple.ts'
 import { comparisonTerms, genericComparison, nestedComparison } from './nested.ts'
 
-const advice =
-  'Type review: extends checks assignability. Tuple wrapping stops distribution. One probe with plain type aliases shows inferred results together, including unions and never.'
+const advice = 'Type review: extends checks assignability. Tuple wrapping stops distribution.'
 
 // Look for a concrete subtype the compiler accepts in one direction only.
 // This is an observation, not a project requirement. The user's intended
