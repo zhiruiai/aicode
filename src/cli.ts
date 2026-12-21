@@ -124,6 +124,16 @@ async function main() {
     chat || browser ? (await import('./plugins/console.ts')).interactive(v.session) : undefined
   const approvals = local ?? ui ?? line
   const basic = terminal(!!v.json, v.print)
+  const allow = v.allow?.map(command)
+  const plugins = protocol
+    ? []
+    : dialog
+      ? [dialog, local?.plugin ?? ui?.plugin ?? basic.plugin]
+      : [basic.plugin]
+  if (screen || v['acp-grants']) {
+    const { approvalGrants } = await import('./plugins/grants.ts')
+    plugins.push(await approvalGrants(root, dirname(path), allow))
+  }
   const ctx = await createHarness({
     root,
     model,
@@ -140,7 +150,7 @@ async function main() {
     recall: v.recall,
     team: v.team,
     snapshots: v.snapshots,
-    allow: v.allow?.map(command),
+    allow,
     sandbox: v.sandbox,
     mcp,
     lsp: v.lsp
@@ -165,6 +175,7 @@ async function main() {
               ((processes || v.pty !== undefined) && call.name === 'manageProcess')
             )
               return true
+            if (ui) return ui.approveTool(call, signal)
             return approvals.approveCommand(['plugin:' + call.name, call.arguments], signal)
           }
         : undefined),
@@ -181,11 +192,7 @@ async function main() {
     maxOutput: number(v['max-output'], 'max-output'),
     timeoutMs: v.timeout === undefined ? undefined : Number(v.timeout) * 1000,
     extensions: { plugins: v.plugin, skills: v.skills, catalog: v.catalog },
-    plugins: protocol
-      ? []
-      : dialog
-        ? [dialog, local?.plugin ?? ui?.plugin ?? basic.plugin]
-        : [basic.plugin],
+    plugins,
   })
   const cancel = new AbortController()
   const stop = () => cancel.abort()

@@ -1,30 +1,15 @@
-import { createHash, randomUUID } from 'node:crypto'
-import { lstat, mkdir, opendir, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { opendir } from 'node:fs/promises'
 import { join, relative } from 'node:path'
 import { guidance } from '../plugins/workspace/instructions.ts'
-import { readBytes } from '../plugins/workspace/files.ts'
+import {
+  checkedDirectory,
+  optional,
+  read,
+  workspaceSettings,
+} from '../plugins/workspace/settings.ts'
 import { preferences, type Preferences } from '../plugins/tui/settings.ts'
 import type { ResourceSet, TerminalResources } from '../plugins/tui/resources.ts'
-
-async function optional<T>(read: () => Promise<T>) {
-  try {
-    return await read()
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-    return undefined
-  }
-}
-
-async function read(file: string, limit = 64 * 1024) {
-  const { bytes } = await readBytes(file, AbortSignal.timeout(5000), limit)
-  return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
-}
-
-async function checkedDirectory(path: string) {
-  const info = await lstat(path)
-  if (!info.isDirectory() || relative(path, await realpath(path)))
-    throw Error('不允许链接目录 · ' + path)
-}
 
 async function templates(root: string) {
   const dir = join(root, '.aicode', 'prompts')
@@ -60,29 +45,9 @@ export async function terminalResources(
   config?: string,
   explicit: readonly string[] = [],
 ): Promise<TerminalResources> {
-  const fingerprint = async () => {
-    const { dev, ino, birthtimeNs } = await stat(root, { bigint: true })
-    return createHash('sha256').update([root, dev, ino, birthtimeNs].join('\0')).digest('hex')
-  }
-  const id = await fingerprint()
+  const { id, prepare, persist } = await workspaceSettings(root, account)
   const trust = join(account, id + '.trust')
   const prefs = join(account, id + '.tui.json')
-  async function prepare() {
-    if ((await fingerprint()) !== id || relative(root, await realpath(root)))
-      throw Error('项目身份发生变化，请重启')
-    await optional(() => checkedDirectory(account))
-  }
-  async function persist(path: string, text: string) {
-    await mkdir(account, { recursive: true, mode: 0o700 })
-    await prepare()
-    const temp = path + '.' + randomUUID()
-    try {
-      await writeFile(temp, text, { flag: 'wx', mode: 0o600 })
-      await rename(temp, path)
-    } finally {
-      await optional(() => unlink(temp))
-    }
-  }
   async function project(trusted: boolean) {
     const data: Pick<ResourceSet, 'templates' | 'message' | 'trusted'> = {
       trusted,

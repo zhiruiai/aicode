@@ -136,6 +136,7 @@ export function createHarnessAdapter(context: HarnessPluginContext): HarnessAdap
         ...cli.args,
         '--acp',
         '--acp-history',
+        '--acp-grants',
         '--acp-ignore-mcp',
         '--tasks',
         '--write',

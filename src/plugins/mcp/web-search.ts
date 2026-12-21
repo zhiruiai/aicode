@@ -4,6 +4,20 @@ import { clip } from '../../shared.ts'
 import { register } from '../tools.ts'
 import { callPublicTool } from './index.ts'
 
+declare module 'cordis' {
+  interface Context {
+    exaQuery: (args: unknown) => string
+  }
+}
+
+const schema = z.strictObject({
+  query: z
+    .string()
+    .min(1)
+    .max(240)
+    .regex(/^[^\p{C}\p{Zl}\p{Zp}]+$/u),
+})
+
 // The approved query is the only model-provided data sent to this endpoint.
 const search = defineTool({
   name: 'web_search',
@@ -11,13 +25,7 @@ const search = defineTool({
   requiresApproval: true,
   description:
     'Search the public web via Exa for current facts. Use public keywords only. Check dates and cite source URLs.',
-  schema: z.strictObject({
-    query: z
-      .string()
-      .min(1)
-      .max(240)
-      .regex(/^[^\p{C}\p{Zl}\p{Zp}]+$/u),
-  }),
+  schema,
   async run({ query }, { signal }) {
     const result = await callPublicTool(
       'https://mcp.exa.ai/mcp',
@@ -34,4 +42,7 @@ const search = defineTool({
   },
 })
 
-export default register('web-search', [search])
+export default register('web-search', (ctx) => {
+  ctx.provide('exaQuery', (args) => schema.parse(args).query)
+  return [search]
+})

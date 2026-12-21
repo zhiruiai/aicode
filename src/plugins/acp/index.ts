@@ -11,6 +11,7 @@ import { version } from '../../version.ts'
 import type { CommandOptions } from '../command.ts'
 import { rpcError, rpcId, serveJsonRpc } from '../rpc.ts'
 import type { ToolApproval } from '../tools.ts'
+import type { Grants } from '../grants.ts'
 import { history } from './history.ts'
 import { turn } from './turn.ts'
 import { bufferTools, clientFiles } from './buffers.ts'
@@ -157,7 +158,7 @@ export function acp({
       throw Error('ACP terminal requires exec and this bridge’s executeCommand')
     const saved = persistent ? history(ctx, workspace) : undefined
     serving = true
-    const sessions = new Set<string>()
+    const sessions = new Map<string, Grants | undefined>()
     using registrations = new DisposableStack()
     let ready = false
     try {
@@ -244,8 +245,9 @@ export function acp({
             let metadata
             if (method === 'session/new') saved?.create(sessionId)
             else if (!saved?.has(sessionId)) return missing(sessionId)
+            else if (active && (method === 'session/load' || active.sessionId === sessionId))
+              return rpcError(id, -32600, 'Prompt or load in progress')
             else if (method === 'session/load') {
-              if (active) return rpcError(id, -32600, 'Prompt or load in progress')
               active = turn(ctx, sessionId, id, stop, send, permissionTimeoutMs, workspace)
               try {
                 metadata = await saved.replay(sessionId, active.signal, output, active.update)
@@ -257,7 +259,7 @@ export function acp({
                 active = undefined
               }
             }
-            sessions.add(sessionId)
+            sessions.set(sessionId, ctx.get('grants')?.())
             return reply(method === 'session/new' ? { sessionId } : { _meta: metadata })
           }
         } catch {
@@ -306,7 +308,16 @@ export function acp({
         } catch {
           return invalid()
         }
-        active = turn(ctx, sessionId, id, stop, send, permissionTimeoutMs, workspace)
+        active = turn(
+          ctx,
+          sessionId,
+          id,
+          stop,
+          send,
+          permissionTimeoutMs,
+          workspace,
+          sessions.get(sessionId),
+        )
         try {
           return reply(await active.run(task, images.length ? images : undefined, clip))
         } catch (cause) {

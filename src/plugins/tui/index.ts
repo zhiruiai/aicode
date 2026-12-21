@@ -10,6 +10,8 @@ import { redactor } from '../redaction.ts'
 import { observeChecks } from '../feedback.ts'
 import { commandPreview, printable } from '../terminal.ts'
 import type { FileApproval } from '../workspace/index.ts'
+import type { ToolApproval } from '../tools.ts'
+import { fileScope, type Grants, type Scope } from '../grants.ts'
 import { commands } from './commands.ts'
 import { Reader } from './reader.ts'
 import { composer as createComposer } from './composer.ts'
@@ -38,7 +40,7 @@ export interface TuiOptions {
   filter?: () => ReturnType<typeof redactor>
   switchModel?: (name: string) => string
 }
-type Ask = (title: string, body: string, signal: AbortSignal) => Promise<boolean>
+type Ask = (title: string, body: string, signal: AbortSignal, scope?: Scope) => Promise<boolean>
 const sessionTitle = (name: string) => (/^[a-f0-9-]{36}$/.test(name) ? name.slice(0, 8) : name)
 
 /** The Cordis fiber owns event listeners. Raw mode is entered only for run(). */
@@ -47,6 +49,7 @@ export function tui(options: TuiOptions) {
   let active = false
   let redraw = () => {}
   let ask: Ask | undefined
+  let grants: Grants | undefined
   const lifecycle = new AbortController()
   const rawFilter = (options.filter ?? redactor)()
   const filter = {
@@ -116,9 +119,24 @@ export function tui(options: TuiOptions) {
     },
   }
   const approveFile: FileApproval = async (change, signal) =>
-    ask?.(change.kind + '  ' + change.path, change.diff, signal) ?? false
+    ask?.(
+      change.kind + '  ' + change.path,
+      change.diff,
+      signal,
+      change.batch ? undefined : fileScope(change.path),
+    ) ?? false
+  const approveTool: ToolApproval = async (call, signal) => {
+    const args: unknown = JSON.parse(call.arguments)
+    const query = call.name === 'web_search' ? host?.get('exaQuery')?.(args) : undefined
+    return query
+      ? (ask?.('联网搜索 · 发送至 Exa', query, signal, 'search') ?? false)
+      : (ask?.('插件 · ' + call.name, JSON.stringify(args, null, 2), signal) ?? false)
+  }
   async function approveCommand(argv: readonly string[], signal: AbortSignal) {
-    return ask?.('执行命令 · ' + options.access, commandPreview(argv), signal) ?? false
+    return (
+      ask?.('执行命令 · ' + options.access, commandPreview(argv), signal, grants?.command(argv)) ??
+      false
+    )
   }
   async function run(
     parent: AbortSignal,
@@ -127,6 +145,7 @@ export function tui(options: TuiOptions) {
   ) {
     if (!host || active) throw Error('TUI must be mounted and idle')
     const { dialog, agent, sessions } = host
+    grants = host.get('grants')?.()
     const tasks = host.get('tasks')
     const stop = new AbortController()
     const signal = AbortSignal.any([parent, lifecycle.signal, stop.signal])
@@ -177,6 +196,7 @@ export function tui(options: TuiOptions) {
       }
     }
     const actions = commands({
+      grants,
       approve: (title, body, signal) => ask?.(title, body, signal) ?? Promise.resolve(false),
       ctx: host,
       screen,
@@ -310,6 +330,7 @@ export function tui(options: TuiOptions) {
             pending.clear()
             feed.add('模型设置已变化，待发送内容已移除')
           }
+          if (before !== dialog.name || /^\/(?:new|import)\b/.test(line)) grants?.clear()
           if (before !== dialog.name) {
             pending.clear()
             composer.switchDraft(before)
@@ -550,12 +571,14 @@ export function tui(options: TuiOptions) {
       welcome()
       if (options.resume) composer.browseSessions()
       paint()
-      ask = async (title, body, sig) => {
+      ask = async (title, body, sig, scope) => {
         if (review || signal.aborted || sig.aborted || !current || !canReview()) return false
         if (filter.mask(body) !== printable(body) || filter.mask(title) !== printable(title)) {
           feed.add('审批内容包含已配置的 API 密钥，已自动拒绝', 'error')
           return false
         }
+        if (scope && grants && (await grants.permits(scope))) return !sig.aborted && !signal.aborted
+        if (sig.aborted || signal.aborted || review) return false
         const choice = Promise.withResolvers<boolean>()
         review = {
           title,
@@ -580,6 +603,7 @@ export function tui(options: TuiOptions) {
     } finally {
       quit()
       ask = undefined
+      grants = undefined
       panels.close()
       picker.close()
       active = false
@@ -595,5 +619,5 @@ export function tui(options: TuiOptions) {
       await job
     }
   }
-  return { plugin, run, approveFile, approveCommand }
+  return { plugin, run, approveFile, approveCommand, approveTool }
 }

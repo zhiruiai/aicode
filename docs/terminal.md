@@ -48,7 +48,9 @@ node dist/cli.js --setup --root D:\project --tasks --check-code --write --snapsh
 | 会话 | Ctrl+N 新建，Ctrl+S 选择，Alt+T 打开会话树 |
 | 模型 | Ctrl+L 打开选择器，Ctrl+P/Alt+P 轮换，Shift+Tab 调整推理强度 |
 | 查看记录 | Ctrl+F 搜索，Ctrl+T 查工具和检查详情，Ctrl+O 展开或折叠。方向键和 PgUp/PgDn 滚动，Home/End 首尾，Esc 或 q 返回 |
-| 审批 | **仅 F8 单次批准**。N、Esc、回车拒绝。PgUp/PgDn 审阅，窗口过小时自动拒绝。普通行编辑模式仍需输入 yes |
+| 审批 | **F8 只批准当前请求**。N、Esc、回车拒绝。PgUp/PgDn 审阅，窗口过小时自动拒绝。普通行编辑模式仍需输入 yes |
+| `/permissions` | 查看或管理授权。选择授权范围后按 F8 确认。文件和搜索分开，搜索词会发给 Exa。只有 `--allow` 中完全相同的命令和参数可获得会话授权。仅普通文件修改可长期信任，独立于 `/trust` |
+| `/permissions session`、`/permissions reset` | 前者清除本次会话授权，后者同时撤销工作区文件信任。详见[授权范围](acp.md#可选的授权范围) |
 | 退出 | Ctrl+C 取消任务，空闲时退出。Ctrl+D、`/quit` 或 `/exit` 退出 |
 | 常用命令 | `/help`、`/tools`、`/hotkeys`、`/settings`、`/status`、`/changelog` |
 

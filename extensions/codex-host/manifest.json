@@ -3,7 +3,7 @@
   "adapterApiVersion": 1,
   "id": "aicode",
   "name": "AICode",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "entry": "./plugin.mjs",
   "launchCommand": true,
   "iconStyle": {
@@ -34,7 +34,7 @@
     }
   },
   "notice": {
-    "en": "File changes require individual approval. Shell execution is disabled. Conversations are saved locally.",
-    "zh-CN": "文件修改需逐次审批。未开启 Shell 执行。会话保存在本机。"
+    "en": "Choose approval scope from the Allow menu. Use /permissions reset to revoke grants. Shell disabled. History saved locally.",
+    "zh-CN": "允许按钮旁可选授权范围。发送 /permissions reset 可撤销授权。未开启 Shell，会话保存在本机。"
   }
 }

@@ -31,7 +31,7 @@ AICode 的 SDK 需要 Node.js 24.12 以上版本，CodexHost 也支持 Node.js 2
 | A10 | 关闭 | 必做 | P0 | 支持 | `src/plugin.ts`、`src/session.ts` | `test/acp.test.ts`、Host `process-lifecycle.test.ts` | 关闭会话、输出流和子进程 |
 | B1 | 切换 Model | 原生有则必做 | P1 | 不支持 | `src/plugin.ts` | `src/cli.ts`、`index.ts` | 模型由进程启动配置决定，ACP 未提供模型选择方法 |
 | B2 | 切换 Thinking | 原生有则必做 | P1 | 不支持 | `src/plugin.ts` | `src/cli.ts`、`index.ts` | 启动时配置 `AICODE_THINKING`，ACP 无运行时切换接口 |
-| B3 | 权限模式 | 原生有则必做 | P1 | 不支持 | `src/plugin.ts` | `src/cli.ts`、`src/plugins/tools.ts` | 本插件固定写入逐次审批，未开启任意命令执行 |
+| B3 | 权限模式 | 原生有则必做 | P1 | 受限 | `src/plugin.ts` | `src/cli.ts`、`src/plugins/tools.ts` | 按次、会话与工作区文件授权。未开启任意命令执行 |
 | B4 | 无人值守执行 | 必做（支持或明确拒绝） | P1 | 受限 | `src/plugin.ts` | `src/plugins/tools.ts`、`test/acp.test.ts` | 明确拒绝 `unattended-full-access` |
 | B5 | Fork | 原生有则必做 | P1 | 不支持 | `src/plugin.ts` | `index.ts`、`src/cli/manage.ts` | ACP 历史独立，无原生派生接口 |
 | B6 | 跨目录 Fork | 原生有则必做 | P2 | 不支持 | `src/plugin.ts` | `index.ts`、`history.ts` | 会话绑定工作区，且无 Fork 接口 |
@@ -63,7 +63,7 @@ AICode 的 SDK 需要 Node.js 24.12 以上版本，CodexHost 也支持 Node.js 2
 
 - **B4、B15、B16**　普通会话可逐次审批写入。插件拒绝无人值守全权限，也不向其他 Harness 派发任务。未验证跨机器委派。
 - **B8**　原生工具进度只含名称、类别与状态。审批请求另带本次参数。历史不包含原始工具输出、文件差异或内部推理。
-- **B9**　`src/approval.ts` 将简短说明与可选的 `subject.changes` 分开发送。原版显示说明，支持该字段的 Web 服务可以复用文件审批组件。搜索与写入均需逐次确认，默认等待 120 秒后拒绝。
+- **B9**　`src/approval.ts` 将简短说明与可选的 `subject.changes` 分开发送。原版显示说明，支持该字段的 Web 服务可以复用文件审批组件。搜索与写入默认按次确认，可单独记住会话选择。未决定时等待 120 秒后拒绝。
 - **C3**　检查本机版本。升级时手动更新可信安装目录并重新构建 AICode。
 - **历史与隐私**　启用 `--acp-history` 后，AICode 在 `~/.aicode/` 下按工作区保存明文会话。历史加载不会执行旧工具，也不会复用审批。仅在可信设备使用。
 

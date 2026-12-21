@@ -20,7 +20,7 @@ export function blocked(name: string) {
   )
 }
 
-function components(path: string) {
+export function components(path: string) {
   if (/^[\\/]/.test(path)) throw new Error('Expected a workspace-relative path')
   const parts = path.split(/[\\/]/).filter((part) => part && part !== '.')
   if (parts.some(blocked)) throw new Error('Protected or invalid workspace path')
@@ -146,7 +146,7 @@ export function workspaceEdits(root: string, journal?: Journal, approve?: FileAp
       )
       if (approve)
         for (const { path, original, content, ranges } of plans)
-          await review(approve, path, original, content, signal, ranges)
+          await review(approve, path, original, content, signal, ranges, true)
       await Promise.all(plans.map(({ path, before }) => unchanged(root, path, before, signal)))
       return plans.map(({ path, content, before }) => ({
         path,

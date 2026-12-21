@@ -80,7 +80,7 @@ AICode 实现了 [Agent Client Protocol v1](https://agentclientprotocol.com/prot
 | [`session/load`](https://agentclientprotocol.com/protocol/v1/session-setup#loading-sessions) | 回放所有已完成的问答和已记录工具的名称与结果状态。先发 `session/update`，回放结束后回复 `{}` |
 | [`session/resume`](https://agentclientprotocol.com/protocol/v1/session-setup#resuming-sessions) | 恢复会话上下文，直接回复 `{}`。适合已有历史副本的编辑器 |
 
-加载和恢复的参数相同。启动时固定的工作区、模型、MCP 和写入权限继续生效。历史工具不会重新执行，旧审批不复用。`session/close` 关闭本次连接上的会话，已持久化的会话可以再次加载。
+加载和恢复的参数相同。启动时固定的工作区、模型、MCP 和写入权限继续生效。历史工具不会重新执行，不会恢复会话临时授权。显式保存的工作区文件信任仍生效。`session/close` 关闭本次连接上的会话，已持久化的会话可以再次加载。
 
 ```json
 {
@@ -103,7 +103,16 @@ AICode 实现了 [Agent Client Protocol v1](https://agentclientprotocol.com/prot
 }
 ```
 
-拒绝时选择 `reject-once`。客户端取消整轮任务时，对尚未决定的授权回复 `{"outcome":{"outcome":"cancelled"}}` 作为 `result`。未知选项、错误响应和超过 120 秒的等待均按拒绝处理，迟到的确认无效。每次操作都需要新的授权。即使确认通过，工具仍受路径、文件版本、命令白名单和沙箱校验约束。显式配置的自动验证命令、外部服务和本地插件拥有各自的启动权限，工具确认无法隔离它们。
+拒绝时选择 `reject-once`。客户端取消整轮任务时，对尚未决定的授权回复 `{"outcome":{"outcome":"cancelled"}}` 作为 `result`。未知选项、错误响应和超过 120 秒的等待均按拒绝处理，迟到的确认无效。默认每次操作都需要新的授权。即使确认通过，工具仍受路径、文件版本、命令白名单和沙箱校验约束。显式配置的自动验证命令、外部服务和本地插件拥有各自的启动权限，工具确认无法隔离它们。
+
+## 可选的授权范围
+
+`--acp-grants` 只向支持区分选项的客户端提供额外选择。请完整展示 `name` 并按实际收到的 `optionId` 回传，不要仅按 `kind` 自动选择。默认的单次批准和拒绝仍有效。
+
+- `allow-session` 与 `allow-workspace` 都使用 ACP 的 `allow_always` 类型。前者只对本次连接中的当前会话生效，关闭或重新加载后失效。后者仅用于当前项目目录中的普通文件修改，保存在用户目录，跨会话生效。工作区和用户的 `.aicode` 目录必须互不包含才能持久授权。
+- 新建、覆盖和编辑普通文件共用文件授权。点号开头的路径、重命名、编辑器缓冲区写入不在范围内。授权不会开启 `--write` 或绕过工具自身的路径、版本检查。
+- 联网搜索只允许记到会话结束，后续搜索词会直接发给 Exa。命令仅可按 `--allow` 预先列出的完整程序和参数单独记到会话结束。
+- 单独发送 `/permissions` 查看状态。发送 `/permissions session` 清除当前会话授权，`/permissions reset` 同时撤销工作区文件信任。撤销对后续审批生效，其他会话的临时授权相互独立。
 
 ## VS Code 接入
 

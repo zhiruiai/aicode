@@ -10,6 +10,7 @@ export interface FileChange {
   path: string
   kind: 'create' | 'edit'
   diff: string
+  batch?: boolean
 }
 
 export type FileApproval = Approval<FileChange>
@@ -143,12 +144,14 @@ export async function review(
   content: string,
   signal: AbortSignal,
   ranges: readonly Replacement[] = [],
+  batch = false,
 ) {
   signal.throwIfAborted()
   const change: FileChange = {
     path,
     kind: previous === undefined ? 'create' : 'edit',
     diff: diff(path, previous, content, ranges),
+    ...(batch && { batch }),
   }
   await confirm(approve, change, signal, 'File change denied by reviewer')
 }

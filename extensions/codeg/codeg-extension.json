@@ -1,7 +1,7 @@
 {
   "format": 1,
   "id": "zhiruiai.aicode",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "codeg": ">=0.56.0",
   "api": 1,
   "title": { "en": "AICode" },
@@ -22,6 +22,7 @@
             "args": [
               "--acp",
               "--acp-history",
+              "--acp-grants",
               "--acp-ignore-mcp",
               "--tasks",
               "--write",

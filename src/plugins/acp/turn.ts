@@ -5,13 +5,14 @@ import { z } from 'zod'
 import type { AudioAttachment, ImageAttachment, ToolCall, Usage } from '../../contracts.ts'
 import { clip } from '../../shared.ts'
 import { commandSchema } from '../command.ts'
+import { fileScope, type Grants } from '../grants.ts'
 import { redactor } from '../redaction.ts'
 import { maxBytes } from '../stdio.ts'
 
-const granted = z.object({
-  outcome: z.object({ outcome: z.literal('selected'), optionId: z.literal('allow-once') }),
+const selection = z.object({
+  outcome: z.object({ outcome: z.literal('selected'), optionId: z.string() }),
 })
-const options = [
+const once = [
   { optionId: 'allow-once', name: 'Allow once', kind: 'allow_once' },
   { optionId: 'reject-once', name: 'Reject', kind: 'reject_once' },
 ]
@@ -59,6 +60,7 @@ export function turn(
   send: (packet: object) => void,
   permissionTimeoutMs: number,
   cwd: string,
+  grants?: Grants,
 ) {
   const controller = new AbortController()
   const signal = AbortSignal.any([stop, controller.signal])
@@ -159,18 +161,37 @@ export function turn(
         rawInput,
         content: [{ type: 'content', content: { type: 'text', text } }],
       }
-      const timeout = AbortSignal.any([guard, signal, AbortSignal.timeout(permissionTimeoutMs)])
-      const choice = await request('session/request_permission', { toolCall, options }, timeout)
-      if (timeout.aborted || !granted.safeParse(choice).success) return false
-      if (call.name === 'run') {
-        const parsed = commandSchema.safeParse(rawInput)
-        if (parsed.success)
-          ticket = {
-            toolCallId,
-            guard,
-            name: call.name,
-            args: JSON.stringify([parsed.data.program, ...parsed.data.args]),
-          }
+      const command = call.name === 'run' ? commandSchema.safeParse(rawInput).data : undefined
+      const argv = command && [command.program, ...command.args]
+      const input = rawInput as Record<string, unknown> | null
+      const query = call.name === 'web_search' ? ctx.get('exaQuery')?.(rawInput) : undefined
+      if (query && filter.mask(query) !== query) return false
+      const scope = argv
+        ? grants?.command(argv)
+        : query
+          ? 'search'
+          : grants && (call.name === 'write' || call.name === 'edit')
+            ? fileScope(input?.path)
+            : undefined
+      if (!scope || !grants || !(await grants.permits(scope))) {
+        const choices = scope && grants ? grants.choices(scope) : []
+        const options = [
+          ...once,
+          ...choices.map(({ id: optionId, name }) => ({ optionId, name, kind: 'allow_always' })),
+        ]
+        const timeout = AbortSignal.any([guard, signal, AbortSignal.timeout(permissionTimeoutMs)])
+        const choice = await request('session/request_permission', { toolCall, options }, timeout)
+        const selected = selection.safeParse(choice).data?.outcome.optionId
+        if (timeout.aborted) return false
+        if (selected !== 'allow-once') {
+          const grant = choices.find((option) => option.id === selected)
+          if (!grants || !grant) return false
+          await grants.grant(grant, timeout)
+        }
+      }
+      if (signal.aborted || guard.aborted) return false
+      if (argv) {
+        ticket = { toolCallId, guard, name: 'run', args: JSON.stringify(argv) }
       } else if (call.name === 'writeBuffer') {
         const { path, version, content } = rawInput as Record<string, unknown>
         ticket = {
@@ -224,6 +245,24 @@ export function turn(
       }
     },
     async run(prompt: string, images?: readonly ImageAttachment[], audio?: AudioAttachment) {
+      const manage =
+        grants && !images && !audio && /^\/permissions(?: (reset|session))?$/.exec(prompt.trim())
+      if (grants && manage) {
+        const usage = { input: 0, output: 0, cached: 0, estimated: false }
+        const result = await ctx.sessions.turn(
+          sessionId,
+          prompt,
+          async (_, guard) => ({
+            answer: await grants.manage(manage[1] ?? '', guard),
+          }),
+          signal,
+          undefined,
+          () => ({ usage }),
+        )
+        output(result.answer)
+        output()
+        return { stopReason: 'end_turn', usage: tokenUsage(usage) }
+      }
       let streamed = false
       const release = [
         ctx.on('task/plan', (plan, session) => {

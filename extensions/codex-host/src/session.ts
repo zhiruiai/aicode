@@ -53,6 +53,15 @@ type Active = ReturnType<typeof project> & { command: TurnStartCommand; cancelli
 type Accepted = TurnStartAccepted | TurnCancelAccepted | InteractionRespondAccepted
 type Other = Exclude<HostCommand, TurnStartCommand | TurnCancelCommand | InteractionRespondCommand>
 
+// ACP uses allow_always for both scopes. Only AICode's specific IDs identify the lifetime.
+function effect({ kind, optionId }: { kind: string; optionId: string }) {
+  if (kind === 'allow_once' && optionId === 'allow-once') return 'allowOnce'
+  if (kind === 'reject_once' && optionId === 'reject-once') return 'deny'
+  if (kind === 'allow_always' && optionId === 'allow-session') return 'allowForSession'
+  if (kind === 'allow_always' && optionId === 'allow-workspace') return 'allowAlways'
+  return
+}
+
 export class Session implements HarnessSession {
   readonly harnessId = harnessId
   readonly capabilities = capabilities
@@ -66,10 +75,10 @@ export class Session implements HarnessSession {
         turnId,
         interactionId: hostInteractionIdSchema.parse(randomUUID()),
         ...approvalDetails(toolCall.title, toolCall.rawInput),
-        actions: options.map(({ optionId, name, kind }) => ({
-          id: optionId,
-          label: name,
-          effect: kind === 'allow_once' ? 'allowOnce' : 'deny',
+        actions: options.map((option) => ({
+          id: option.optionId,
+          label: option.name,
+          effect: effect(option)!,
         })),
       },
       parseResponse: (response) => ({
@@ -129,7 +138,7 @@ export class Session implements HarnessSession {
               active.cancelling ||
               request.sessionId !== this.#ref?.nativeSessionId ||
               !request.toolCall.rawInput ||
-              request.options.some((o) => o.kind !== 'allow_once' && o.kind !== 'reject_once')
+              request.options.some((option) => !effect(option))
             )
               return { outcome: { outcome: 'cancelled' } }
             return this.#interactions.requestPermission(request, { turnId: active.command.turnId })

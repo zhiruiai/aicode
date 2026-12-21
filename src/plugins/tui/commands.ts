@@ -1,5 +1,6 @@
 import type { Context } from 'cordis'
 import type { Result } from '../agent.ts'
+import type { Grants } from '../grants.ts'
 import { version } from '../../version.ts'
 import type { TuiOptions } from './index.ts'
 import type { Screen, Display } from './screen.ts'
@@ -16,6 +17,7 @@ import { registerResources } from './resources.ts'
 import { registerMcp } from './mcp.ts'
 
 interface Terminal {
+  grants?: Grants
   approve: (title: string, body: string, signal: AbortSignal) => Promise<boolean>
   ctx: Context
   mask: (s: string) => string
@@ -34,6 +36,7 @@ interface Terminal {
 }
 
 export function commands({
+  grants,
   approve,
   ctx,
   mask,
@@ -88,6 +91,32 @@ export function commands({
   const command = (...args: Parameters<typeof dialog.add>) => cleanups.push(dialog.add(...args))
   const registerCommands = () => {
     cleanups.push(selection.dispose)
+    if (grants)
+      command('permissions', '管理当前会话和工作区授权 · reset 撤销', async (arg) => {
+        const guard = signal()
+        if (arg === 'reset' || arg === 'session') return grants.manage(arg, guard)
+        if (arg) throw Error('请使用 /permissions、/permissions session 或 /permissions reset')
+        const tools = new Set(ctx.tools.specs().map((tool) => tool.name))
+        const choices = [
+          ...(tools.has('web_search') && ctx.get('exaQuery') ? grants.choices('search') : []),
+          ...(tools.has('write') || tools.has('edit') ? grants.choices('files') : []),
+          ...(tools.has('run') ? grants.commandChoices() : []),
+        ]
+        const index = await ctx.ui.select('授权范围 · ' + options.root, [
+          '查看当前授权',
+          ...choices.map((c) => c.name),
+          '撤销当前会话授权',
+          '撤销当前会话和工作区授权',
+        ])
+        if (index === undefined) return ''
+        const choice = choices[index - 1]
+        if (choice && (await approve('确认授权范围', choice.name + '\n' + options.root, guard)))
+          await grants.grant(choice, guard)
+        return grants.manage(
+          index === choices.length + 2 ? 'reset' : index === choices.length + 1 ? 'session' : '',
+          guard,
+        )
+      })
     const tasks = ctx.get('tasks')
     if (tasks) {
       let active: string | undefined
