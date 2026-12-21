@@ -1,0 +1,2022 @@
+<!doctype html>
+<!-- AICode Desktop prototype. Compare live preview, diff-first and focus views via ?variant=A|B|C. Offline fixtures only. -->
+<html lang="zh-CN">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="light dark" />
+  <title>AICode Desktop · 交互原型</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    html {
+      font:
+        14px/1.55 'Segoe UI Variable Text',
+        'Segoe UI',
+        'Microsoft YaHei UI',
+        'PingFang SC',
+        sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    body {
+      margin: 0;
+      --fg: #202124;
+      --mut: #72747c;
+      --note: #878993;
+      --paper: #fff;
+      --side: #f5f5f7;
+      --chip: #f2f3f5;
+      --line: #e7e7eb;
+      --active: #e8e8ed;
+      --mark: #fa592e;
+      --primary: #232429;
+      --on: #fff;
+      --green: #14865f;
+      --red: #c15354;
+      --add: #e6f7ed;
+      --del: #fff0ee;
+      --border: #dcdde2;
+      color: var(--fg);
+      background: var(--paper);
+    }
+    body.B {
+      color-scheme: dark;
+      --fg: #ececf0;
+      --mut: #9e9fac;
+      --note: #8b8d97;
+      --paper: #17181d;
+      --side: #101115;
+      --chip: #24252d;
+      --line: #303039;
+      --active: #31313b;
+      --primary: #e5e4fa;
+      --on: #19191d;
+      --green: #72dca9;
+      --red: #ff9999;
+      --add: #17352b;
+      --del: #3e2429;
+      --border: #393944;
+      --mark: #ad9bff;
+    }
+    body.C {
+      --paper: #faf8f4;
+      --fg: #302b27;
+      --mut: #80786f;
+      --side: #f4f1ea;
+      --chip: #f1ede5;
+      --line: #e7e1d7;
+      --border: #ddd4c8;
+      --mark: #b14c2d;
+      --primary: #38322d;
+    }
+    button,
+    textarea,
+    input {
+      font: inherit;
+      color: inherit;
+    }
+    button {
+      border: 0;
+      background: none;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      padding: 6px 9px;
+      border-radius: 7px;
+      white-space: nowrap;
+      transition:
+        background 0.13s ease,
+        transform 0.13s ease;
+    }
+    button:hover {
+      background: var(--chip);
+    }
+    button:active {
+      transform: scale(0.976);
+    }
+    button:focus-visible {
+      outline: 2px solid var(--mark);
+      outline-offset: 2px;
+    }
+    button:disabled {
+      pointer-events: none;
+      opacity: 0.55;
+    }
+    h1,
+    h2,
+    p {
+      margin: 0;
+    }
+    svg {
+      display: inline-block;
+      width: 17px;
+      height: 17px;
+      flex: none;
+      vertical-align: middle;
+    }
+    b,
+    strong {
+      font-weight: 600;
+    }
+    a {
+      color: inherit;
+    }
+    code,
+    .mono {
+      font:
+        12px/1.5 'Cascadia Mono',
+        Consolas,
+        monospace;
+    }
+    code {
+      border: 1px solid var(--line);
+      border-radius: 5px;
+      padding: 1px 5px;
+      background: var(--side);
+    }
+    .row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+    .fill {
+      flex: 1;
+      min-width: 0;
+    }
+    .quiet {
+      color: var(--mut);
+    }
+    .tiny {
+      font-size: 12px;
+    }
+    .small {
+      font-size: 13px;
+    }
+    .round {
+      padding: 6px;
+      color: var(--mut);
+    }
+    .round:hover {
+      color: var(--fg);
+    }
+    .brand {
+      font-size: 19px;
+      font-weight: 650;
+      letter-spacing: -0.85px;
+      gap: 7px;
+    }
+    .brand svg {
+      height: 24px;
+      width: 26px;
+    }
+    .dot {
+      width: 7px;
+      height: 7px;
+      background: var(--green);
+      border-radius: 50%;
+      display: inline-block;
+      flex: none;
+    }
+    .dot.orange {
+      background: var(--mark);
+    }
+    #app {
+      height: calc(100dvh - 53px);
+      display: grid;
+      grid-template-columns: clamp(203px, 16.7vw, 278px) minmax(0, 1fr);
+      overflow: hidden;
+    }
+    .main {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      min-height: 0;
+    }
+    aside {
+      background: var(--side);
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      padding: 0 13px;
+      border-right: 1px solid var(--line);
+      gap: 4px;
+    }
+    .logo {
+      height: 64px;
+      padding: 0 6px;
+      flex-shrink: 0;
+    }
+    aside button:hover {
+      background: var(--active);
+    }
+    .tool {
+      justify-content: flex-start;
+      font-size: 13px;
+      gap: 11px;
+      padding: 9px 11px;
+      border-radius: 9px;
+    }
+    .tool kbd {
+      margin-left: auto;
+      color: var(--note);
+      font:
+        11px 'Segoe UI',
+        sans-serif;
+      letter-spacing: 0.2px;
+    }
+    .new {
+      background: var(--paper);
+      box-shadow:
+        0 1px 3px #1515200b,
+        inset 0 0 0 1px var(--line);
+      font-weight: 550;
+    }
+    .recent {
+      scrollbar-color: transparent transparent;
+      flex: 1;
+      overflow-y: auto;
+      margin-top: 17px;
+      min-height: 0;
+      scrollbar-width: thin;
+    }
+    .recent:hover {
+      scrollbar-color: var(--border) transparent;
+    }
+    .label {
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--mut);
+      padding: 0 10px;
+      margin: 0 0 12px;
+    }
+    .project {
+      padding: 7px 8px;
+      gap: 8px;
+      font-weight: 600;
+      font-size: 13px;
+      width: 100%;
+      justify-content: flex-start;
+    }
+    .project svg {
+      color: var(--mut);
+      width: 16px;
+    }
+    .project span {
+      flex: 1;
+      text-align: left;
+    }
+    .project .fold {
+      width: 13px;
+    }
+    .group {
+      margin: 0 0 17px;
+    }
+    .group .session {
+      display: flex;
+      width: 100%;
+      padding: 8px 9px 8px 16px;
+      gap: 10px;
+      margin: 2px 0;
+      font-size: 13px;
+      color: var(--mut);
+    }
+    .session span {
+      text-align: left;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .session time {
+      font-size: 11px;
+      color: var(--note);
+    }
+    .session.active {
+      background: var(--active);
+      color: var(--fg);
+      font-weight: 500;
+    }
+    .session .blank {
+      width: 7px;
+    }
+    .profile {
+      border-top: 1px solid var(--line);
+      padding: 15px 5px;
+      gap: 10px;
+      font-weight: 600;
+    }
+    .avatar {
+      height: 29px;
+      width: 29px;
+      border-radius: 50%;
+      display: grid;
+      place-items: center;
+      color: #fff;
+      background: linear-gradient(142deg, #655e88, #928bb9);
+      font: 600 11px system-ui;
+    }
+    .top {
+      height: 57px;
+      flex-shrink: 0;
+      border-bottom: 1px solid var(--line);
+      padding: 0 18px 0 23px;
+      gap: 11px;
+    }
+    .top .path {
+      gap: 9px;
+      font-size: 13px;
+    }
+    .path b {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .slash {
+      color: var(--border);
+    }
+    .branch {
+      font-size: 12px;
+      color: var(--mut);
+    }
+    .branch svg {
+      width: 15px;
+    }
+    .divider {
+      height: 17px;
+      width: 1px;
+      background: var(--line);
+    }
+    .body {
+      flex: 1;
+      display: grid;
+      min-width: 0;
+      min-height: 0;
+      grid-template-columns: minmax(380px, 1.04fr) minmax(370px, 1fr);
+    }
+    .chat {
+      display: flex;
+      min-width: 0;
+      flex-direction: column;
+      min-height: 0;
+      overflow: hidden;
+    }
+    .flow {
+      flex: 1;
+      min-height: 0;
+      overflow: auto;
+      scrollbar-width: thin;
+      scrollbar-color: var(--line) transparent;
+    }
+    .content {
+      width: min(100%, 750px);
+      margin: auto;
+      padding: clamp(24px, 4vh, 52px) clamp(22px, 2.75vw, 50px) 18px;
+    }
+    .me {
+      margin: 0 0 27px auto;
+      padding: 12px 16px;
+      background: var(--chip);
+      max-width: 90%;
+      border-radius: 17px 17px 5px 17px;
+      width: fit-content;
+      line-height: 1.75;
+      overflow-wrap: anywhere;
+    }
+    .agent {
+      font-size: 15px;
+      letter-spacing: -0.3px;
+    }
+    .agent svg {
+      width: 22px;
+      height: 22px;
+    }
+    .agent time {
+      font-size: 11px;
+      font-weight: 400;
+      color: var(--note);
+      margin-left: 3px;
+      letter-spacing: 0;
+    }
+    .reply {
+      line-height: 1.85;
+      margin: 12px 0 16px;
+      letter-spacing: 0.12px;
+    }
+    .trace {
+      margin: 12px 0 17px;
+      position: relative;
+    }
+    .trace:before {
+      content: '';
+      position: absolute;
+      border-left: 1px solid var(--line);
+      left: 9px;
+      top: 16px;
+      bottom: 15px;
+    }
+    .trace div {
+      font-size: 13px;
+      gap: 11px;
+      color: var(--mut);
+      line-height: 32px;
+    }
+    .trace svg {
+      position: relative;
+      background: var(--paper);
+      padding: 2px;
+      width: 19px;
+      height: 19px;
+    }
+    .trace strong {
+      font-weight: 450;
+      color: var(--fg);
+    }
+    .review {
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      box-shadow: 0 2px 4px #10111c04;
+      overflow: hidden;
+      font-size: 13px;
+      margin-top: 16px;
+      background: var(--paper);
+    }
+    .review .summary {
+      padding: 12px 15px;
+    }
+    .status {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--mut);
+      font-size: 12px;
+    }
+    .plus {
+      color: var(--green);
+    }
+    .minus {
+      color: var(--red);
+    }
+    .file {
+      width: 100%;
+      justify-content: flex-start;
+      padding: 7px 15px;
+      border-radius: 0;
+      gap: 9px;
+    }
+    .file .fill {
+      text-align: left;
+    }
+    .kind {
+      font:
+        700 10px 'Segoe UI',
+        sans-serif;
+      letter-spacing: -0.3px;
+      color: #4283d0;
+      min-width: 15px;
+    }
+    .kind.css {
+      color: #9266c3;
+    }
+    .file svg {
+      color: var(--note);
+      width: 14px;
+    }
+    .actions {
+      margin-top: 8px;
+      border-top: 1px solid var(--line);
+      padding: 10px 13px;
+      gap: 6px;
+    }
+    .btn {
+      padding: 6px 13px;
+      border: 1px solid var(--border);
+      font-size: 12px;
+      font-weight: 550;
+    }
+    .primary {
+      color: var(--on);
+      background: var(--primary);
+      border-color: var(--primary);
+    }
+    .primary:hover {
+      background: var(--primary);
+      filter: brightness(1.18);
+    }
+    .primary svg {
+      width: 14px;
+      height: 14px;
+    }
+    .boxWrap {
+      padding: 10px clamp(19px, 2vw, 36px) 0;
+      width: min(100%, 760px);
+      margin: 0 auto;
+    }
+    .compose {
+      background: var(--paper);
+      border: 1px solid var(--border);
+      box-shadow:
+        0 4px 15px #14142409,
+        0 1px 3px #14142405;
+      border-radius: 18px;
+      padding: 13px 12px 10px;
+      transition: border-color 0.2s;
+    }
+    .compose:focus-within {
+      border-color: var(--note);
+    }
+    textarea {
+      display: block;
+      resize: none;
+      width: 100%;
+      padding: 1px 5px;
+      border: 0;
+      outline: 0;
+      background: transparent;
+      height: 55px;
+      line-height: 1.7;
+    }
+    textarea::placeholder {
+      color: var(--note);
+    }
+    .compose button {
+      font-size: 12px;
+      padding: 5px;
+    }
+    .compose .send {
+      background: var(--primary);
+      color: var(--on);
+      width: 31px;
+      height: 31px;
+      border-radius: 50%;
+    }
+    .send svg {
+      stroke-width: 2.2;
+    }
+    .compose .model svg {
+      width: 13px;
+    }
+    .under {
+      font-size: 11.5px;
+      color: var(--mut);
+      height: 38px;
+      padding: 0 4px;
+    }
+    .under svg {
+      width: 14px;
+    }
+
+    .stage {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      min-height: 0;
+      overflow: hidden;
+      background: var(--side);
+      border-left: 1px solid var(--line);
+    }
+    .tabs {
+      padding: 0 16px;
+      gap: 5px;
+      height: 53px;
+      flex-shrink: 0;
+    }
+    .tabs button {
+      font-size: 12.5px;
+      color: var(--mut);
+      gap: 6px;
+    }
+    .tabs svg {
+      width: 15px;
+    }
+    .tabs button:hover {
+      background: var(--active);
+    }
+    .tabs .on {
+      background: var(--paper);
+      box-shadow:
+        inset 0 0 0 1px var(--line),
+        0 1px 2px #10111c08;
+      color: var(--fg);
+      font-weight: 600;
+    }
+    .frame {
+      flex: 1;
+      min-height: 0;
+      border: 1px solid var(--border);
+      border-radius: 13px;
+      margin: 0 16px 16px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      background: var(--paper);
+      box-shadow:
+        0 4px 14px #15151b08,
+        0 1px 2px #15151b08;
+    }
+    .url {
+      height: 41px;
+      min-height: 41px;
+      padding: 0 11px;
+      font-size: 11.5px;
+      gap: 4px;
+      color: var(--mut);
+    }
+    .url .fill {
+      font-family: 'Segoe UI', sans-serif;
+      justify-content: center;
+      background: var(--side);
+      border-radius: 6px;
+      padding: 4px;
+    }
+    .url svg {
+      width: 13px;
+      height: 13px;
+    }
+    .scenery {
+      isolation: isolate;
+      color: #fff;
+      position: relative;
+      flex: 1;
+      overflow: hidden;
+      min-height: 0;
+      container-type: inline-size;
+      background: #302b36;
+    }
+    .scenery canvas,
+    .scenery:after {
+      position: absolute;
+      width: 100%;
+      height: 100%;
+      inset: 0;
+      z-index: -2;
+    }
+    .scenery:after {
+      content: '';
+      z-index: -1;
+      background: linear-gradient(
+        180deg,
+        #17071d28,
+        transparent 21%,
+        transparent 51%,
+        #08091226 62%,
+        #0809127a
+      );
+    }
+    .sitehead {
+      padding: 5.5% 7%;
+      color: #fff;
+      gap: 8px;
+    }
+    .sitehead svg {
+      height: 23px;
+      width: 28px;
+    }
+    .sitehead b {
+      font: 600 17px 'Segoe UI';
+      letter-spacing: 4.5px;
+    }
+    .sitehead button:hover,
+    .sceneFoot button:hover {
+      background: #ffffff25;
+    }
+    .sitehead button svg {
+      width: 24px;
+    }
+    .title {
+      position: absolute;
+      bottom: 19%;
+      left: 7%;
+      max-width: 90%;
+    }
+    .title .tag {
+      font-size: 10px;
+      text-transform: uppercase;
+      letter-spacing: 2.3px;
+      font-weight: 600;
+    }
+    .title .tag:before {
+      content: '';
+      width: 26px;
+      height: 1px;
+      background: #fffc;
+      margin-right: 4px;
+    }
+    .title h2 {
+      font:
+        normal clamp(37px, 12cqw, 90px)/1.12 Georgia,
+        serif;
+      letter-spacing: -2.1px;
+      margin: 11px 0 8px;
+    }
+    .title p {
+      font:
+        13px/1.65 Georgia,
+        'Microsoft YaHei',
+        serif;
+      color: #ffffffde;
+      letter-spacing: 1.8px;
+    }
+    .sceneFoot {
+      position: absolute;
+      bottom: 5.4%;
+      left: 7%;
+      right: 7%;
+      gap: 12px;
+      font-size: 12px;
+      font-weight: 500;
+      letter-spacing: 1px;
+      font-variant-numeric: tabular-nums;
+    }
+    .sceneFoot .bar {
+      background: #ffffff5e;
+      width: 80px;
+      height: 1px;
+    }
+    .bar div {
+      background: white;
+      height: 2px;
+      transform: translateY(-0.5px);
+      transition: width 0.25s ease;
+    }
+    .sceneFoot button {
+      border: 1px solid #ffffff67;
+      border-radius: 50%;
+      width: 36px;
+      height: 36px;
+    }
+    .diff {
+      overflow: auto;
+      scrollbar-width: thin;
+      flex: 1;
+    }
+    .diff h2 {
+      padding: 12px 16px;
+      font-size: 13px;
+      font-weight: 550;
+      border-bottom: 1px solid var(--line);
+      background: var(--side);
+    }
+    .diff code {
+      display: block;
+      border: 0;
+      border-radius: 0;
+      background: none;
+      padding: 9px 0 19px;
+      font-size: 13px;
+      line-height: 1.95;
+      overflow: auto;
+    }
+    .ln {
+      white-space: pre;
+      display: block;
+      padding: 0 13px;
+      min-width: max-content;
+    }
+    .ln i,
+    .ln em {
+      display: inline-block;
+    }
+    .ln i {
+      color: var(--note);
+      font-style: normal;
+      margin-right: 16px;
+      font-size: 11px;
+      padding-top: 2px;
+      width: 22px;
+      text-align: right;
+      user-select: none;
+    }
+    .ln.add {
+      background: var(--add);
+    }
+    .ln.del {
+      background: var(--del);
+    }
+    .ln em {
+      font-style: normal;
+      width: 18px;
+      color: var(--mut);
+    }
+    .ln.add em {
+      color: var(--green);
+    }
+    .ln.del em {
+      color: var(--red);
+    }
+    .ln span {
+      color: #9673d6;
+    }
+    .ln strong {
+      font-weight: 500;
+      color: var(--green);
+    }
+    .B #app {
+      grid-template-columns: 58px minmax(0, 1fr);
+    }
+    .rail {
+      padding: 15px 8px;
+      align-items: center;
+      gap: 13px;
+    }
+    .rail .brand {
+      margin-bottom: 12px;
+    }
+    .rail button {
+      width: 35px;
+      height: 35px;
+    }
+    .rail .active {
+      background: var(--chip);
+      color: var(--fg);
+    }
+    .B .body {
+      grid-template-columns: minmax(430px, 1fr) clamp(395px, 36vw, 585px);
+    }
+    .B .stage {
+      order: -1;
+      border: 0;
+      background: var(--side);
+    }
+    .B .top {
+      background: var(--side);
+    }
+    .B .chat {
+      border-left: 1px solid var(--line);
+    }
+    .B .content {
+      padding: 24px;
+    }
+    .B .boxWrap {
+      padding-inline: 17px;
+    }
+    .B .frame {
+      margin: 0 13px 13px;
+    }
+    .B .tabs {
+      padding: 0 12px;
+    }
+    .B .diff code {
+      font-size: 14px;
+    }
+    .B .review {
+      border-color: var(--border);
+    }
+    .C #app,
+    #app.folded {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    #app.folded aside,
+    .wide .chat,
+    .alone .stage {
+      display: none;
+    }
+    .C .body,
+    .wide .body,
+    .alone .body {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .C .body {
+      display: flex;
+      flex-direction: column;
+    }
+    .C .top {
+      padding: 0 3vw;
+      background: var(--paper);
+    }
+    .C .chat {
+      height: 100%;
+    }
+    .C .content {
+      width: min(820px, 100%);
+      padding-top: 24px;
+    }
+    .C h1 {
+      font-size: 25px;
+      letter-spacing: -0.6px;
+      margin: 7px 0 18px;
+    }
+    .C .me {
+      background: transparent;
+      margin: 0 auto 18px 0;
+      padding: 0;
+      max-width: 100%;
+      color: var(--mut);
+    }
+    .C .agent {
+      margin-top: 12px;
+    }
+    .C .reply {
+      margin: 6px 0 12px;
+    }
+    .C .stage {
+      height: clamp(230px, 32vh, 370px);
+      border: none;
+      border-radius: 13px;
+    }
+    .C .frame {
+      margin: 0;
+      border: none;
+      box-shadow: none;
+    }
+    .C .title {
+      bottom: 16%;
+      left: 5%;
+    }
+    .C .title h2 {
+      font-size: clamp(33px, 6.5cqw, 49px);
+      margin: 6px 0;
+    }
+    .C .sitehead {
+      padding: 3% 5%;
+    }
+    .C .sceneFoot {
+      left: auto;
+      right: 4%;
+      bottom: 12%;
+    }
+    .C .sceneFoot .bar,
+    .C .sceneFoot .index {
+      display: none;
+    }
+    .C .review {
+      border: none;
+      box-shadow: none;
+      margin: 10px 0 0;
+      background: none;
+    }
+    .C .actions {
+      padding: 8px 0;
+      border: none;
+      margin: 0;
+    }
+    .C .boxWrap {
+      width: min(820px, 100%);
+      padding-inline: clamp(22px, 2.75vw, 50px);
+    }
+    .C .compose {
+      background: #fff;
+    }
+    .C textarea {
+      height: 42px;
+    }
+    .C .top .path {
+      margin-left: 3vw;
+    }
+    .wide .stage {
+      border: 0;
+    }
+    .wide .title h2 {
+      font-size: min(8vw, 10vh);
+    }
+    footer {
+      position: fixed;
+      bottom: 0;
+      left: 0;
+      right: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      height: 53px;
+      border-top: 1px solid var(--line);
+      background: var(--side);
+      z-index: 2;
+    }
+    footer > small {
+      position: absolute;
+      color: var(--mut);
+      font-size: 11px;
+      left: 20px;
+    }
+    footer > small:last-child {
+      right: 20px;
+      left: auto;
+    }
+    .switch {
+      border-radius: 30px;
+      background: #24252a;
+      border: 1px solid #ffffff34;
+      color: #fff;
+      box-shadow: 0 3px 10px #0002;
+      padding: 2px 3px;
+      gap: 1px;
+      font-size: 12px;
+    }
+    .switch button {
+      padding: 6px 10px;
+      font-size: 12px;
+      line-height: 18px;
+      border-radius: 20px;
+      color: #c1c1c8;
+      gap: 6px;
+    }
+    .switch button:hover {
+      background: #3e3f45;
+    }
+    .switch button.on {
+      background: white;
+      color: #212126;
+      font-weight: 600;
+    }
+    .switch svg {
+      height: 14px;
+      width: 14px;
+    }
+    .switch .round {
+      padding: 6px;
+    }
+    dialog {
+      background: var(--paper);
+      color: var(--fg);
+      width: min(420px, 90vw);
+      border: 1px solid var(--border);
+      padding: 20px;
+      border-radius: 18px;
+      box-shadow: 0 16px 80px #15151c30;
+    }
+    dialog::backdrop {
+      background: #1b1b223b;
+      backdrop-filter: blur(3px);
+    }
+    dialog h2 {
+      font-size: 16px;
+      margin: 0;
+    }
+    dialog p {
+      margin: 13px 0;
+      line-height: 1.8;
+    }
+    dialog button.option {
+      width: 100%;
+      justify-content: flex-start;
+      padding: 10px;
+    }
+    dialog input {
+      width: 100%;
+      background: var(--side);
+      border: 1px solid var(--line);
+      padding: 10px;
+      border-radius: 9px;
+      margin: 12px 0;
+    }
+    dialog input:focus {
+      outline: 1px solid var(--note);
+    }
+    .toast {
+      position: fixed;
+      top: 62px;
+      left: 50%;
+      transform: translateX(-50%);
+      padding: 10px 17px;
+      background: var(--primary);
+      color: var(--on);
+      border-radius: 10px;
+      box-shadow: 0 10px 30px #0002;
+      max-width: 90%;
+      z-index: 4;
+      font-size: 13px;
+    }
+    .toast:empty {
+      display: none;
+    }
+    button[hidden] {
+      display: none;
+    }
+    @media (max-height: 790px) {
+      .recent {
+        margin-top: 10px;
+      }
+      .label {
+        margin-bottom: 4px;
+      }
+      .group {
+        margin-bottom: 10px;
+      }
+      .group .session {
+        padding-block: 7px;
+      }
+      .B .trace div {
+        line-height: 25px;
+      }
+      .B .reply {
+        font-size: 13.5px;
+      }
+      .B .content {
+        padding-bottom: 5px;
+      }
+      .content,
+      .B .content {
+        padding-top: 18px;
+      }
+      .me {
+        margin-bottom: 16px;
+        padding-block: 10px;
+      }
+      .reply {
+        margin: 7px 0 10px;
+      }
+      .trace {
+        margin: 6px 0;
+      }
+      .trace div {
+        line-height: 28px;
+      }
+      .review {
+        margin-top: 10px;
+      }
+      .review .summary {
+        padding-block: 9px;
+      }
+      .file {
+        padding-block: 5px;
+      }
+      .actions {
+        margin-top: 5px;
+        padding-block: 7px;
+      }
+      textarea {
+        height: 42px;
+      }
+      .boxWrap {
+        padding-top: 6px;
+      }
+      .under {
+        height: 33px;
+      }
+      .top {
+        height: 48px;
+      }
+      .tabs {
+        height: 46px;
+      }
+      .C .stage {
+        height: 196px;
+      }
+      .C .title p {
+        display: none;
+      }
+      .C h1 {
+        margin-bottom: 8px;
+        font-size: 22px;
+      }
+      .C .me {
+        margin-bottom: 12px;
+      }
+      .C .sitehead {
+        padding-block: 1.3%;
+      }
+      .C .title h2 {
+        margin: 2px 0;
+      }
+      .C .title {
+        bottom: 13%;
+      }
+    }
+    @media (max-width: 1040px) {
+      .A #app {
+        grid-template-columns: minmax(0, 1fr);
+      }
+      .A aside,
+      .A .top .brand,
+      .C .top .path,
+      .labelkey {
+        display: none;
+      }
+      .A .top .mobile {
+        display: flex;
+      }
+      .body {
+        grid-template-columns: minmax(370px, 1fr) minmax(330px, 1fr);
+      }
+      .B .body {
+        grid-template-columns: minmax(320px, 1fr) minmax(345px, 1fr);
+      }
+      .content {
+        padding-inline: 20px;
+      }
+      .B .content {
+        padding-inline: 17px;
+      }
+      .me {
+        max-width: 97%;
+      }
+      .tools {
+        gap: 1px;
+      }
+      footer small {
+        display: none;
+      }
+      .wide .body,
+      .alone .body {
+        grid-template-columns: 1fr;
+      }
+    }
+    @media (max-width: 760px) {
+      #app,
+      .B #app {
+        display: flex;
+      }
+      .main {
+        flex: 1;
+      }
+      aside,
+      .B .rail,
+      .top .divider,
+      .top .branch,
+      .top .brand,
+      .top .path .quiet,
+      .top .slash {
+        display: none;
+      }
+      .top {
+        padding: 0 12px;
+        gap: 4px;
+      }
+      .body,
+      .B .body {
+        display: flex;
+        flex-direction: column;
+      }
+      .chat {
+        flex: 1;
+      }
+      .stage {
+        flex: 1;
+      }
+      .A #app:not(.wide) .stage,
+      .B #app:not(.wide) .stage {
+        display: none;
+      }
+      .C .stage {
+        height: 240px;
+      }
+      .C .title p {
+        display: block;
+      }
+      .switch:before {
+        content: '原型';
+        font-size: 10px;
+        color: #c1c1c8;
+        padding: 2px 5px 2px 7px;
+      }
+      .C .sitehead {
+        padding: 4%;
+      }
+      .C .sceneFoot {
+        bottom: 10%;
+        gap: 5px;
+      }
+      .C .title h2 {
+        font-size: 8.5cqw;
+      }
+      .C .title p {
+        font-size: 11px;
+      }
+      .C .sceneFoot button {
+        width: 29px;
+        height: 29px;
+      }
+      .A .content,
+      .B .content,
+      .C .content {
+        padding: 16px;
+      }
+      .top .mobile {
+        display: flex;
+      }
+      .top .path {
+        font-size: 13px;
+      }
+      .switch button {
+        font-size: 11px;
+        padding-inline: 8px;
+      }
+      .title p {
+        font-size: 11px;
+      }
+      .title h2 {
+        font-size: 11cqw;
+      }
+      .B .boxWrap,
+      .boxWrap,
+      .C .boxWrap {
+        padding-inline: 13px;
+      }
+      .tabs {
+        padding: 0 10px;
+      }
+    }
+    @media (max-width: 410px) {
+      .switch:before {
+        display: none;
+      }
+      .switch button {
+        font-size: 11px;
+        padding-inline: 6px;
+      }
+      .compose .model {
+        font-size: 11px;
+      }
+      .compose .tools {
+        gap: 3px;
+      }
+    }
+  </style>
+  <body>
+    <div id="app"></div>
+    <footer>
+      <small>交互原型　/　模拟数据</small>
+      <div class="row switch"></div>
+      <small>用 ← → 切换布局</small>
+    </footer>
+    <dialog>
+      <div class="row">
+        <h2 class="fill"></h2>
+        <button class="round" data-do="close" aria-label="关闭">✕</button>
+      </div>
+      <section></section>
+    </dialog>
+    <div class="toast" role="status"></div>
+    <script>
+      function drawScene(canvas, index = 0) {
+        const w = canvas.clientWidth,
+          h = canvas.clientHeight,
+          dpr = Math.min(2, window.devicePixelRatio || 1)
+        if (!w || !h) return
+        canvas.width = Math.round(w * dpr)
+        canvas.height = Math.round(h * dpr)
+        const ctx = canvas.getContext('2d'),
+          scale = Math.min(w, h)
+        ctx.scale(dpr, dpr)
+        let seed = 7381 + index * 419
+        const rand = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296
+        const [sky, haze, light, ...colors] = [
+          [
+            '#f78262',
+            '#ffdfab',
+            '#fff9da',
+            '#ef9b75',
+            '#df7056',
+            '#b9534a',
+            '#754050',
+            '#422f48',
+            '#25253b',
+            '#131d2b',
+            '#101824',
+          ],
+          [
+            '#40949e',
+            '#ffedc7',
+            '#fffce8',
+            '#92bcb7',
+            '#58979b',
+            '#377b80',
+            '#225b68',
+            '#143e52',
+            '#0b3040',
+            '#072635',
+            '#051c2c',
+          ],
+          [
+            '#534e9a',
+            '#ffb5a1',
+            '#fff2e0',
+            '#b27795',
+            '#965884',
+            '#744e83',
+            '#533a72',
+            '#35315f',
+            '#29254b',
+            '#191d3a',
+            '#0e1229',
+          ],
+        ][index]
+        const yFade = (a, b, from, to) => {
+          const g = ctx.createLinearGradient(0, a * h, 0, b * h)
+          g.addColorStop(0, from)
+          g.addColorStop(1, to)
+          return g
+        }
+        ctx.fillStyle = yFade(0, 0.48, sky, haze)
+        ctx.fillRect(0, 0, w, h)
+        const sx = w * [0.714, 0.79, 0.63][index],
+          sy = h * [0.266, 0.275, 0.217][index],
+          r = scale * 0.102
+        const glow = ctx.createRadialGradient(sx, sy, r, sx, sy, scale * 0.58)
+        glow.addColorStop(0, haze + 'a8')
+        glow.addColorStop(1, haze + '00')
+        ctx.fillStyle = glow
+        ctx.fillRect(0, 0, w, h)
+        ctx.fillStyle = light
+        ctx.beginPath()
+        ctx.arc(sx, sy, r, 0, Math.PI * 2)
+        ctx.fill()
+        for (let i = 0; i < 42; i++) {
+          const x = w * (rand() * 1.5 - 0.4),
+            y = h * (0.12 + 0.32 * rand())
+          ctx.fillStyle = i % 3 ? '#fff9df26' : '#fff9df45'
+          ctx.beginPath()
+          ctx.ellipse(
+            x,
+            y,
+            w * (0.02 + 0.19 * rand()),
+            scale * (0.0004 + rand() ** 4 * 0.004),
+            -0.008,
+            0,
+            2 * Math.PI,
+          )
+          ctx.fill()
+        }
+        const ridges = [
+          [0.34, 0.38, 0.33, 0.29, 0.355, 0.324, 0.38, 0.405, 0.39, 0.32, 0.37],
+          [0.355, 0.325, 0.252, 0.33, 0.39, 0.446, 0.399, 0.44, 0.42, 0.365, 0.321],
+          [0.375, 0.401, 0.428, 0.483, 0.501, 0.455, 0.49, 0.463, 0.422, 0.401, 0.424],
+          [0.424, 0.465, 0.497, 0.552, 0.592, 0.545, 0.506, 0.476, 0.495, 0.454, 0.423],
+          [0.504, 0.548, 0.57, 0.577, 0.615, 0.64, 0.667, 0.609, 0.561, 0.525, 0.49],
+          [0.542, 0.59, 0.61, 0.652, 0.682, 0.723, 0.743, 0.718, 0.678, 0.65, 0.61],
+          [0.789, 0.801, 0.82, 0.806, 0.776, 0.761, 0.739, 0.68, 0.665, 0.623, 0.568],
+          [0.676, 0.711, 0.767, 0.808, 0.861, 0.887, 0.924, 0.9, 0.874, 0.8, 0.743],
+        ]
+        function pine(x, y, size) {
+          ctx.moveTo(x, y - size)
+          for (let side = -1; side <= 1; side += 2) {
+            for (let n = 1; n < 9; n++) {
+              const k = (side < 0 ? n : 9 - n) / 9,
+                width = side * size * k * (0.1 + 0.09 * rand())
+              const top = y - size * (1 - k)
+              ctx.lineTo(x + width * 0.42, top - size * (0.06 - side * 0.05))
+              ctx.lineTo(x + width, top + size * 0.055)
+              ctx.lineTo(x + width * 0.34, top - size * (0.06 + side * 0.05))
+            }
+            if (side < 0) ctx.lineTo(x, y + 1)
+          }
+          ctx.closePath()
+        }
+        ridges.forEach((ys, layer) => {
+          if (index === 1 && layer % 3 !== 1) ys.reverse()
+          const jitter = layer < 4 ? 0.024 : 0.011
+          const points = ys.map((v) => h * (v + (rand() - 0.5) * (index ? 0.061 : 0.018)))
+          const ridge = []
+          function span(x, a, b, width, amount) {
+            if (width < 1) {
+              ridge.push([x, a])
+              return
+            }
+            const mid = (a + b) / 2 + (rand() - 0.5) * amount
+            span(x, a, mid, width / 2, amount * 0.61)
+            span(x + width / 2, mid, b, width / 2, amount * 0.61)
+          }
+          for (let i = 0; i < 10; i++)
+            span((i * w) / 10, points[i], points[i + 1], w / 10, h * jitter * 2)
+          ridge.push([w, points[10]])
+          ctx.fillStyle =
+            layer > 4
+              ? colors[layer]
+              : yFade(Math.min(...ys), Math.max(...ys) + 0.14, colors[layer], colors[layer] + '49')
+          ctx.beginPath()
+          ctx.moveTo(0, h)
+          for (const [x, y] of ridge) ctx.lineTo(x, y)
+          ctx.lineTo(w, h)
+          ctx.closePath()
+          ctx.fill()
+          if (layer < 5) return
+          ctx.beginPath()
+          for (let i = 0; i < ridge.length; i += layer - 4) {
+            const [x, y] = ridge[i]
+            pine(x, y + 1, scale * [0.018, 0.053, 0.132][layer - 5] * (0.25 + rand() ** 2))
+          }
+          ctx.fill()
+        })
+        ctx.strokeStyle = '#382732cc'
+        ctx.lineWidth = Math.max(0.65, scale * 0.0025)
+        for (const [u, v, z] of [
+          [0.39, 0.19, 0.015],
+          [0.43, 0.22, 0.011],
+          [0.465, 0.178, 0.009],
+          [0.494, 0.2, 0.006],
+        ]) {
+          const x = u * w,
+            y = v * h,
+            a = z * scale
+          ctx.beginPath()
+          ctx.moveTo(x - a, y - a * 0.25)
+          ctx.quadraticCurveTo(x - a * 0.45, y - a * 0.32, x, y + a * 0.2)
+          ctx.quadraticCurveTo(x + a * 0.19, y - a * 0.4, x + a, y - a * 0.62)
+          ctx.stroke()
+        }
+        const tile = document.createElement('canvas')
+        tile.width = tile.height = 166
+        const tc = tile.getContext('2d'),
+          grain = tc.createImageData(166, 166)
+        for (let i = 0; i < grain.data.length; i += 4) {
+          grain.data.fill(rand() > 0.53 ? 255 : 0, i, i + 3)
+          grain.data[i + 3] = rand() * 13
+        }
+        tc.putImageData(grain, 0, 0)
+        ctx.resetTransform()
+        ctx.fillStyle = ctx.createPattern(tile, 'repeat')
+        ctx.fillRect(0, 0, canvas.width, canvas.height)
+      }
+
+      const $ = (s) => document.querySelector(s)
+      const icons = {
+        panel: 'M3 5Q3 3 5 3H19Q21 3 21 5V19Q21 21 19 21H5Q3 21 3 19Z M9 3V21',
+        new: 'M13 4H5Q3 4 3 6V19Q3 21 5 21H18Q20 21 20 19V12 M17 3L21 7 11 17 6 18 7 13Z M15 5L19 9',
+        search: 'M17.5 10a7.5 7.5 0 1 1-15 0a7.5 7.5 0 1 1 15 0M15.5 15.5L21 21',
+        folder: 'M3 19V5Q3 4 5 4H10L12 7H19Q21 7 21 9V18Q21 20 19 20H5Q3 20 3 19 M3 10H21',
+        left: 'M15 5L8 12 15 19',
+        right: 'M9 5L16 12 9 19',
+        down: 'M6 9L12 15 18 9',
+        prev: 'M20 12H4M11 5L4 12 11 19',
+        next: 'M4 12H20M13 5L20 12 13 19',
+        branch:
+          'M6 14V4 M6 14C6 10 18 15 18 8M9 17a3 3 0 1 1-6 0 3 3 0 1 1 6 0M21 5a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
+        box: 'M4 4H20V20H4Z M4 10H20M14 10V20',
+        code: 'M7 6L1.5 12 7 18 M17 6L22.5 12 17 18 M14.5 3L9.5 21',
+        screen: 'M5 4H19Q21 4 21 6V15Q21 17 19 17H5Q3 17 3 15V6Q3 4 5 4M12 17V21M8 21H16',
+        expand: 'M3 9V3H9 M15 3H21V9 M21 15V21H15 M9 21H3V15',
+        shrink: 'M9 3V9H3 M15 3V9H21 M21 15H15V21 M3 15H9V21',
+        add: 'M5 12H19M12 5V19',
+        edit: 'M4 15L16 3 21 8 9 20 3 21Z M14 5L19 10',
+        check: 'M4 12L9 17 20 6',
+        ok: 'M22 12a10 10 0 1 0-20 0a10 10 0 1 0 20 0M8 12L11 15 16 9',
+        arrow: 'M12 20V4M5 11L12 4 19 11',
+        refresh: 'M20 10A8 8 0 1 0 19 16M20 4V10H14',
+        menu: 'M3 8H21M3 15H21',
+        vpn: 'M12 2L20 5V11Q20 18 12 22Q4 18 4 11V5Z M9 11L11 13 15 9',
+        tune: 'M4 7H10M15 7H20M4 17H13M18 17H20 M15 7A2.5 2.5 0 1 0 10 7 2.5 2.5 0 1 0 15 7 M18 17A2.5 2.5 0 1 0 13 17 2.5 2.5 0 1 0 18 17',
+        file: 'M5 3H14L19 8V21H5Z M14 3V9H19M9 13H15M9 17H13',
+        diff: 'M5 3H19V21H5Z M9 9H15M12 6V12M9 16H15',
+        chat: 'M4 4H20V17H10L5 21V17H3V4Z',
+        globe: 'M22 12a10 10 0 1 1-20 0a10 10 0 1 1 20 0M2 12H22M12 2Q3 12 12 22Q21 12 12 2',
+        meter: 'M3 18A10 10 0 1 1 21 18M12 14L17 9',
+        close: 'M5 5L19 19M19 5L5 19',
+        mountain: 'M1 18L9 5 17 18H1M12 10L15 6 23 18H17',
+      }
+      const icon = (name, cls = '') =>
+        `<svg class="${cls}" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${icons[name]}"/></svg>`
+      const logo = `<svg viewBox="0 0 32 32" aria-hidden="true"><path d="M1 26 12 5h6L7 26zM13 26 24 5h6L19 26z" fill="currentColor"/><path d="M23 26l4-8 4 8z" fill="var(--mark)"/></svg>`
+      const brand = `<div class="row brand">${logo}AICode</div>`
+      const ib = (key, name, title, cls = 'round') =>
+        `<button class="${cls}" data-do="${key}" aria-label="${title}" title="${title}">${icon(name)}</button>`
+      const esc = (t) => t.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+      const variants = { A: '双栏预览', B: '代码审阅', C: '专注对话' }
+      const pages = [
+        ['Northern Alps', '北阿尔卑斯山', 'Nagano'],
+        ['Lake Akan', '阿寒湖', 'Hokkaido'],
+        ['Mount Aso', '阿苏山', 'Kumamoto'],
+      ]
+      const files = [
+        {
+          name: 'Hero.tsx',
+          path: 'src/components/',
+          add: 6,
+          del: 2,
+          line: 9,
+          rows: [
+            ' export function Hero() {',
+            '   return (',
+            '-    <section className="cover">',
+            '-      <img src={image} />',
+            '+    <section className="hero">',
+            '+      <Landscape scene={current} />',
+            '+      <div className="caption">',
+            '+        <h1>{title}</h1>',
+            '+        <Pager onChange={setCurrent} />',
+            '+      </div>',
+            '     </section>',
+            '   )',
+            ' }',
+          ],
+        },
+        {
+          name: 'hero.css',
+          path: 'src/styles/',
+          add: 5,
+          del: 2,
+          line: 1,
+          rows: [
+            '-.cover {',
+            '-  height: 480px;',
+            '+.hero {',
+            '+  min-height: 100svh;',
+            '+  position: relative;',
+            '+  color: white;',
+            '+  isolation: isolate;',
+            ' }',
+          ],
+        },
+      ]
+      const projects = [
+        ['sora-travel', '重做目的地首页', '调整移动端导航', '精简图片加载逻辑'],
+        ['aicode', '优化上下文预算', '检查工作区权限'],
+        ['atlas-ui', '统一按钮样式', '修复日历选择器'],
+      ]
+      const list = projects.flatMap(([repo, ...names]) => names.map((name) => [repo, name]))
+      let variant = new URLSearchParams(location.search).get('variant')
+      if (!Object.hasOwn(variants, variant)) variant = 'A'
+      let page = 0,
+        view = variant === 'B' ? 'diff' : 'preview',
+        decision = 'pending',
+        draft = '',
+        wide = false,
+        fold = false,
+        hidden = false,
+        model = 'sodu-prd-medium',
+        timer
+      const state = () => ({ pending: '等待确认', applied: '已应用', rejected: '已拒绝' })[decision]
+      function sidebar() {
+        if (variant === 'C') return ''
+        if (variant === 'B')
+          return `<aside class="rail"><div class="brand">${logo}</div>${ib('history', 'folder', '项目会话')}${ib('search', 'search', '搜索')}${ib('chat', 'chat', '显示或隐藏会话', 'round active')}${ib('new', 'new', '新建会话')}<div class="fill"></div>${ib('settings', 'tune', '偏好设置')}<div class="avatar">ZR</div></aside>`
+        return `<aside>
+ <div class="row logo">${brand}<span class="fill"></span>${ib('fold', 'panel', '收起项目栏')}</div>
+ <button class="new tool" data-do="new">${icon('new')}新建会话<kbd>Alt N</kbd></button>
+ <button class="tool" data-do="search">${icon('search')}搜索<kbd>Ctrl K</kbd></button>
+ <nav class="recent"><div class="label row"><span class="fill">项目</span>${ib('folder', 'add', '打开项目')}</div>
+ ${projects
+   .map(
+     ([project, ...sessions], p) => `<div class="group">
+ <button class="project" data-do="group">${icon('folder')}<span>${project}</span>${icon('down', 'fold')}</button>
+ <div>${sessions
+   .map(
+     (
+       session,
+       i,
+     ) => `<button class="session ${p + i === 0 ? 'active' : ''}" data-do="session${list.findIndex((a) => a[1] === session)}">
+ <i class="${p + i === 0 ? 'dot ' + (decision === 'pending' ? 'orange' : '') : 'blank'}"></i><span class="fill">${session}</span><time>${
+   [
+     ['刚刚', '12m', '1h'],
+     ['3h', '昨天'],
+     ['昨天', '周一'],
+   ][p][i]
+ }</time></button>`,
+   )
+   .join('')}</div></div>`,
+   )
+   .join('')}</nav>
+ <div class="profile row small"><div class="avatar">ZR</div><div class="fill">zhiruiai</div>${ib('settings', 'tune', '偏好设置')}</div></aside>`
+      }
+      const mobile = () => matchMedia('(max-width:760px)').matches
+      function header() {
+        const c = variant === 'C'
+        return `<div class="top row">
+ ${c ? brand : ''}${c || (variant === 'B' && mobile()) || (variant === 'A' && matchMedia('(max-width:1040px)').matches) ? ib('history', 'panel', '项目会话') : fold ? ib('fold', 'panel', '展开项目栏') : ''}
+ <div class="path row fill"><span class="quiet">sora-travel</span><span class="slash">/</span><b>重做目的地首页</b></div>
+ <button class="branch" data-do="branch">${icon('branch')}main ${icon('down')}</button><div class="divider"></div>
+ ${c ? ib('settings', 'tune', '偏好设置') : mobile() ? ib(wide ? 'shrink' : 'preview', wide ? 'chat' : 'screen', wide ? '返回对话' : '打开预览') : ib('togglePanel', 'box', hidden ? '显示工作区' : '切换工作区')}
+ </div>`
+      }
+      function review() {
+        const pending = decision === 'pending'
+        return `<div class="review">
+ ${
+   variant !== 'C'
+     ? `<div class="summary row"><b class="fill">2 个文件</b><span class="status"><i class="dot ${pending ? 'orange' : ''}"></i>${state()}</span></div>
+ ${files.map((file, i) => `<button class="file" data-do="file${i}"><span class="kind ${i ? 'css' : ''}">${i ? '#' : 'TS'}</span><span class="fill mono">${file.name}</span><span class="mono plus">+${file.add}</span><span class="mono minus">−${file.del}</span>${icon('right')}</button>`).join('')}`
+     : ''
+ }
+ <div class="actions row">
+ <button class="tiny quiet" data-do="${view === 'diff' ? 'preview' : 'diff'}">${icon(view === 'diff' ? 'screen' : 'diff')}${view === 'diff' ? '查看预览' : '查看差异'}</button><span class="fill"></span>
+ ${pending ? `<button class="btn" data-do="reject">拒绝</button><button class="btn primary" data-do="apply">${icon('check')}应用修改</button>` : `<span class="quiet tiny">${state()}</span><button class="btn" data-do="undo">撤销</button>`}</div>
+ </div>`
+      }
+      function conversation() {
+        const c = variant === 'C'
+        return `<section class="chat"><div class="flow"><div class="content">
+ ${c ? '<h1>重做目的地首页</h1>' : ''}
+ <div class="me">首页用全屏山景，保留地名和切换按钮。先给我看预览。</div>
+ <div class="row agent">${logo}<b>AICode</b><time>14:32</time></div>
+ ${
+   c
+     ? ''
+     : `<p class="reply">我会保留切换逻辑，调整首屏布局和样式。</p>
+ <div class="trace"><div class="row">${icon('search')}读取了 <strong>Hero.tsx</strong> 和 <strong>hero.css</strong></div><div class="row">${icon('edit')}准备了 2 个文件的修改</div><div class="row">${icon('ok', 'plus')}类型检查通过<span class="tiny">·　1.2 秒</span></div></div>`
+ }
+ <p class="reply">山景已铺满首屏，标题移到左下角。${c ? '' : '底部加了渐暗遮罩，让白字更易读。'}${decision === 'applied' ? '修改已应用到示例。' : decision === 'rejected' ? '已保留原文件。' : '可以先预览，再决定是否应用。'}</p>
+ ${c ? stage() : ''}${review()}
+ </div></div>
+ <div class="boxWrap"><div class="compose"><textarea aria-label="继续对话" placeholder="继续描述你的想法，@ 引用文件…" rows="2">${esc(draft)}</textarea>
+ <div class="row tools">${ib('attach', 'add', '引用文件')}<div class="divider"></div><button class="model quiet" data-do="model">${model} ${icon('down')}</button><span class="fill"></span><button class="quiet" data-do="access">${icon('vpn')}逐次确认</button>${ib('send', 'arrow', '预览输入', 'send')}</div></div>
+ <div class="under row"><span class="dot"></span><span class="fill">本地工作区</span>${icon('meter')} 8.4k / 32k</div></div>
+ </section>`
+      }
+
+      function scene() {
+        const [name, cn, place] = pages[page]
+        return `<div class="scenery">
+ <canvas aria-label="${cn}插画"></canvas>
+ <div class="row sitehead">${icon('mountain')}<b class="fill">SORA</b>${ib('dest', 'menu', '目的地列表', '')}</div>
+ <div class="title"><div class="tag row">Japan　/　${place}</div><h2>${name}</h2><p>${cn} · 日本</p></div>
+ <div class="row sceneFoot"><span class="index">0${page + 1}</span><span class="bar"><div style="width:${(100 * (page + 1)) / 3}%"></div></span><span class="index">03</span><span class="fill"></span>${ib('back', 'prev', '上一个目的地', '')}${ib('forward', 'next', '下一个目的地', '')}</div></div>`
+      }
+      function difference() {
+        return `<div class="diff">${files
+          .map(
+            (
+              { name, path, add, del, line, rows },
+              i,
+            ) => `<h2 class="row" id="change${i}"><span class="fill mono">${path}${name}</span><span class="plus">+${add}</span><span class="minus">−${del}</span></h2>
+ <code>${rows
+   .map((row) => {
+     const op = row[0],
+       num = op === '-' ? '' : line++
+     return `<div class="ln ${op === '+' ? 'add' : op === '-' ? 'del' : ''}"><i>${num}</i><em>${op}</em>${esc(
+       row.slice(1),
+     )
+       .replace(/(export|function|return|relative|isolate|white|100svh)/g, '<span>$1</span>')
+       .replace(/"([^"]+)"/g, '<strong>"$1"</strong>')}</div>`
+   })
+   .join('')}</code>`,
+          )
+          .join('')}</div>`
+      }
+      function stage() {
+        return `<section class="stage">${
+          variant === 'C'
+            ? ''
+            : `<div class="tabs row">
+ <button data-do="preview" class="${view === 'preview' ? 'on' : ''}">${icon('screen')}预览</button>
+ <button data-do="diff" class="${view === 'diff' ? 'on' : ''}">${icon('diff')}代码差异 <span class="tiny quiet">2</span></button>
+ <span class="fill"></span>${ib(wide ? 'shrink' : 'expand', wide ? 'shrink' : 'expand', wide ? '还原' : '展开')}${ib('hide', 'close', '关闭面板')}</div>`
+        }
+ <div class="frame">${view === 'preview' ? `${variant === 'C' ? '' : `<div class="url row">${ib('back', 'left', '上一个目的地')}${ib('forward', 'right', '下一个目的地')}<div class="fill row">${icon('globe')}localhost:5173</div>${ib('reset', 'refresh', '重置预览')}</div>`}${scene()}` : difference()}</div>
+ </section>`
+      }
+      const prototypes = {
+        A: () =>
+          sidebar() +
+          '<main class="main">' +
+          header() +
+          '<div class="body">' +
+          conversation() +
+          stage() +
+          '</div></main>',
+        B: () =>
+          sidebar() +
+          '<main class="main">' +
+          header() +
+          '<div class="body">' +
+          stage() +
+          conversation() +
+          '</div></main>',
+        C: () =>
+          '<main class="main">' +
+          header() +
+          '<div class="body">' +
+          conversation() +
+          '</div></main>',
+      }
+      function switcher() {
+        $('.switch').innerHTML =
+          ib('prev', 'left', '上一版') +
+          Object.entries(variants)
+            .map(
+              ([id, title]) =>
+                `<button data-do="variant${id}" class="${id === variant ? 'on' : ''}" aria-pressed="${id === variant}">${id}　${title}</button>`,
+            )
+            .join('') +
+          ib('next', 'right', '下一版')
+      }
+      function render() {
+        const scroll = $('.flow')?.scrollTop || 0
+        document.body.className = variant
+        $('#app').className = [
+          wide ? 'wide' : '',
+          fold && variant === 'A' ? 'folded' : '',
+          hidden ? 'alone' : '',
+        ].join(' ')
+        $('#app').innerHTML = prototypes[variant]()
+        $('.flow').scrollTop = scroll
+        switcher()
+        paint()
+      }
+      function paint() {
+        if ($('canvas')) drawScene($('canvas'), page)
+      }
+      function cycle(next) {
+        const ids = Object.keys(variants)
+        select(ids[(ids.indexOf(variant) + next + ids.length) % ids.length])
+      }
+      function select(id) {
+        if (!Object.hasOwn(variants, id)) return
+        variant = id
+        const url = new URL(location.href)
+        url.searchParams.set('variant', id)
+        try {
+          history.replaceState(null, '', url)
+        } catch {
+          location.hash = id
+        }
+        wide = hidden = fold = false
+        view = id === 'B' ? 'diff' : 'preview'
+        render()
+        $('.flow').scrollTop = 0
+      }
+      function toast(msg) {
+        clearTimeout(timer)
+        $('.toast').textContent = msg
+        timer = setTimeout(() => ($('.toast').textContent = ''), 2600)
+      }
+      const modal = $('dialog')
+      function show(title, html) {
+        $('dialog h2').textContent = title
+        $('dialog section').innerHTML = html
+        if (!modal.open) modal.showModal()
+      }
+      const option = (key, title, symbol = 'right') =>
+        `<button class="option" data-do="${key}">${icon(symbol)} ${title}</button>`
+      function search() {
+        show(
+          '查找会话',
+          '<input placeholder="搜索项目或会话…" aria-label="搜索会话">' +
+            list
+              .map(([repo, title], i) =>
+                option(
+                  'session' + i,
+                  title + ' <span class="quiet tiny">' + repo + '</span>',
+                  'chat',
+                ),
+              )
+              .join(''),
+        )
+        $('dialog input').oninput = (e) =>
+          document
+            .querySelectorAll('dialog .option')
+            .forEach(
+              (btn) =>
+                (btn.hidden = !btn.textContent
+                  .toLowerCase()
+                  .includes(e.target.value.toLowerCase())),
+            )
+        $('dialog input').focus()
+      }
+      function send() {
+        if (!draft.trim()) {
+          $('textarea').focus()
+          return
+        }
+        show(
+          '后续需求 · 草稿',
+          `<p style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(draft)}</p><p class="quiet small">原型仅在本地预览，不会调用模型或写入项目。</p><button class="primary btn" data-do="close">继续编辑</button>`,
+        )
+      }
+      const actions = {
+        search,
+        history: search,
+        send,
+        prev: () => cycle(-1),
+        next: () => cycle(1),
+        folder: () =>
+          show('示例工作区', projects.map(([p], i) => option('project' + i, p, 'folder')).join('')),
+        new: () =>
+          show(
+            '新建会话',
+            '<p>本原型只展示一段可交互的示例会话。可以重置这段对话，重新体验修改审批。</p><button class="primary btn" data-do="restart">重置示例</button>',
+          ),
+        branch: () =>
+          show(
+            '工作分支',
+            '<p class="row">' +
+              icon('branch') +
+              'sora-travel / main</p><p class="quiet small">示例仓库只模拟修改，不连接本地 Git。</p>',
+          ),
+        settings: () =>
+          show(
+            'AICode Desktop · 交互原型',
+            '<p class="quiet small">选择工作台布局。所有操作仅保存在当前页面。</p>' +
+              Object.entries(variants)
+                .map(([id, title]) => option('variant' + id, title, variant === id ? 'ok' : 'box'))
+                .join(''),
+          ),
+        access: () =>
+          show(
+            '逐次确认',
+            '<p>每次写入都先查看文件和变更内容。拒绝后保留原文件。</p><p class="quiet small">这里仅模拟审批，不会修改本地权限。</p>',
+          ),
+        model: () =>
+          show(
+            '示例模型',
+            ['sodu-prd-medium', 'local-test']
+              .map((m, i) => option('model' + i, m, m === model ? 'ok' : 'right'))
+              .join(''),
+          ),
+        attach: () =>
+          show('引用文件', files.map((f, i) => option('attach' + i, f.name, 'file')).join('')),
+        dest: () =>
+          show(
+            '目的地',
+            pages
+              .map(([name, cn], i) => option('page' + i, name + ' · ' + cn, 'mountain'))
+              .join(''),
+          ),
+      }
+      function perform(k, btn) {
+        if (modal.open) modal.close()
+        if (k === 'close') return
+        if (Object.hasOwn(actions, k)) return actions[k]()
+        if (k.startsWith('variant')) return select(k.at(-1))
+        const i = Number(k.at(-1))
+        if (k.startsWith('session') || k.startsWith('project')) {
+          const [repo, name] = k.startsWith('project') ? projects[i] : list[i]
+          if (!i) return toast('已在当前会话')
+          return show(
+            name,
+            `<p>${repo} · 会话记录</p><p class="quiet small">示例原型只展开“重做目的地首页”这条会话。</p>`,
+          )
+        }
+        if (k === 'group') {
+          const g = btn.nextElementSibling
+          g.hidden = !g.hidden
+          btn.querySelector('.fold').style.transform = g.hidden ? 'rotate(-90deg)' : ''
+          return
+        }
+        if (k.startsWith('attach')) {
+          draft += '@' + files[i].name + ' '
+          $('textarea').value = draft
+          $('textarea').focus()
+          return
+        }
+        if (k.startsWith('model')) model = i ? 'local-test' : 'sodu-prd-medium'
+        if (k === 'fold') fold = !fold
+        if (k === 'togglePanel') {
+          if (wide) wide = false
+          else hidden = !hidden
+        }
+        if (k === 'chat') {
+          hidden = false
+          wide = !wide
+        }
+        if (k === 'expand') wide = true
+        if (k === 'shrink') wide = false
+        if (k === 'hide') {
+          wide = false
+          hidden = true
+        }
+        if (k === 'diff' || k === 'preview' || k.startsWith('file')) {
+          hidden = false
+          view = k === 'preview' ? 'preview' : 'diff'
+          if (mobile() && variant !== 'C') wide = true
+        }
+        if (k === 'restart') {
+          decision = 'pending'
+          page = 0
+          draft = ''
+          return select(variant)
+        }
+        if (k === 'apply' || k === 'reject' || k === 'undo') {
+          decision = { apply: 'applied', reject: 'rejected', undo: 'pending' }[k]
+          toast('模拟审批 · ' + state())
+        }
+        if (k === 'back' || k === 'forward' || k === 'reset' || k.startsWith('page')) {
+          page = k === 'reset' ? 0 : k.startsWith('page') ? i : (page + (k === 'back' ? 2 : 1)) % 3
+          $('.scenery').outerHTML = scene()
+          paint()
+          return
+        }
+        render()
+        if (k.startsWith('file')) $('#change' + i)?.scrollIntoView({ block: 'nearest' })
+      }
+      document.addEventListener('click', (e) => {
+        const b = e.target.closest('[data-do]')
+        if (b) perform(b.dataset.do, b)
+      })
+      document.addEventListener('input', (e) => {
+        if (e.target.matches('textarea')) draft = e.target.value
+      })
+      document.addEventListener('keydown', (e) => {
+        if (modal.open || e.isComposing) return
+        if (e.target.matches('input,textarea,[contenteditable]')) {
+          if (e.key === 'Enter' && !e.shiftKey && e.target.matches('textarea')) {
+            e.preventDefault()
+            send()
+          }
+          return
+        }
+        if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+          e.preventDefault()
+          cycle(e.key === 'ArrowLeft' ? -1 : 1)
+        }
+        if (e.key === 'Escape' && wide) {
+          wide = false
+          render()
+        }
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+          e.preventDefault()
+          search()
+        }
+        if (e.altKey && e.key.toLowerCase() === 'n') {
+          e.preventDefault()
+          actions.new()
+        }
+      })
+      let resize
+      window.addEventListener('resize', () => {
+        clearTimeout(resize)
+        resize = setTimeout(render, 110)
+      })
+      if (Object.hasOwn(variants, location.hash.slice(1))) variant = location.hash.slice(1)
+      render()
+    </script>
+  </body>
+</html>
