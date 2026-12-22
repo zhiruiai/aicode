@@ -132,6 +132,7 @@ async function readReply(response: Response, onText: (text: string) => void, sig
   if (finished && finished !== 'stop' && finished !== 'tool_calls') {
     const known = [
       'length',
+      'max_tokens',
       'content_filter',
       'insufficient_system_resource',
       'model_context_window_exceeded',

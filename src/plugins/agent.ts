@@ -184,7 +184,9 @@ async function loop(
   let previousReads: readonly Outcome[] | undefined
   let repeats = 0
   let emptyAt = 0
-  let recovery: { before: number; error: IncompleteResponse; step: number } | undefined
+  const split =
+    '\n[Harness: Output limit reached. Nothing from that response ran. Take one small step now. Split large writes across calls.]'
+  let recovery: { before?: number; error: IncompleteResponse; step: number } | undefined
   function correction() {
     const update = task.steer?.()
     signal.throwIfAborted()
@@ -201,6 +203,7 @@ async function loop(
     const finalAnswerOnly = left === 1
     if (finalAnswerOnly) await ctx.parallel('agent/settle', signal, 'answer')
     const hints: string[] = []
+    if (recovery?.step === step && recovery.before === undefined) hints.push(split)
     if (previous && repeats === 2 && !finalAnswerOnly)
       hints.push('\n[Harness: Repeated request. A third identical request stops the task.]')
     if (emptyAt === step - 1 && emptyAt)
@@ -222,8 +225,13 @@ async function loop(
     // A failing check needs both a repair and a subsequent answer.
     if (blocked && finalAnswerOnly) throw Error(blocked)
     if (recovery?.step === step) {
-      if (tokens >= recovery.before || tokens >= meter.remaining) throw recovery.error
-      ctx.emit('agent/recover', session, recovery.before, tokens)
+      if (tokens >= meter.remaining) throw recovery.error
+      if (recovery.before === undefined) {
+        if (!messages.at(-1)?.content.includes(split)) throw recovery.error
+      } else {
+        if (tokens >= recovery.before) throw recovery.error
+        ctx.emit('agent/recover', session, recovery.before, tokens)
+      }
     }
     emit({ type: 'step', step: meter.steps + 1, contextTokens: tokens, remaining: meter.remaining })
     let streamed = false
@@ -257,16 +265,21 @@ async function loop(
         !(error instanceof IncompleteResponse)
       )
         throw error
-      const earlyStop =
-        (error.reason === 'length' || error.reason === 'max_tokens') &&
-        error.usage &&
-        error.usage.output < maxTokens
-      if ((!earlyStop && error.reason !== 'model_context_window_exceeded') || !view.shrink())
-        throw error
+      const length = error.reason === 'length' || error.reason === 'max_tokens'
+      if (length && error.usage && error.usage.output >= maxTokens) {
+        // A full completion budget cannot be repaired by deleting input history.
+        // The provider has not returned a complete call. Never stitch partial JSON.
+        if (left < 3 || meter.remaining < tokens + maxTokens) throw error
+        recovery = { error, step: step + 1 }
+      } else {
+        if ((!length || !error.usage) && error.reason !== 'model_context_window_exceeded')
+          throw error
+        if (!view.shrink()) throw error
+        recovery = { before: tokens, error, step: step + 1 }
+      }
       const update = correction()
       if (update) view.steer(update)
       if (blocked) retry = { reason: blocked, evidence: diagnostic(blocked) }
-      recovery = { before: tokens, error, step: step + 1 }
       continue
     }
     retry = undefined

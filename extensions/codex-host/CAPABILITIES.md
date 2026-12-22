@@ -36,7 +36,7 @@ AICode 的 SDK 需要 Node.js 24.12 以上版本，CodexHost 也支持 Node.js 2
 | B5 | Fork | 原生有则必做 | P1 | 支持 | `src/session.ts` | `history.ts`、`index.ts` | 按检查点派生独立会话，临时授权不复制 |
 | B6 | 跨工作区分支 | 原生有则必做 | P2 | 可选 | `src/plugin.ts`、`src/session.ts` | `src/cli/acp-fork.ts`、`index.ts` | `AICODE_FORK_ACROSS_CWD=1`。源会话须已打开，只复制截至指定检查点的问答正文 |
 | B7 | 回滚最后一轮 | 原生有则必做 | P1 | 支持 | `src/session.ts` | `history.ts`、`src/plugins/state.ts` | 复制至末轮之前，保留源会话。文件需另行撤销 |
-| B8 | 工具、命令、文件内容 | 原生有则必做 | P0 | 受限 | `src/session.ts` | `turn.ts`、`test/acp.test.ts`、Host `turn-output.test.ts` | 显示工具名称和执行状态 |
+| B8 | 工具、命令、文件内容 | 原生有则必做 | P0 | 受限 | `src/transcript.ts` | `turn.ts`、`test/acp.test.ts`、Host `turn-output.test.ts` | 显示工具名称、执行状态和可公开的相对路径。实时列目录时显示文件数和截断提示 |
 | B9 | 审批 | 原生有则必做 | P0 | 支持 | `src/session.ts` | `turn.ts`、`test/acp.test.ts`、Host `interactions.test.ts` | `session/request_permission` 区分本次、临时和工作区文件授权，默认 120 秒超时拒绝 |
 | B10 | 提问 | 原生有则必做 | P0 | 不适用 | — | `turn.ts` | 未提供结构化提问请求 |
 | B11 | 原生子任务进度 | 原生有则必做 | P2 | 可选 | `src/activity.ts`、`src/session.ts` | `turn.ts`、`src/plugins/team.ts` | `AICODE_TEAM=1`。通过 `subagentDelegation` 和 `subagents.replace` 展示状态，无独立子会话或对话回放 |
@@ -64,7 +64,7 @@ AICode 的 SDK 需要 Node.js 24.12 以上版本，CodexHost 也支持 Node.js 2
 
 - **B4、B15、B16**　普通会话可逐次审批写入。插件拒绝无人值守全权限，也不向其他 Harness 派发任务。未验证跨机器委派。
 - **B6**　跨工作区分支默认关闭。源会话的工作区标识、会话 ID 和检查点须匹配。目标数据库以明文保存问答，脱敏后仍可能含敏感信息。省略附件、资源链接、工具记录、用量、摘要、标题和授权。目标会话使用独立 ID，文件和进程均不迁移。
-- **B8**　原生工具进度只含名称、类别与状态。审批请求另带本次参数。历史不包含原始工具输出、文件差异或内部推理。
+- **B8**　工具进度仅展示通过过滤的工作区相对路径，审批请求另带本次参数。`aicode.list` 默认从工作区根目录递归列出可见文件。没有可列出的文件时，目录仍可能包含空子目录、受保护的文件或符号链接。历史只回放已有记录，不从结果长度推断文件数，也不包含原始工具输出、文件差异或内部推理。
 - **B9**　`src/approval.ts` 将简短说明与可选的 `subject.changes` 分开发送。原版显示说明，支持该字段的 Web 服务可以复用文件审批组件。搜索与写入默认按次确认，可单独记住会话选择。未决定时等待 120 秒后拒绝。
 - **B11、B17**　[启动示例](README.md#启用)显式关闭子任务和本机命令。子任务使用私有工作副本，进度事件不含提示词或报告。启用进程功能后，前台及后台命令都以当前用户权限运行。命令和进程控制只允许单次批准或拒绝，审批说明超过 500 个字符时拒绝。跨轮次作业最长 5 分钟，切换只读前须先停止。若宿主未转发 `stopBackgroundWork`，可通过 `manageProcess` 按编号停止。
 - **C3**　检查本机版本。升级时手动更新可信安装目录并重新构建 AICode。

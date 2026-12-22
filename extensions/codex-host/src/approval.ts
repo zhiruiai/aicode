@@ -18,11 +18,13 @@ function file(path: string, text: string, create: boolean) {
   for (let i = text.indexOf('\n'); i >= 0; i = text.indexOf('\n', i + 1)) lines++
   const title = (create ? '创建文件 ' : '整文件替换 ') + path + ' · ' + lines + ' 行 · ' + size
   if (!text) return details(title, create ? '空文件' : '清空文件内容')
-  if (lines > 4000 || text.length + lines > 100_000) return details(title + ' · 预览不完整', text)
+  const summary = create ? '本次写入不会覆盖已有文件。' : '本次写入将覆盖原文件的全部内容。'
+  if (lines > 4000 || text.length + lines > 100_000)
+    return details(title, summary + '内容过长，未提供预览。')
   // A whole replacement carries only the new content. Show neutral lines, not a fictitious diff.
   const mark = create ? '+' : ' '
   const body = mark + text.replace(/\n(?!$)/g, '\n' + mark)
-  return details(title, text, {
+  return details(title, summary, {
     path,
     kind: create ? 'add' : 'update',
     unifiedDiff: (create ? '@@ -0,0 +1,' + lines + ' @@\n' : '') + body,

@@ -53,7 +53,9 @@ AICode 实现了 [Agent Client Protocol v1](https://agentclientprotocol.com/prot
 }
 ```
 
-持续读取输出。客户端会收到 `session/update` 通知，正文使用 `agent_message_chunk`，工具进度使用 `tool_call` 和 `tool_call_update`。进度中省略工具输出和模型内部推理。即使模型复用调用编号，编辑器也会收到独立的 `toolCallId`。最终的 `session/prompt` 响应包含 `stopReason`，正常完成为 `end_turn`。
+持续读取输出。客户端会收到 `session/update` 通知，正文使用 `agent_message_chunk`，工具进度使用 `tool_call` 和 `tool_call_update`。文件工具可通过 `rawInput.path` 提供经过过滤的工作区相对路径，`.` 表示工作区根目录。`list` 成功时通过 `content` 报告列出的文件数、截断情况和工具耗时。进度省略原始工具输出和模型内部推理。即使模型复用调用编号，编辑器也会收到独立的 `toolCallId`。最终的 `session/prompt` 响应包含 `stopReason`，正常完成为 `end_turn`。
+
+当 `stopReason` 为 `max_tokens` 时，可通过响应的 `_meta["aicode/limit"]` 区分单次输出截断（`output`）、模型上下文超限（`context`）和任务总预算耗尽（`budget`）。截断时，`_meta["aicode/outputTokens"]` 只记录服务端报告的最后一次请求输出量。客户端应保留失败状态，不自动重发整轮请求。
 
 如需[停止当前轮次](https://agentclientprotocol.com/protocol/v1/prompt-turn)，发送不带 `id` 的通知。原提示请求会收到 `stopReason: "cancelled"`。已完成的文件或进程操作不会自动回滚。
 
@@ -77,7 +79,7 @@ AICode 实现了 [Agent Client Protocol v1](https://agentclientprotocol.com/prot
 | --- | --- |
 | [`session/list`](https://agentclientprotocol.com/protocol/v1/session-list) | 使用 `{}` 读取最新创建的 64 个会话，可用绝对路径 `cwd` 过滤。下一页将返回的 `nextCursor` 原样传入 `cursor` |
 | [`session/set_title`](https://agentclientprotocol.com/protocol/v1/session-titles) | 传 `sessionId` 和 `title`，标题会清理控制字符、压缩空白并尝试脱敏。处理后须在 1 至 160 个 UTF-16 单元内。响应返回保存的标题 |
-| [`session/load`](https://agentclientprotocol.com/protocol/v1/session-setup#loading-sessions) | 回放所有已完成的问答和已记录工具的名称与结果状态。先发 `session/update`，回放结束后回复 `{}` |
+| [`session/load`](https://agentclientprotocol.com/protocol/v1/session-setup#loading-sessions) | 回放已完成的问答、工具名称、结果状态和已记录的安全相对路径。`list` 历史仅有结果长度，无法还原文件数。先发 `session/update`，回放结束后回复 `{}` |
 | [`session/resume`](https://agentclientprotocol.com/protocol/v1/session-setup#resuming-sessions) | 恢复会话上下文，不重复发送历史消息。适合已有历史副本的编辑器 |
 
 加载和恢复的参数相同。启动时固定的工作区、模型、MCP 和写入权限继续生效。历史工具不会重新执行，不会恢复会话临时授权。显式保存的工作区文件信任仍生效。`session/close` 关闭本次连接上的会话，已持久化的会话可以再次加载。

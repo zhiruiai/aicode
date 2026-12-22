@@ -1,4 +1,4 @@
-import { AcpTurnOutput, groupReplayTurns } from '@codexhost/adapter-acp'
+import { AcpTurnOutput, groupReplayTurns, type AcpToolState } from '@codexhost/adapter-acp'
 import {
   parseHostUsage,
   type HostEvent,
@@ -9,10 +9,30 @@ import {
 import {
   hostTurnIdSchema,
   type HostTurnId,
+  type JsonObject,
   type NativeSessionRef,
 } from '@codexhost/shared-contracts'
 
 export type Update = Parameters<AcpTurnOutput['update']>[0]
+
+// Only project the progress path. Full approval parameters may include file contents.
+function toolArguments({ title, rawInput, content }: AcpToolState): JsonObject {
+  const path =
+    rawInput &&
+    typeof rawInput === 'object' &&
+    'path' in rawInput &&
+    typeof rawInput.path === 'string'
+      ? rawInput.path
+      : undefined
+  if (title !== 'list') return path ? { path } : { description: '参数已省略' }
+  const target = path === '.' ? '工作区根目录' : (path ?? '查看工作区文件')
+  const result = content?.[0]
+  const description =
+    result?.type === 'content' && result.content.type === 'text'
+      ? target + ' · ' + result.content.text
+      : target
+  return { description, ...(path && { path }) }
+}
 
 export function project(turnId: HostTurnId, publish?: (event: HostEvent) => void) {
   const items: HostItemSnapshot[] = []
@@ -23,11 +43,10 @@ export function project(turnId: HostTurnId, publish?: (event: HostEvent) => void
       publish?.(event)
     },
     // The Host hides bare write/edit events when it can't derive a patch.
-    // ACP progress contains status only, so preserve it as a namespaced tool.
-    classifyTool: ({ title }) => ({
+    classifyTool: (state) => ({
       type: 'toolExecution',
-      toolName: 'aicode.' + (title ?? 'tool'),
-      arguments: {},
+      toolName: 'aicode.' + (state.title ?? 'tool'),
+      arguments: toolArguments(state),
     }),
   })
   return { output, items }

@@ -3,10 +3,11 @@ import { addAbortListener } from 'node:events'
 import type { Context } from 'cordis'
 import { z } from 'zod'
 import type { AudioAttachment, ImageAttachment, ToolCall, Usage } from '../../contracts.ts'
-import { clip } from '../../shared.ts'
+import { clip, toolArgs } from '../../shared.ts'
 import { commandSchema } from '../command.ts'
 import { fileScope, type Grants } from '../grants.ts'
 import { redactor } from '../redaction.ts'
+import { operationPath } from '../sessions/records.ts'
 import { maxBytes } from '../stdio.ts'
 
 const selection = z.object({
@@ -32,7 +33,19 @@ export function tokenUsage({ input, output, cached }: Usage) {
   }
 }
 
-export function toolStart(toolCallId: string, name: string) {
+function progressPath(call: ToolCall, mask: (value: string) => string) {
+  if (call.name === 'list' || call.name === 'search') {
+    const args = toolArgs(call)
+    if (
+      args &&
+      (args.path === undefined || (typeof args.path === 'string' && /^\.[\\/]*$/.test(args.path)))
+    )
+      return '.'
+  }
+  return operationPath(call, mask)
+}
+
+export function toolStart(toolCallId: string, name: string, path?: string) {
   return {
     sessionUpdate: 'tool_call',
     toolCallId,
@@ -40,11 +53,18 @@ export function toolStart(toolCallId: string, name: string) {
     name,
     kind: kind(name),
     status: 'pending',
+    ...(path && { rawInput: { path } }),
   }
 }
 
-export function toolEnd(toolCallId: string, ok: boolean) {
-  return { sessionUpdate: 'tool_call_update', toolCallId, status: ok ? 'completed' : 'failed' }
+export function toolEnd(toolCallId: string, ok: boolean, summary?: string) {
+  return {
+    sessionUpdate: 'tool_call_update',
+    toolCallId,
+    status: ok ? 'completed' : 'failed',
+    ...(ok &&
+      summary && { content: [{ type: 'content', content: { type: 'text', text: summary } }] }),
+  }
 }
 
 const created = z.object({ terminalId: z.string().min(1).max(256) })
@@ -68,7 +88,10 @@ export function turn(
   const signal = AbortSignal.any([stop, controller.signal])
   const filter = redactor()
   // Provider call IDs may recur in later steps. ACP IDs must be unique across the session.
-  const calls = new Map<string, { call: ToolCall; toolCallId: string }>()
+  const calls = new Map<
+    string,
+    { call: ToolCall; toolCallId: string; started: number; summary?: string }
+  >()
   const pending = new Map<string, (value: unknown) => void>()
   const refused = new Set<string>()
   let ticket: { toolCallId: string; guard: AbortSignal; name: string; args: string } | undefined
@@ -298,15 +321,22 @@ export function turn(
         }),
         ctx.on('tool/start', (call) => {
           const toolCallId = randomUUID()
-          calls.set(call.id, { call, toolCallId })
-          update(toolStart(toolCallId, filter.mask(call.name)))
+          calls.set(call.id, { call, toolCallId, started: performance.now() })
+          update(toolStart(toolCallId, filter.mask(call.name), progressPath(call, filter.mask)))
+        }),
+        ctx.on('workspace/list', (id, count, truncated) => {
+          const current = calls.get(id)
+          if (current?.call.name !== 'list') return
+          const elapsed = Math.ceil(performance.now() - current.started)
+          const label = count || truncated ? `列出 ${count} 个文件` : '未找到可列出的文件'
+          current.summary = `${label}${truncated ? '，结果已截断' : ''} · ${elapsed} ms`
         }),
         ctx.on('tool/end', (call, result) => {
           const current = calls.get(call.id)
           if (current?.call !== call) return
           calls.delete(call.id)
           if (ticket?.toolCallId === current.toolCallId) ticket = undefined
-          update(toolEnd(current.toolCallId, result.ok))
+          update(toolEnd(current.toolCallId, result.ok, current.summary))
         }),
       ]
       if (observeTeam)

@@ -16,6 +16,9 @@ declare module 'cordis' {
   interface Context {
     workspaceEdits: ReturnType<typeof workspaceEdits>
   }
+  interface Events {
+    'workspace/list'(id: string, count: number, truncated: boolean): void
+  }
 }
 
 export function workspaceTools(
@@ -44,7 +47,10 @@ export function workspaceTools(
       description: 'List files recursively.',
       access: 'read',
       schema: z.strictObject({ path: path.optional(), limit }),
-      run: (args, { signal }) => scan(base, signal, args),
+      run: (args, { signal, id }) =>
+        scan(base, signal, args, (count, truncated) => {
+          if (id) ctx?.emit('workspace/list', id, count, truncated)
+        }),
     }),
     defineTool({
       name: 'search',
@@ -70,7 +76,8 @@ export function workspaceTools(
     }),
     defineTool({
       name: 'write',
-      description: 'Create UTF-8 file and parents. No overwrite.',
+      description:
+        'Create UTF-8 file and parents. No overwrite. For large files, start small and extend with edit.',
       access: 'write',
       schema: z.strictObject({ path, content: z.string() }),
       async run({ path, content }, { signal }) {

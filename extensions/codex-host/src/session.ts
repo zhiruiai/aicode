@@ -35,6 +35,28 @@ import { choose, configure, type Ready, type Settings } from './configuration.js
 import { project, replay, totals, turnRef, type Update } from './transcript.js'
 
 export const harnessId = harnessIdSchema.parse('aicode')
+
+function stopMessage(reason: string, meta?: Record<string, unknown> | null) {
+  if (reason === 'max_tokens') {
+    const limit = meta?.['aicode/limit']
+    if (limit === 'context') return '模型上下文已满。请减少附件或缩短输入后重试。'
+    if (limit === 'budget') return '本轮 Token 预算已用完。请核对已有改动，再继续剩余任务。'
+    if (limit === 'output') {
+      const count = meta?.['aicode/outputTokens']
+      const size =
+        typeof count === 'number' && Number.isSafeInteger(count) && count > 0
+          ? `（本次输出 ${count} Token）`
+          : ''
+      return `模型输出被截断${size}。未执行截断的工具调用，请分步继续。`
+    }
+    return '已达到模型或任务的 Token 限制。请缩小任务范围后重试。'
+  }
+  if (reason === 'max_turn_requests')
+    return '本轮已达到请求次数上限。请核对已有改动，再继续剩余任务。'
+  if (reason === 'refusal') return '模型拒绝了这次请求。请调整任务说明。'
+  return '模型提前停止，任务未完成。'
+}
+
 export const capabilities = {
   configuration: {
     selectModel: true,
@@ -450,7 +472,7 @@ export class Session implements HarnessSession {
         this.#emit({ type: 'session.state.changed', state: this.initialState })
         if (this.#active.cancelling) return this.#finish({ status: 'cancelled' })
       }
-      const { stopReason, usage } = await this.#acp.bounded(
+      const { stopReason, usage, _meta } = await this.#acp.bounded(
         this.#acp.connection.prompt({
           sessionId: this.#ref.nativeSessionId,
           prompt: [{ type: 'text', text }],
@@ -463,7 +485,7 @@ export class Session implements HarnessSession {
       if (stopReason !== 'end_turn')
         return this.#finish({
           status: 'failed',
-          error: failure('nativeFailure', 'AICode stopped: ' + stopReason).error,
+          error: failure('nativeFailure', stopMessage(stopReason, _meta)).error,
         })
       this.#usage = totals(usage, this.#turns.length ? this.#usage : undefined)
       this.#emit({

@@ -65,6 +65,7 @@ export async function scan(
   root: string,
   signal: AbortSignal,
   { path = '.', limit = 80, query }: { path?: string; limit?: number; query?: string },
+  report?: (count: number, truncated: boolean) => void,
 ) {
   const start = await resolvePath(root, path, signal)
   const budget = { remaining: 32 * 1024 * 1024 }
@@ -105,6 +106,7 @@ export async function scan(
   }
   if (batch.length) await flush()
   const result = rows.slice(0, limit)
+  report?.(result.length, truncated)
   if (truncated) result.push('[truncated; narrow path or query]')
   if (skipped) result.push(`[skipped ${skipped} files]`)
   return result.join('\n') || '(none)'

@@ -4,6 +4,7 @@ import { setImmediate } from 'node:timers/promises'
 import type { Context } from 'cordis'
 import { pageEnd } from '../../shared.ts'
 import { historyMask, redactor } from '../redaction.ts'
+import { recordedPath } from '../sessions/records.ts'
 import { tokenUsage, toolStart, toolEnd } from './turn.ts'
 
 // Only IDs issued by this bridge for this workspace can be attached.
@@ -86,9 +87,12 @@ export function history(ctx: Context, cwd: string) {
         await replayText('user_message_chunk', entry.prompt)
         for (const node of sessions.nodes(id, i + 1)) {
           const call = `history-${i}-${node.pair}`
-          await send(
-            node.kind === 'call' ? toolStart(call, mask(node.name)) : toolEnd(call, !!node.ok),
-          )
+          if (node.kind === 'call') {
+            const path = node.path && recordedPath.safeParse(node.path).data
+            await send(
+              toolStart(call, mask(node.name), path && mask(path) === path ? path : undefined),
+            )
+          } else await send(toolEnd(call, !!node.ok))
         }
         await replayText('agent_message_chunk', entry.answer)
       }

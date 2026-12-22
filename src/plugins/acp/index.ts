@@ -114,14 +114,19 @@ const prompt = session.extend({
 })
 
 function stopped(error: unknown) {
+  const limit = (kind: 'budget' | 'context' | 'output', output?: number) => ({
+    stopReason: 'max_tokens',
+    _meta: { 'aicode/limit': kind, 'aicode/outputTokens': output },
+  })
   if (error instanceof RangeError) {
-    if (error.message.startsWith('Step limit')) return 'max_turn_requests'
-    if (error.message.startsWith('Token budget')) return 'max_tokens'
+    if (error.message.startsWith('Step limit')) return { stopReason: 'max_turn_requests' }
+    if (error.message.startsWith('Token budget')) return limit('budget')
   }
   if (error instanceof IncompleteResponse) {
-    if (['length', 'max_tokens', 'model_context_window_exceeded'].includes(error.reason))
-      return 'max_tokens'
-    if (['refusal', 'content_filter'].includes(error.reason)) return 'refusal'
+    if (error.reason === 'model_context_window_exceeded') return limit('context')
+    if (error.reason === 'length' || error.reason === 'max_tokens')
+      return limit('output', error.usage?.output)
+    if (['refusal', 'content_filter'].includes(error.reason)) return { stopReason: 'refusal' }
   }
   return undefined
 }
@@ -490,8 +495,8 @@ export function acp({
         try {
           return reply(await active.run(task, images.length ? images : undefined, clip))
         } catch (cause) {
-          const stopReason = stopped(cause)
-          if (stopReason) return reply({ stopReason })
+          const result = stopped(cause)
+          if (result) return reply(result)
           if (cause instanceof Error && cause.name === 'TimeoutError')
             return rpcError(id, -32800, 'Prompt timed out')
           return rpcError(id, -32603, failure(cause))
