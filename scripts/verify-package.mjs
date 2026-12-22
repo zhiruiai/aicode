@@ -67,7 +67,7 @@ const { run, npm, bin, env: consumerEnv } = commands(cwd)
 const [pack] = JSON.parse(npm('pack', '--json', root))
 assert.equal(basename(pack.filename), pack.filename)
 const files = new Set(pack.files.map((file) => file.path))
-const assets = ['dist/plugins/web/index.html', 'dist/plugins/web/style.css']
+const assets = ['assets/aicode.svg', 'dist/plugins/web/index.html', 'dist/plugins/web/style.css']
 const allowed =
   /^(?:package\.json|README\.md|LICENSE(?:\.md)?|dist\/(?:[\w-]+\/)*[\w.-]+\.(?:js|d\.ts)|docs\/(?:[\w-]+\/)*[\w.-]+\.md)$/
 for (const path of files)
@@ -130,7 +130,7 @@ const examples = []
 for (const path of files) {
   const data = await readFile(join(cwd, 'node_modules', pack.name, path), 'utf8')
   if (assets.includes(path)) {
-    const source = await readFile(join(root, 'src', 'plugins', 'web', basename(path)), 'utf8')
+    const source = await readFile(join(root, path.replace(/^dist\//, 'src/')), 'utf8')
     assert(data === source, `Stale Web asset ${path}`)
   }
   if (path.endsWith('.md')) {
@@ -231,7 +231,7 @@ try {
   assert.deepEqual(reports, [false, true])
   const { origin, hostname } = new URL(await ui.listen())
   assert.equal(hostname, '127.0.0.1')
-  for (const path of ['/', '/style.css', '/client.js']) {
+  for (const path of ['/', '/style.css', '/client.js', '/aicode.svg']) {
     const response = await fetch(origin + path, { redirect: 'error', signal: AbortSignal.timeout(5000) })
     assert.equal(response.status, 200, path)
     assert((await response.text()).trim(), 'Empty Web asset ' + path)

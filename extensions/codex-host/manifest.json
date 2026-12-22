@@ -6,16 +6,7 @@
   "version": "0.4.0",
   "entry": "./plugin.mjs",
   "launchCommand": true,
-  "iconStyle": {
-    "vector": {
-      "viewBox": "0 0 24 24",
-      "color": "#2463eb",
-      "paths": [
-        { "d": "M1 21 9 3h4l8 18h-4.5L11 8 5.5 21Z" },
-        { "d": "M9 19a2 2 0 1 0 4 0 2 2 0 1 0-4 0M17 3h5v4h-5Z" }
-      ]
-    }
-  },
+  "icon": "aicode.svg",
   "links": {
     "website": "https://github.com/zhiruiai/aicode",
     "documentation": "https://github.com/zhiruiai/aicode/blob/main/extensions/codex-host/README.md"

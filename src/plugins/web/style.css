@@ -125,11 +125,6 @@ h2,
   font: 650 21px/1 system-ui;
   letter-spacing: -0.7px;
 }
-.brand svg {
-  width: 30px;
-  height: 30px;
-  color: var(--accent);
-}
 .create {
   justify-content: flex-start;
   padding: 10px 12px;
@@ -249,19 +244,9 @@ header strong {
   margin-top: -7vh;
 }
 .mark {
-  display: grid;
-  place-items: center;
+  display: block;
   margin: auto;
-  width: 60px;
-  height: 60px;
-  border-radius: 18px;
-  background: var(--accent);
-  color: white;
-  box-shadow: 0 6px 14px #4555d22e;
-}
-.mark svg {
-  height: 39px;
-  width: 39px;
+  filter: drop-shadow(0 5px 8px #2336bd1f);
 }
 h1 {
   font-size: clamp(26px, 3vw, 34px);

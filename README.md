@@ -1,4 +1,4 @@
-# AICode Harness
+# <img src="assets/aicode.svg" width="40" height="40" align="center" alt=""> AICode Harness
 
 [![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
 

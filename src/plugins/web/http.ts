@@ -21,6 +21,7 @@ async function assets(base: string) {
     : await load('client.js')
   return new Map<string, [string, string]>([
     ['/', ['text/html', await load('index.html')]],
+    ['/aicode.svg', ['image/svg+xml', await load('../../../assets/aicode.svg')]],
     ['/style.css', ['text/css', await load('style.css')]],
     ['/client.js', ['text/javascript', script]],
   ])

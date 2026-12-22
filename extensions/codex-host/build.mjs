@@ -51,6 +51,7 @@ await require('esbuild').build({
   legalComments: 'eof',
 })
 copyFileSync(join(import.meta.dirname, 'manifest.json'), join(out, 'manifest.json'))
+copyFileSync(join(import.meta.dirname, '../../assets', manifest.icon), join(out, manifest.icon))
 copyFileSync(join(import.meta.dirname, '../../LICENSE'), join(out, 'LICENSE'))
 copyFileSync(join(host, 'LICENSE'), join(out, 'LICENSE-CodexHost'))
 writeFileSync(join(out, '../enabled.json'), JSON.stringify({ version: 1, enabled: [manifest.id] }))

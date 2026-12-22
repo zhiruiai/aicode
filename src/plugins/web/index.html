@@ -6,16 +6,12 @@
     <meta name="referrer" content="no-referrer" />
     <title>AICode · 工作台</title>
     <link rel="stylesheet" href="/style.css" />
-    <link rel="icon" href="data:," />
+    <link rel="icon" href="/aicode.svg" type="image/svg+xml" />
     <script type="module" src="/client.js"></script>
   </head>
   <body>
     <svg width="0" height="0" class="symbols" aria-hidden="true">
       <defs>
-        <symbol id="logo" viewBox="0 0 32 32">
-          <path d="M2 25 12 6h6L8 25zM14 25 24 6h6L20 25z" fill="currentColor" stroke="none" />
-          <path d="M24 25l3-6 3 6z" fill="currentColor" stroke="none" />
-        </symbol>
         <symbol id="chat" viewBox="0 0 24 24">
           <path d="M20 14a4 4 0 0 1-4 4H9l-6 3V7a4 4 0 0 1 4-4h9a4 4 0 0 1 4 4z" />
           <path d="M8 9h7M8 13h4" />
@@ -60,9 +56,7 @@
       </defs>
     </svg>
     <aside id="nav">
-      <div class="brand">
-        <svg><use href="#logo" /></svg>AICode
-      </div>
+      <div class="brand"><img src="/aicode.svg" alt="" width="32" height="32" />AICode</div>
       <button class="create" id="create">
         <svg><use href="#add" /></svg>新建会话<kbd>Alt N</kbd>
       </button>
@@ -92,9 +86,7 @@
       <section id="center" class="empty">
         <div id="thread" role="log" aria-live="polite"></div>
         <div id="welcome">
-          <div class="mark">
-            <svg><use href="#logo" /></svg>
-          </div>
+          <img class="mark" src="/aicode.svg" alt="" width="64" height="64" />
           <h1>从哪里开始？</h1>
           <p id="intro">浏览工作区、审查代码或规划一次修改。</p>
         </div>

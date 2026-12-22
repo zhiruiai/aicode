@@ -70,6 +70,7 @@
     "typescript-eslint": "8.75.0"
   },
   "files": [
+    "assets/aicode.svg",
     "dist/**/*.js",
     "dist/**/*.d.ts",
     "docs/**/*.md",
