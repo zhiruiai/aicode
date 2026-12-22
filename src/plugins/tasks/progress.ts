@@ -100,8 +100,11 @@ export async function inspect(root: string, data: Recovery, signal: AbortSignal)
       else if (version !== current.version) issues.push('Changed: ' + path)
     } catch (error) {
       signal.throwIfAborted()
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-      issues.push('Missing: ' + path)
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') issues.push('Missing: ' + path)
+      // A rejected write may target a directory or a link. Keep it out of the
+      // inspected files without making the whole draft impossible to resume.
+      else if (data.versions?.[index] === null) issues.push('Unconfirmed: ' + path)
+      else throw error
     }
   }
   const note = issues.length

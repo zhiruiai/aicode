@@ -67,6 +67,15 @@ AICode 实现了 [Agent Client Protocol v1](https://agentclientprotocol.com/prot
 
 当提供方返回完整的 Token 用量时，`session/prompt` 的成功响应还包含本轮的 `usage`。字段为 `inputTokens`、`outputTokens`、`totalTokens` 和 `cachedReadTokens`，输入数已包含缓存读取。启用历史后，`session/load` 可通过 `_meta["aicode/sessionUsage"]` 返回相同结构的会话累计值。缺失记录或含估算值时省略相应用量，客户端应将其视为未知。
 
+## 运行中的进度和纠偏
+
+客户端在 `initialize` 的 `clientCapabilities._meta` 中按需设置下列布尔字段。仅使用 `agentCapabilities._meta` 明确返回 `true` 的功能。
+
+- `aicode/progress` 通过 `agent_thought_chunk` 发送等待、接收工具参数的字节数等公开状态。不要将这些状态拼到回答里。每次模型请求结束时，`session_info_update` 的 `_meta["aicode/request"]` 提供单次用量，未报告时为 `null`。最终轮次用量已包含这些请求，不能再次累加。
+- `aicode/steer` 允许给正在运行的 `session/prompt` 添加要求。发起该轮时在 `_meta["aicode/turnId"]` 中提供唯一标识（1 至 256 个 UTF-16 单元）。随后请求 `_aicode/steer`，参数为 `{ sessionId, turnId, prompt }`。每条最多 32768 个 UTF-16 单元，最多同时等待 8 条。客户端等回执时仍须处理审批、取消等消息。
+
+补充要求按顺序合并到原轮次，下一步模型请求开始时才返回 `{ accepted: true }`。已执行的工具不会撤销。明确返回 `false` 时可改为下一轮发送。连接丢失时送达情况未知，先核对历史。独立的后续任务由客户端排队，等本轮结束后再发 `session/prompt`。
+
 ## 跨进程恢复
 
 依赖历史轮次编号的客户端可在持久会话的 `session/prompt` 请求参数中添加 `_meta["aicode/expectedRevision"]`，值为已保存的轮数。如果其他客户端已追加记录，服务端返回 `-32003`。此时应重新加载会话，避免把新回答关联到旧轮次。
@@ -92,6 +101,12 @@ AICode 实现了 [Agent Client Protocol v1](https://agentclientprotocol.com/prot
   "params": { "sessionId": "SESSION_ID", "cwd": "/path/to/project", "mcpServers": [] }
 }
 ```
+
+### 继续中断的任务
+
+同时开启 `--tasks` 和 `--acp-history` 后，`session/load`、`session/resume` 以及被取消或超限的提示可通过 `_meta["aicode/taskDraft"]` 返回 `true`。请求出错时检查 `error.data["aicode/taskDraft"]`。加载只读取状态，不会继续执行。
+
+在同一会话发送 `/resume-task`，也可以追加要求，例如 `/resume-task 只检查已改的文件`。每个会话只保留一份草稿，发送新的普通任务会替换它。没有可恢复的草稿时返回 `-32005`。原来的图片或音频需要重附。恢复时先核对待确认的文件和外部操作，尤其是命令与 MCP 的副作用。手动核对快照时给 `--history`、`--recover` 或 `--undo` 加上 `--acp-history`，并指定原工作区及会话。
 
 ## 会话设置与分支
 

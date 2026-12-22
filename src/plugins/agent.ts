@@ -15,7 +15,7 @@ import { clip, positive } from '../shared.ts'
 import { checkReferences } from './context-reads.ts'
 import type { ContextSource, Exchange } from './context.ts'
 import type { Outcome } from './tools.ts'
-import { RunMeter } from '../meter.ts'
+import { RunMeter, type ObserveRequest } from '../meter.ts'
 import { redactor } from './redaction.ts'
 import { validateImages, validateAudio } from './images.ts'
 import { recording } from './sessions/records.ts'
@@ -38,6 +38,7 @@ export interface Limits {
 export interface RunOptions {
   session?: string
   retry?: ModelRetry
+  observeRequest?: ObserveRequest
   /** Controls post-turn summaries only. The context window remains bounded. */
   autoCompact?: boolean
   /** User-authored request without transient terminal output or other attachments. */
@@ -138,7 +139,7 @@ async function loop(
 ): Promise<Result> {
   const { signal, session, parentMeter } = task
   const emit = (event: AgentEvent) => ctx.emit('agent/event', event, session)
-  const meter = parentMeter ?? new RunMeter(limits.budget, limits.steps)
+  const meter = parentMeter ?? new RunMeter(limits.budget, limits.steps, task.observeRequest)
   const steps = Math.min(limits.steps, meter.stepsLeft)
   const tools = steps === 1 ? [] : ctx.tools.specs()
   const notes: string[] = []
@@ -186,15 +187,19 @@ async function loop(
   let emptyAt = 0
   const split =
     '\n[Harness: Output limit reached. Nothing from that response ran. Take one small step now. Split large writes across calls.]'
-  let recovery: { before?: number; error: IncompleteResponse; step: number } | undefined
+  let recovery:
+    { before?: number; hint?: string; error: IncompleteResponse; step: number } | undefined
   function correction() {
     const update = task.steer?.()
     signal.throwIfAborted()
-    if (!update?.trim()) return
+    return update?.trim() ? update : undefined
+  }
+  function steer(update: string, answer?: string) {
+    // A late correction or one that cannot fit must not enter the recovery draft.
+    view.steer(update, answer)
     ctx.emit('agent/steer', signal, update)
     task.prompt += '\n\n' + update
     previous = ''
-    return update
   }
   for (let step = 1; step <= limits.steps; step++) {
     signal.throwIfAborted()
@@ -203,7 +208,7 @@ async function loop(
     const finalAnswerOnly = left === 1
     if (finalAnswerOnly) await ctx.parallel('agent/settle', signal, 'answer')
     const hints: string[] = []
-    if (recovery?.step === step && recovery.before === undefined) hints.push(split)
+    if (recovery?.step === step && recovery.hint) hints.push(recovery.hint)
     if (previous && repeats === 2 && !finalAnswerOnly)
       hints.push('\n[Harness: Repeated request. A third identical request stops the task.]')
     if (emptyAt === step - 1 && emptyAt)
@@ -226,14 +231,19 @@ async function loop(
     if (blocked && finalAnswerOnly) throw Error(blocked)
     if (recovery?.step === step) {
       if (tokens >= meter.remaining) throw recovery.error
-      if (recovery.before === undefined) {
-        if (!messages.at(-1)?.content.includes(split)) throw recovery.error
-      } else {
+      if (recovery.hint && !messages.at(-1)?.content.includes(recovery.hint)) throw recovery.error
+      if (recovery.before !== undefined) {
         if (tokens >= recovery.before) throw recovery.error
         ctx.emit('agent/recover', session, recovery.before, tokens)
       }
     }
-    emit({ type: 'step', step: meter.steps + 1, contextTokens: tokens, remaining: meter.remaining })
+    if (tokens < meter.remaining)
+      emit({
+        type: 'step',
+        step: meter.steps + 1,
+        contextTokens: tokens,
+        remaining: meter.remaining,
+      })
     let streamed = false
     let reply: Reply
     const maxTokens = Math.min(limits.maxOutput, meter.remaining - tokens)
@@ -266,11 +276,12 @@ async function loop(
       )
         throw error
       const length = error.reason === 'length' || error.reason === 'max_tokens'
-      if (length && error.usage && error.usage.output >= maxTokens) {
-        // A full completion budget cannot be repaired by deleting input history.
-        // The provider has not returned a complete call. Never stitch partial JSON.
+      const interrupted = error.reason === 'interrupted' && task.retry?.enabled !== false
+      if (interrupted || (length && error.usage && error.usage.output >= maxTokens)) {
+        // Only the uncommitted model step may be retried. Neither a disconnect
+        // nor a full completion budget warrants deleting confirmed tool history.
         if (left < 3 || meter.remaining < tokens + maxTokens) throw error
-        recovery = { error, step: step + 1 }
+        recovery = { error, step: step + 1, hint: interrupted ? undefined : split }
       } else {
         if ((!length || !error.usage) && error.reason !== 'model_context_window_exceeded')
           throw error
@@ -278,7 +289,7 @@ async function loop(
         recovery = { before: tokens, error, step: step + 1 }
       }
       const update = correction()
-      if (update) view.steer(update)
+      if (update) steer(update)
       if (blocked) retry = { reason: blocked, evidence: diagnostic(blocked) }
       continue
     }
@@ -297,7 +308,7 @@ async function loop(
     ) {
       emptyAt = step
       const update = correction()
-      if (update) view.steer(update)
+      if (update) steer(update)
       continue
     }
     validate(reply)
@@ -311,7 +322,7 @@ async function loop(
       const update = correction()
       if (update) {
         if (finalAnswerOnly) break
-        view.steer(update, blocked ? undefined : reply.content)
+        steer(update, blocked ? undefined : reply.content)
         continue
       }
       if (blocked) {
@@ -363,7 +374,7 @@ async function loop(
     emit({ type: 'results', ok: results.map((r) => r.ok) })
     const update = correction()
     view.append(reply, results, update, step)
-    if (update) view.steer(update)
+    if (update) steer(update)
   }
   throw new RangeError('Step limit reached before final answer')
 }

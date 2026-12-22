@@ -149,7 +149,11 @@ const event = z.object({
     .optional(),
 })
 
-async function read(response: Response, onText: (s: string) => void, signal: AbortSignal) {
+async function read(
+  response: Response,
+  { onText, onToolInput }: ModelRequest,
+  signal: AbortSignal,
+) {
   const result: ModelResponse = { content: '', calls: [] }
   const order: z.infer<typeof layout> = []
   const cost: z.infer<typeof usage> = {}
@@ -236,9 +240,10 @@ async function read(response: Response, onText: (s: string) => void, signal: Abo
         current?.type === 'tool_use' &&
         delta?.type === 'input_json_delta' &&
         delta.partial_json !== undefined
-      )
+      ) {
         partial += delta.partial_json
-      else if (
+        if (delta.partial_json) onToolInput?.(Buffer.byteLength(delta.partial_json))
+      } else if (
         current?.type === 'thinking' &&
         delta?.type === 'thinking_delta' &&
         delta.thinking !== undefined
@@ -254,7 +259,7 @@ async function read(response: Response, onText: (s: string) => void, signal: Abo
     }
   }
   signal.throwIfAborted()
-  if (!stopped || !reason) throw new Error('Interrupted Messages response')
+  if (!stopped || !reason) throw new IncompleteResponse('interrupted')
   if (cost.input_tokens !== undefined && cost.output_tokens !== undefined) {
     const cached = cost.cache_read_input_tokens ?? 0
     result.usage = {

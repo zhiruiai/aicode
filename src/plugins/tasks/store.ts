@@ -62,6 +62,17 @@ export function remember(data: Recovery, path: string | undefined, receipt?: str
   versions[index] = receipt ?? null
 }
 
+// Dispatch may have published a file even when its acknowledgement failed.
+// Inspect the path on resume, never grant edit authority from a draft.
+export function uncertain(data: Recovery) {
+  data.uncertain++
+  delete data.verifier
+  if (data.pending === 'write') {
+    data.check = 'interrupted'
+    remember(data, data.candidate)
+  }
+}
+
 // A plain UUID is an interrupted draft (including rc.6). A live owner adds
 // its PID and time origin only while executing. The origin disambiguates
 // restarts with the same PID. Signal 0 checks other PIDs without killing them.
@@ -184,12 +195,7 @@ export function drafts(ctx: Context, root: string, temporary: boolean, taskNotes
     updatePrompt(data, prompt.slice(prior?.header.length ?? 0))
     data.attachments ||= attachments
     if (data.pending) {
-      data.uncertain++
-      delete data.verifier
-      if (data.pending === 'write') {
-        data.check = 'interrupted'
-        remember(data, data.candidate)
-      }
+      uncertain(data)
       delete data.pending
       delete data.candidate
     }

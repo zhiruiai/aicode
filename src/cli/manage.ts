@@ -82,7 +82,7 @@ async function operation(
     : changes
       ? [(await import('../plugins/history.ts')).history(root)]
       : (await import('../plugins/evolution.ts')).projectLearning(root)
-  const ctx = await boot([database(path), ...plugins])
+  const ctx = await boot([database(changes && v['acp-history'] ? path + '.acp' : path), ...plugins])
   try {
     switch (action) {
       case 'sessions':

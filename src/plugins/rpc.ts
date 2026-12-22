@@ -69,7 +69,40 @@ async function* frames(input: Readable) {
   if (size) yield size > maxBytes ? undefined : line.subarray(0, size)
 }
 
-type Correction = { prompt: string; accept: (taken: boolean) => void }
+// Both RPC transports confirm input only on the step that consumes it. A
+// cancelled turn or a final answer can leave even staged input unconsumed.
+export function steeringQueue() {
+  const entries: { prompt: string; accept: (taken: boolean) => void }[] = []
+  let staged = 0
+  return {
+    get length() {
+      return entries.length
+    },
+    offer(prompt: string) {
+      if (entries.length >= 8) return
+      const { promise, resolve } = Promise.withResolvers<boolean>()
+      entries.push({ prompt, accept: resolve })
+      return promise
+    },
+    take() {
+      if (!entries.length) return
+      staged = entries.length
+      return entries.map((entry) => entry.prompt).join('\n\n')
+    },
+    confirm() {
+      if (!staged) return
+      for (const entry of entries.splice(0, staged)) entry.accept(true)
+      staged = 0
+    },
+    clear(all = false) {
+      if (all) staged = 0
+      const removed = entries.splice(staged)
+      for (const entry of removed) entry.accept(false)
+      return removed.length
+    },
+  }
+}
+
 type RpcModels = Pick<ModelSelection, 'snapshot' | 'select' | 'think'>
 interface ActiveRun {
   method: 'run' | 'sessions.compact'
@@ -77,8 +110,7 @@ interface ActiveRun {
   controller: AbortController
   session?: string
   modelName?: string
-  queue: Correction[]
-  staged: number
+  queue: ReturnType<typeof steeringQueue>
   step?: { step: number; remaining: number; contextTokens: number }
 }
 
@@ -209,9 +241,7 @@ function dispatcher(
         case 'queue.clear': {
           const { id: target } = cancelParams.required().parse(params)
           if (active?.method !== 'run' || active.id !== target) return reply({ cleared: 0 })
-          const removed = active.queue.splice(active.staged)
-          for (const pending of removed) pending.accept(false)
-          const cleared = removed.length + waiting.length
+          const cleared = active.queue.clear() + waiting.length
           clearWaiting()
           return reply({ cleared })
         }
@@ -219,10 +249,8 @@ function dispatcher(
           const { id: target, prompt } = steerParams.parse(params)
           if (active?.method !== 'run' || active.id !== target || active.controller.signal.aborted)
             return reply({ accepted: false })
-          if (active.queue.length >= 8) return error(id, -32003, 'Steering queue full')
-          // Acknowledge on the next step, never an unconsumed queue entry or a stale final answer.
-          const { promise, resolve } = Promise.withResolvers<boolean>()
-          active.queue.push({ prompt, accept: resolve })
+          const promise = active.queue.offer(prompt)
+          if (!promise) return error(id, -32003, 'Steering queue full')
           return reply({ accepted: await promise })
         }
         case 'cancel': {
@@ -256,8 +284,7 @@ function dispatcher(
         id,
         controller,
         session,
-        queue: [],
-        staged: 0,
+        queue: steeringQueue(),
         modelName: models?.snapshot().current,
       }
       let succeeded = false
@@ -269,10 +296,7 @@ function dispatcher(
         if (type === 'step') {
           const { step, remaining, contextTokens } = event
           run.step = { step, remaining, contextTokens }
-          if (run.staged) {
-            for (const update of run.queue.splice(0, run.staged)) update.accept(true)
-            run.staged = 0
-          }
+          run.queue.confirm()
           progress = { type, ...run.step }
         } else if (type === 'tools') {
           progress = { type, names: event.names.map((n) => (allowed.has(n) ? mask(n) : 'unknown')) }
@@ -297,11 +321,7 @@ function dispatcher(
           session,
           signal,
           modelName: run.modelName,
-          steer() {
-            if (!run.queue.length || signal.aborted) return
-            run.staged = run.queue.length
-            return run.queue.map((update) => update.prompt).join('\n\n')
-          },
+          steer: run.queue.take,
         })
         succeeded = true
         return reply({ answer: mask(answer), steps, usage, estimated })
@@ -314,7 +334,7 @@ function dispatcher(
         return signal.aborted ? error(id, -32800, 'Run cancelled') : error(id, -32000, 'Run failed')
       } finally {
         active = undefined
-        for (const pending of run.queue) pending.accept(false)
+        run.queue.clear(true)
         clearTimeout(timer)
         release()
         if (succeeded && !signal.aborted) waiting.shift()?.start()

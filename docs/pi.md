@@ -1,6 +1,6 @@
 # AICode 与 Pi 的工作流对照
 
-本轮以 AICode 0.2.0-rc.30、CodexHost 插件 0.4.0 和 [Pi v1.11.0](https://github.com/earendil-works/pi/releases/tag/v1.11.0) 为参照。实际客户端联调用的是本机 Pi 1.10.0。Pi 官方在线文档会随版本更新。
+本轮以 AICode 0.2.0-rc.31、CodexHost 插件 0.5.0 和 [Pi v1.11.0](https://github.com/earendil-works/pi/releases/tag/v1.11.0) 为参照。实际客户端联调用的是本机 Pi 1.10.0。Pi 官方在线文档会随版本更新。
 
 | 操作 | AICode 现在可以做什么 | 仍有差异 |
 | --- | --- | --- |
@@ -21,6 +21,7 @@
 | [MCP](mcp-auth.md) | 支持显式工具、HTTP、stdio、OAuth、资源与模板发现和读取。[Codemode](codemode.md) 可组合多个只读请求 | 资源逐次确认，二进制仅回占位说明。Codemode 不开放需审批的工具 |
 | [SDK](https://docs.earendil.com/pi/latest/sdk) 与 [RPC](https://docs.earendil.com/pi/latest/rpc) | Pi 客户端能接收事件流和扩展 UI 请求 | 额外依赖只在显式配置后使用，不承诺整个第三方生态兼容 |
 | 工具结果与委派 | CodexHost 可选开启[子任务进度](team.md)与[后台进程](processes.md) | 子任务没有独立对话视图。命令执行默认关闭，启用后仍需审批 |
+| 运行中调整 | CodexHost 可以[补充当前要求](acp.md#运行中的进度和纠偏)、排队下一轮并显示每次请求的用量 | 当前轮只接受文字。确认前断线须核对历史。任务中断后可在新任务之前发送 `/resume-task` |
 
 [桌面能力清单](https://github.com/zhiruiai/aicode/blob/main/extensions/codex-host/CAPABILITIES.md) 单独记录宿主行为和可复现的验证范围。
 

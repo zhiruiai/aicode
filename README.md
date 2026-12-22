@@ -23,7 +23,7 @@ Pi 客户端可用 [`aicode --mode rpc`](docs/pi-rpc.md) 连接。原有 `--rpc`
 交付包有两个版本。标准包通过 npm 解析依赖，离线包包含锁定版本的运行依赖和 TypeScript。两者都需要 Node.js。下面的示例在放有离线包的空目录运行。校验、标准包安装、升级与回退见[交付指南](docs/release.md)。
 
 ```powershell
-npm.cmd install --offline --ignore-scripts --no-audit --no-fund .\aicode-harness-0.2.0-rc.30-offline.tgz
+npm.cmd install --offline --ignore-scripts --no-audit --no-fund .\aicode-harness-0.2.0-rc.31-offline.tgz
 .\node_modules\.bin\aicode.cmd --version
 # 首次打开可以使用本次会话的交互式配置
 .\node_modules\.bin\aicode.cmd --setup --root D:\project --check-code --tasks --write --snapshots --session main

@@ -6,7 +6,7 @@
 |---|---|
 | Harness ID | `aicode` |
 | 原生接口与传输方式 | AICode ACP v1，独立 Node.js 子进程，stdio JSON-RPC |
-| 源码基线 | 插件 0.4.0，AICode 0.2.0-rc.30，CodexHost 0.53.0（`e3e839e`） |
+| 源码基线 | 插件 0.5.0，AICode 0.2.0-rc.31，CodexHost 0.53.0（`e3e839e`） |
 | 交付范围 | 独立用户插件。仅覆盖本地交互式 Thread。 |
 | 参考实现 | CodexHost 的 `@codexhost/adapter-acp` 负责 ACP 传输、回放和事件转换。WorkBuddy 提供自定义安装路径的接入示例。 |
 | 验证环境 | Windows，Node.js 24.18.0。本地联调结果见文末。 |
@@ -23,10 +23,10 @@ AICode 的 SDK 需要 Node.js 24.12 以上版本，CodexHost 也支持 Node.js 2
 | A2 | 工厂 | 必做 | P0 | 支持 | `src/plugin.ts` | Host `harness-plugin-loader.test.ts` | `createHarnessAdapter(context)` 按连接创建实例 |
 | A3 | 检查 | 必做 | P0 | 支持 | `src/plugin.ts` | `src/cli.ts`、`src/cli/manage.ts`、`test/cli.test.ts` | 本机检查 CLI 与模型配置，无法证明网关密钥有效 |
 | A4 | 创建 Session | 必做 | P0 | 支持 | `src/plugin.ts`、`src/session.ts` | `index.ts`、`test/acp.test.ts` | 预热只握手，首轮发送时才调用 `session/new`，通过 `session.state.changed` 发布身份 |
-| A5 | 执行 Turn | 必做 | P0 | 支持 | `src/session.ts` | `turn.ts`、`test/acp.test.ts`、Host `turn-output.test.ts` | `session/prompt`，正文通过 `agent_message_chunk` 流式传回 |
+| A5 | 执行 Turn | 必做 | P0 | 支持 | `src/session.ts` | `turn.ts`、`test/acp.test.ts`、Host `turn-output.test.ts` | 正文流式传回。通过 `turn.steer` 在下一步接收文字补充。独立任务由 Host 排队 |
 | A6 | 取消 | 必做 | P0 | 支持 | `src/session.ts` | `index.ts`、`test/acp.test.ts` | `session/cancel` 取消当前轮，已发生的写入保留 |
 | A7 | 只读快照 | 必做 | P0 | 支持 | `src/session.ts` | `history.ts`、Host `routing-replay.test.ts` | `session/load` 只回放已保存的问答和工具状态 |
-| A8 | 持久身份 + resume | 必做 | P0 | 支持 | `src/plugin.ts`、`src/session.ts` | `history.ts`、`docs/acp.md`、Host `routing-replay.test.ts` | `--acp-history` 保留原生 `sessionId`，按工作区恢复可写会话 |
+| A8 | 持久身份 + resume | 必做 | P0 | 支持 | `src/plugin.ts`、`src/session.ts` | `history.ts`、`docs/acp.md`、Host `routing-replay.test.ts` | `--acp-history` 保留原生 `sessionId`。重连后用 `/resume-task` 显式继续中断任务 |
 | A9 | 错误与并发 | 必做 | P0 | 支持 | `src/session.ts` | `index.ts`、`test/acp.test.ts` | 单个会话一次执行一轮，拒绝并发请求 |
 | A10 | 关闭 | 必做 | P0 | 支持 | `src/plugin.ts`、`src/session.ts` | `test/acp.test.ts`、Host `process-lifecycle.test.ts` | 关闭会话、输出流和子进程 |
 | B1 | 切换模型 | 原生有则必做 | P1 | 支持 | `src/configuration.ts` | `models.ts`、`index.ts` | 仅启动模型和 `AICODE_MODELS` 中的候选项。跨供应商时所有 ID 均带供应商前缀 |
@@ -36,13 +36,13 @@ AICode 的 SDK 需要 Node.js 24.12 以上版本，CodexHost 也支持 Node.js 2
 | B5 | Fork | 原生有则必做 | P1 | 支持 | `src/session.ts` | `history.ts`、`index.ts` | 按检查点派生独立会话，临时授权不复制 |
 | B6 | 跨工作区分支 | 原生有则必做 | P2 | 可选 | `src/plugin.ts`、`src/session.ts` | `src/cli/acp-fork.ts`、`index.ts` | `AICODE_FORK_ACROSS_CWD=1`。源会话须已打开，只复制截至指定检查点的问答正文 |
 | B7 | 回滚最后一轮 | 原生有则必做 | P1 | 支持 | `src/session.ts` | `history.ts`、`src/plugins/state.ts` | 复制至末轮之前，保留源会话。文件需另行撤销 |
-| B8 | 工具、命令、文件内容 | 原生有则必做 | P0 | 受限 | `src/transcript.ts` | `turn.ts`、`test/acp.test.ts`、Host `turn-output.test.ts` | 显示工具名称、执行状态和可公开的相对路径。实时列目录时显示文件数和截断提示 |
+| B8 | 工具、命令、文件内容 | 原生有则必做 | P0 | 受限 | `src/transcript.ts` | `turn.ts`、`test/acp.test.ts`、Host `turn-output.test.ts` | 等待和工具参数字节数通过状态通道发送。工具行显示名称、执行状态、安全路径，以及实时目录计数和截断提示 |
 | B9 | 审批 | 原生有则必做 | P0 | 支持 | `src/session.ts` | `turn.ts`、`test/acp.test.ts`、Host `interactions.test.ts` | `session/request_permission` 区分本次、临时和工作区文件授权，默认 120 秒超时拒绝 |
 | B10 | 提问 | 原生有则必做 | P0 | 不适用 | — | `turn.ts` | 未提供结构化提问请求 |
 | B11 | 原生子任务进度 | 原生有则必做 | P2 | 可选 | `src/activity.ts`、`src/session.ts` | `turn.ts`、`src/plugins/team.ts` | `AICODE_TEAM=1`。通过 `subagentDelegation` 和 `subagents.replace` 展示状态，无独立子会话或对话回放 |
 | B12 | 自主 Turn | 原生有则必做 | P1 | 不适用 | — | `index.ts`、`turn.ts` | 仅在收到 `session/prompt` 后执行 |
 | B13 | 会话用量 | 原生有则必做 | P1 | 支持 | `src/transcript.ts`、`src/session.ts` | `turn.ts`、`history.ts`、下方两轮实测 | 累计输入、输出和缓存读取，恢复后使用原生历史值，缺失或估算时保留未知 |
-| B14 | 请求级计量 | 原生有则必做 | P2 | 不支持 | — | `turn.ts` | 无单次模型调用用量或费用事件 |
+| B14 | 请求级计量 | 原生有则必做 | P2 | 受限 | `src/session.ts` | `turn.ts`、`src/meter.ts` | 对服务端报告的用量发送 `usage.request`。未报告时不推算，也不推算价格 |
 | B15 | 接收委派 | 必做（验证项） | P1 | 受限 | `src/plugin.ts` | Host `harness-delegation-coordinator.test.ts`、`test/acp.test.ts` | 仅支持普通交互式会话，拒绝无人值守全权限 |
 | B16 | 向其他 Harness 委派 | 原生有则必做 | P2 | 不支持 | `src/plugin.ts` | `src/plugins/team.ts` | `delegate` 仅调度 AICode 内部子任务。忽略客户端附带的 MCP 服务 |
 | B17 | 会话后台进程 | 可选 | P2 | 可选 | `src/activity.ts`、`src/session.ts` | `index.ts`、`src/plugins/processes.ts` | `AICODE_SESSION_PROCESSES=1`。跨轮次作业通过 `item.detached` 留在原轮次，支持查询运行状态和停止全部作业 |
@@ -73,6 +73,14 @@ AICode 的 SDK 需要 Node.js 24.12 以上版本，CodexHost 也支持 Node.js 2
 ## 插件外改动
 
 AICode CLI 和 ACP 桥接器负责模型路由、历史迁移、子任务通知及后台进程生命周期。详见[模型接入](../../docs/models.md)、[ACP](../../docs/acp.md)、[并行分工](../../docs/team.md)和[后台进程](../../docs/processes.md)。无需修改 CodexHost 源码或预装清单。
+
+## 0.5.0 验证记录
+
+使用临时工作区、本地流式模型回环和实际 ACP 子进程检查插件。以下结果覆盖传输和状态处理，不代表线上模型速度。
+
+- 模型等待超过 2.5 秒后开始生成工具参数，依次显示 1、2301、2302 字节。两次请求各报告 12 个输入及 8 个输出 Token，累计从 20 到 40，状态未进入答复或下一次请求。
+- 写入等待审批时连续发送两条补充要求，拒绝写入后仍按顺序交给下一次模型请求。在连接关闭前取消则拒绝尚未消费的补充。重开后已提交的补充仍归原轮次。
+- 输出连续两次截断时保留失败状态和恢复提示。独立 CLI 进程能发现同一草稿，加载不执行工具。重连后可在新任务之前通过 `/resume-task` 继续。
 
 ## 0.4.0 验证记录
 

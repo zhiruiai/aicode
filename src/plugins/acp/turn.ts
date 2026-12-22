@@ -3,10 +3,12 @@ import { addAbortListener } from 'node:events'
 import type { Context } from 'cordis'
 import { z } from 'zod'
 import type { AudioAttachment, ImageAttachment, ToolCall, Usage } from '../../contracts.ts'
+import type { ObserveRequest } from '../../meter.ts'
 import { clip, toolArgs } from '../../shared.ts'
 import { commandSchema } from '../command.ts'
 import { fileScope, type Grants } from '../grants.ts'
 import { redactor } from '../redaction.ts'
+import { steeringQueue } from '../rpc.ts'
 import { operationPath } from '../sessions/records.ts'
 import { maxBytes } from '../stdio.ts'
 
@@ -31,6 +33,65 @@ export function tokenUsage({ input, output, cached }: Usage) {
     totalTokens: input + output,
     cachedReadTokens: cached,
   }
+}
+
+// Only send local counters on the status channel. Never forward provider reasoning,
+// raw tool arguments, or progress as part of the answer or future model context.
+function requestProgress(update: (event: object) => void) {
+  const status = (text: string) =>
+    update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text } })
+  const charge = (usage?: Usage) =>
+    update({
+      sessionUpdate: 'session_info_update',
+      _meta: { 'aicode/request': usage ? tokenUsage(usage) : null },
+    })
+  let onText: (() => void) | undefined
+  const observe: ObserveRequest = (worker) => {
+    if (worker) return { finish: charge } // Workers already have separate activity rows.
+    let bytes = 0,
+      shown = 0,
+      nextAt = 0
+    let waiting = false
+    const showBytes = () => {
+      const label = shown ? ' → ' : (waiting ? ' · ' : '') + '接收工具参数 · '
+      status(label + bytes + ' B')
+      waiting = false
+      shown = bytes
+      nextAt = performance.now() + 500
+    }
+    const timer = setTimeout(() => {
+      if (bytes && !shown) showBytes()
+      else if (!bytes) {
+        waiting = true
+        status('等待模型响应')
+      }
+    }, 2500)
+    onText = () => {
+      clearTimeout(timer)
+      if (waiting) status(' · 已响应\n')
+      waiting = false
+    }
+    return {
+      onToolInput(size) {
+        bytes += size
+        // Logarithmic updates even if a model emits many tiny frames.
+        if (waiting || (bytes >= Math.max(1024, shown * 2) && performance.now() >= nextAt))
+          showBytes()
+      },
+      finish(usage, outcome) {
+        clearTimeout(timer)
+        onText = undefined
+        if (waiting || shown || outcome === 'empty') {
+          const total = bytes && shown !== bytes ? ' → ' + bytes + ' B' : ''
+          const label = { ok: '接收完成', failed: '请求未完成', empty: '模型未返回正文或工具' }
+          const count = usage ? ` · 输入 ${usage.input} / 输出 ${usage.output} Token` : ''
+          status(total + (waiting || shown ? ' · ' : '') + label[outcome] + count + '\n')
+        }
+        charge(usage)
+      },
+    }
+  }
+  return { observe, text: () => onText?.() }
 }
 
 function progressPath(call: ToolCall, mask: (value: string) => string) {
@@ -83,6 +144,8 @@ export function turn(
   grants?: Grants,
   activateModel?: () => string,
   observeTeam = false,
+  observeProgress = false,
+  turnId?: string,
 ) {
   const controller = new AbortController()
   const signal = AbortSignal.any([stop, controller.signal])
@@ -94,6 +157,7 @@ export function turn(
   >()
   const pending = new Map<string, (value: unknown) => void>()
   const refused = new Set<string>()
+  let queue: ReturnType<typeof steeringQueue> | undefined
   let ticket: { toolCallId: string; guard: AbortSignal; name: string; args: string } | undefined
   function consume(name: string, guard: AbortSignal, args: readonly string[]) {
     const approval = ticket
@@ -150,6 +214,10 @@ export function turn(
     signal,
     update,
     cancel: () => controller.abort(),
+    steer(target: string, prompt: string) {
+      if (signal.aborted || target !== turnId) return false
+      return queue?.offer(prompt) ?? false
+    },
     reply(id: unknown, result: unknown) {
       if (typeof id === 'string') pending.get(id)?.(result)
     },
@@ -297,6 +365,7 @@ export function turn(
         return { stopReason: 'end_turn', usage: tokenUsage(usage) }
       }
       let streamed = false
+      const progress = observeProgress ? requestProgress(update) : undefined
       const release = [
         ctx.on('task/plan', (plan, session) => {
           if (session === sessionId)
@@ -312,9 +381,13 @@ export function turn(
         }),
         ctx.on('agent/event', (event, session) => {
           if (session !== sessionId) return
-          if (event.type === 'step') streamed = false
+          if (event.type === 'step') {
+            streamed = false
+            if (!signal.aborted) queue?.confirm()
+          }
           if (event.type === 'tools') output()
           if (event.type === 'text' && event.text) {
+            if (!streamed) progress?.text()
             streamed = true
             output(event.text)
           }
@@ -364,9 +437,12 @@ export function turn(
           ),
         )
       try {
+        if (turnId) queue = steeringQueue()
         const result = await ctx.agent.run(prompt, {
           session: sessionId,
           modelName: activateModel?.(),
+          observeRequest: progress?.observe,
+          steer: queue?.take,
           signal,
           images,
           audio,
@@ -381,6 +457,8 @@ export function turn(
         if (signal.aborted) return { stopReason: 'cancelled' }
         throw cause
       } finally {
+        queue?.clear(true)
+        queue = undefined
         for (const off of release) off()
       }
     },

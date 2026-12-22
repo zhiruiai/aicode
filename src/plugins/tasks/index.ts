@@ -5,7 +5,7 @@ import { clip } from '../../shared.ts'
 import { operationPath, recordedPath } from '../sessions/records.ts'
 import { historyMask } from '../redaction.ts'
 import { accepts, inspect, milestones, nextStage, restore, stages, type Plan } from './progress.ts'
-import { drafts, failureLimit, noteLimit, remember, updatePrompt } from './store.ts'
+import { drafts, failureLimit, noteLimit, remember, uncertain, updatePrompt } from './store.ts'
 
 interface Active {
   mask: (value: string) => string
@@ -229,7 +229,7 @@ export function taskJournal(root: string, temporary = false, taskNotes = false):
         if (call.name === 'checkpoint' && result.ok) task.checkpoint = result.content
         if (task.dispatch !== call) return
         const { data } = task.row
-        if (!result.ok) data.uncertain++
+        if (!result.ok) uncertain(data)
         else if (data.pending === 'write') {
           data.writes++
           if (call.name !== 'rename')

@@ -56,6 +56,8 @@ const initialize = z.object({
         .object({
           'aicode/team': z.boolean().optional(),
           'aicode/sessionProcesses': z.boolean().optional(),
+          'aicode/progress': z.boolean().optional(),
+          'aicode/steer': z.boolean().optional(),
         })
         .nullish(),
     })
@@ -86,8 +88,15 @@ const list = z.object({ cwd: setup.shape.cwd.nullish(), cursor: z.uuid().nullish
 const cancellation = z.object({ requestId: rpcId })
 const text = z.string().refine((value) => value.isWellFormed())
 const rename = session.extend({ title: text.max(1024) })
+const turnId = text.min(1).max(256)
+const steer = session.extend({ turnId, prompt: text.max(32768).refine((s) => !!s.trim()) }).strict()
 const prompt = session.extend({
-  _meta: z.object({ 'aicode/expectedRevision': z.int().nonnegative().optional() }).nullish(),
+  _meta: z
+    .object({
+      'aicode/expectedRevision': z.int().nonnegative().optional(),
+      'aicode/turnId': turnId.optional(),
+    })
+    .nullish(),
   prompt: z
     .array(
       z.discriminatedUnion('type', [
@@ -113,7 +122,7 @@ const prompt = session.extend({
     .max(256),
 })
 
-function stopped(error: unknown) {
+function stopped(error: unknown): { stopReason: string; _meta?: object } | undefined {
   const limit = (kind: 'budget' | 'context' | 'output', output?: number) => ({
     stopReason: 'max_tokens',
     _meta: { 'aicode/limit': kind, 'aicode/outputTokens': output },
@@ -144,6 +153,8 @@ function sameWorkspace(root: string, cwd: string) {
 // Expose status and diagnostic codes, never response bodies, source or process output.
 function failure(cause: unknown) {
   if (!(cause instanceof Error)) return 'Prompt failed'
+  if (cause instanceof IncompleteResponse && cause.reason === 'interrupted')
+    return 'Interrupted model stream'
   const message = errorText(cause)
   if (/^Model HTTP [45]\d{2}$/.test(message)) return message
   if (message.startsWith('Verification failed:'))
@@ -199,6 +210,18 @@ export function acp({
     serving = true
     type Session = { grants?: Grants; model?: ReturnType<AcpModels['session']> }
     const sessions = new Map<string, Session>()
+    // Loading a session can advertise an interruption, never execute it. The
+    // journal rechecks ownership and revision when a user submits the draft.
+    function draft(sessionId: string) {
+      try {
+        return ctx.get('tasks')?.draft(sessionId)
+      } catch {
+        // A damaged draft must not prevent loading committed history.
+        return undefined
+      }
+    }
+    const withDraft = (sessionId: string, metadata?: object) =>
+      draft(sessionId) ? { ...metadata, 'aicode/taskDraft': true } : metadata
     function configOptions({ grants, model }: Session) {
       const options = model?.options() ?? []
       if (grants)
@@ -228,6 +251,8 @@ export function acp({
     let team = false
     const jobs = ctx.get('processes')?.session
     let observeJobs = false
+    let observeProgress = false
+    let allowSteer = false
     let ready = false
     try {
       await serveJsonRpc(input, output, signal, (stop, send) => async (packet) => {
@@ -264,6 +289,8 @@ export function acp({
           team =
             !!meta?.['aicode/team'] && ctx.tools.specs().some((tool) => tool.name === 'delegate')
           observeJobs = !!meta?.['aicode/sessionProcesses'] && !!jobs
+          observeProgress = !!meta?.['aicode/progress']
+          allowSteer = !!meta?.['aicode/steer']
           if (observeJobs) {
             registrations.defer(
               ctx.on('process/session', (sessionId, id, status, code) => {
@@ -292,8 +319,13 @@ export function acp({
             protocolVersion: 1,
             agentInfo: { name: 'aicode', title: 'AICode Harness', version },
             agentCapabilities: {
-              ...((team || observeJobs) && {
-                _meta: { 'aicode/team': team, 'aicode/sessionProcesses': observeJobs },
+              ...((team || observeJobs || observeProgress || allowSteer) && {
+                _meta: {
+                  'aicode/team': team,
+                  'aicode/sessionProcesses': observeJobs,
+                  ...(observeProgress && { 'aicode/progress': true }),
+                  ...(allowSteer && { 'aicode/steer': true }),
+                },
               }),
               loadSession: persistent,
               promptCapabilities: {
@@ -323,6 +355,14 @@ export function acp({
         }
         if (!ready) return rpcError(id, -32600, 'Initialize first')
         if (method === '$/ping') return reply({})
+        if (allowSteer && method === '_aicode/steer') {
+          const parsed = steer.safeParse(params)
+          if (!parsed.success) return invalid()
+          const { sessionId, turnId, prompt } = parsed.data
+          return reply({
+            accepted: active?.sessionId === sessionId && (await active.steer(turnId, prompt)),
+          })
+        }
         if (observeJobs && jobs && method === '_aicode/stopBackgroundWork') {
           const parsed = session.strict().safeParse(params)
           if (!parsed.success) return invalid()
@@ -430,7 +470,7 @@ export function acp({
             return reply(
               method === 'session/new'
                 ? { sessionId, ...settings }
-                : { _meta: metadata, ...settings },
+                : { _meta: withDraft(sessionId, metadata), ...settings },
             )
           }
         } catch {
@@ -474,6 +514,12 @@ export function acp({
           else task += '\nResource link (data): ' + JSON.stringify(part) + '\n'
         }
         if (!task.trim() && !images.length && !clip) return invalid()
+        if (/^\/resume-task(?:\s|$)/.test(task)) {
+          const prior = draft(sessionId)
+          if (!prior) return rpcError(id, -32005, 'No interrupted task in this session')
+          const extra = task.slice('/resume-task'.length).trimStart()
+          task = extra ? prior + '\n\n' + extra : prior
+        }
         try {
           validateImages(images)
           if (clip) validateAudio(clip)
@@ -491,15 +537,21 @@ export function acp({
           current.grants,
           current.model?.activate,
           team,
+          observeProgress,
+          allowSteer ? parsed.data._meta?.['aicode/turnId'] : undefined,
         )
         try {
-          return reply(await active.run(task, images.length ? images : undefined, clip))
+          const result = await active.run(task, images.length ? images : undefined, clip)
+          return reply(
+            result.stopReason === 'cancelled' ? { ...result, _meta: withDraft(sessionId) } : result,
+          )
         } catch (cause) {
           const result = stopped(cause)
-          if (result) return reply(result)
+          const metadata = withDraft(sessionId, result?._meta)
+          if (result) return reply({ ...result, _meta: metadata })
           if (cause instanceof Error && cause.name === 'TimeoutError')
-            return rpcError(id, -32800, 'Prompt timed out')
-          return rpcError(id, -32603, failure(cause))
+            return rpcError(id, -32800, 'Prompt timed out', metadata)
+          return rpcError(id, -32603, failure(cause), metadata)
         } finally {
           active = undefined
         }

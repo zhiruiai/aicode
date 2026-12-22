@@ -20,7 +20,7 @@ export const help = `aicode [options] [task]    Omit task for interactive use or
   --web               Serve browser UI on an authenticated, random loopback port
   --desktop           Launch the local UI in a dedicated browser app window
   --acp               Serve ACP editor requests over stdio (temporary sessions)
-  --acp-history       Persist ACP sessions separately for list/load/resume (requires --acp)
+  --acp-history       Persist ACP sessions or select ACP snapshots for --history, --recover, --undo
   --acp-fork-from REF  Authorize one text fork from WORKSPACE_ID:SESSION_ID:REVISION (--acp-history)
   --acp-models        Select configured models and thinking levels in ACP or list with --doctor
   --acp-grants        Offer explicit session grants and workspace file trust (requires --acp)

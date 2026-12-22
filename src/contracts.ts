@@ -63,7 +63,11 @@ export class IncompleteResponse extends Error {
   readonly reason: string
   readonly usage?: Usage
   constructor(reason: string, usage?: Usage) {
-    super(`Incomplete model response (${reason})`)
+    super(
+      reason === 'interrupted'
+        ? 'Interrupted model stream'
+        : `Incomplete model response (${reason})`,
+    )
     this.reason = reason
     this.usage = usage
   }
@@ -113,6 +117,8 @@ export interface ModelRequest {
   retry?: ModelRetry
   signal: AbortSignal
   onText(chunk: string): void
+  /** UTF-8 bytes of streamed tool arguments, never the partial JSON. */
+  onToolInput?(bytes: number): void
   maxTokens: number
 }
 

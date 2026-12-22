@@ -23,6 +23,8 @@ import {
   type TurnOutcome,
   type TurnStartAccepted,
   type TurnStartCommand,
+  type TurnSteerAccepted,
+  type TurnSteerCommand,
 } from '@codexhost/harness-adapter'
 import {
   harnessIdSchema,
@@ -35,6 +37,15 @@ import { choose, configure, type Ready, type Settings } from './configuration.js
 import { project, replay, totals, turnRef, type Update } from './transcript.js'
 
 export const harnessId = harnessIdSchema.parse('aicode')
+
+function recoveryHint(data: unknown) {
+  return data &&
+    typeof data === 'object' &&
+    'aicode/taskDraft' in data &&
+    data['aicode/taskDraft'] === true
+    ? ' 在本会话发送 /resume-task 复核已有改动并继续。'
+    : ''
+}
 
 function stopMessage(reason: string, meta?: Record<string, unknown> | null) {
   if (reason === 'max_tokens') {
@@ -80,13 +91,22 @@ export function failure(code: HarnessErrorCode, message: string) {
   return { ok: false, error } as const
 }
 
-type Active = ReturnType<typeof project> & { command: TurnStartCommand; cancelling: boolean }
+type Active = ReturnType<typeof project> & {
+  command: TurnStartCommand
+  cancelling: boolean
+  provisional?: HostUsage | null
+  steerTarget?: string
+}
 type Select = ModelSelectCommand | ThinkingSelectCommand | PermissionModeSelectCommand
 type Accepted =
-  TurnStartAccepted | TurnCancelAccepted | InteractionRespondAccepted | { completed: true }
+  | TurnStartAccepted
+  | TurnSteerAccepted
+  | TurnCancelAccepted
+  | InteractionRespondAccepted
+  | { completed: true }
 type Other = Exclude<
   HostCommand,
-  TurnStartCommand | TurnCancelCommand | InteractionRespondCommand | Select
+  TurnStartCommand | TurnSteerCommand | TurnCancelCommand | InteractionRespondCommand | Select
 >
 
 // ACP uses allow_always for both scopes. Only AICode's specific IDs identify the lifetime.
@@ -101,7 +121,12 @@ function effect({ kind, optionId }: { kind: string; optionId: string }) {
 export class Session implements HarnessSession {
   readonly harnessId = harnessId
   get capabilities() {
-    return this.ready.capabilities
+    if (!this.#steer) return this.ready.capabilities
+    return {
+      ...this.ready.capabilities,
+      confirmedSteer: 'text' as const,
+      steer: !!this.#active?.steerTarget && !this.#active.cancelling,
+    }
   }
   readonly #channel = new HarnessOutputChannel<HarnessOutput>()
   readonly #activity = new Activity((event) => this.#emit(event))
@@ -138,6 +163,7 @@ export class Session implements HarnessSession {
   #workspaceId: string | undefined
   #turns: HostTurnSnapshot[] = []
   #active: Active | undefined
+  #steer = false
   #closing: Promise<void> | undefined
   #initialUsage: HostUsage | null = null
   #usage: HostUsage | null = null
@@ -200,6 +226,9 @@ export class Session implements HarnessSession {
         onSessionUpdate: (update) => {
           if (history && update.sessionId === resume) history.push(update)
           else if (update.sessionId === this.#ref?.nativeSessionId) {
+            const request = update.update._meta?.['aicode/request']
+            if (update.update.sessionUpdate === 'session_info_update' && request !== undefined)
+              return this.#recordRequest(request)
             if (
               (team || this.processes) &&
               this.#activity.update(update, this.#active, this.settings)
@@ -242,9 +271,12 @@ export class Session implements HarnessSession {
         connection.initialize({
           protocolVersion: 1,
           clientCapabilities: {
-            ...((team || this.processes) && {
-              _meta: { 'aicode/team': team, 'aicode/sessionProcesses': this.processes },
-            }),
+            _meta: {
+              'aicode/team': team,
+              'aicode/sessionProcesses': this.processes,
+              'aicode/progress': true,
+              'aicode/steer': true,
+            },
           },
         }),
       )
@@ -258,6 +290,7 @@ export class Session implements HarnessSession {
         await this.close()
         return failure('protocolError', 'AICode with ACP v1 history is required')
       }
+      this.#steer = init.agentCapabilities._meta?.['aicode/steer'] === true
       const fork = init.agentCapabilities.sessionCapabilities?.fork
       const workspace = fork?._meta?.['aicode/workspaceId']
       if (typeof workspace === 'string' && /^[a-f0-9]{24}$/.test(workspace))
@@ -369,6 +402,7 @@ export class Session implements HarnessSession {
   }
 
   execute(command: TurnStartCommand): Promise<HarnessResult<TurnStartAccepted>>
+  execute(command: TurnSteerCommand): Promise<HarnessResult<TurnSteerAccepted>>
   execute(command: TurnCancelCommand): Promise<HarnessResult<TurnCancelAccepted>>
   execute(command: InteractionRespondCommand): Promise<HarnessResult<InteractionRespondAccepted>>
   execute(command: Select): Promise<HarnessResult<{ completed: true }>>
@@ -447,8 +481,41 @@ export class Session implements HarnessSession {
       case 'interaction.respond':
         if (this.#active?.cancelling) return failure('invalidState', 'Turn is being cancelled')
         return this.#interactions.respond(command)
-      case 'turn.steer':
-        return unsupportedSteer('AICode')
+      case 'turn.steer': {
+        if (!this.#steer || command.imagePaths?.length) return unsupportedSteer('AICode')
+        const active = this.#active
+        if (
+          !active?.steerTarget ||
+          active.cancelling ||
+          active.command.turnId !== command.turnId ||
+          !this.#ref
+        )
+          return failure('invalidState', 'AICode turn is no longer accepting input')
+        const prompt = command.input.map((part) => part.text).join('\n')
+        if (!prompt.trim() || !prompt.isWellFormed() || prompt.length > 32768)
+          return failure('invalidRequest', 'Expected a steering message up to 32768 characters')
+        // Only an explicit refusal allows Host to requeue. A lost receipt may follow delivery.
+        const receipt = await this.#acp.bounded(
+          this.#acp.connection.request('_aicode/steer', {
+            sessionId: this.#ref.nativeSessionId,
+            turnId: active.steerTarget,
+            prompt,
+          }),
+          null,
+        )
+        if (
+          !receipt ||
+          typeof receipt !== 'object' ||
+          !('accepted' in receipt) ||
+          typeof receipt.accepted !== 'boolean'
+        )
+          throw Error('AICode could not confirm steering delivery')
+        if (!receipt.accepted) return failure('invalidState', 'AICode did not consume the message')
+        // Host projects accepted input live. Group it with the original prompt on snapshot reads.
+        const text = active.command.input.map((part) => part.text).join('\n') + '\n\n' + prompt
+        active.command = { ...active.command, input: [{ type: 'text', text }] }
+        return { ok: true, value: { accepted: true } }
+      }
       default:
         return failure('unsupported', 'AICode ACP configuration is fixed at startup')
     }
@@ -456,6 +523,41 @@ export class Session implements HarnessSession {
 
   #emit(event: HostEvent) {
     this.#channel.emit({ kind: 'event', event })
+  }
+
+  #recordRequest(usage: unknown) {
+    const active = this.#active
+    if (!active || active.cancelling) return
+    const point = totals(usage)
+    if (point?.inputTokens !== undefined && point.outputTokens !== undefined) {
+      this.#emit({
+        type: 'usage.request',
+        request: {
+          requestId: randomUUID(),
+          inputTokens: point.inputTokens,
+          outputTokens: point.outputTokens,
+          ...(point.cachedInputTokens && { cachedInputTokens: point.cachedInputTokens }),
+        },
+      })
+    }
+    const prior =
+      active.provisional === undefined && this.#turns.length ? this.#usage : active.provisional
+    this.#publishUsage(active, totals(usage, prior))
+  }
+
+  #publishUsage(active: Active, usage: HostUsage | null) {
+    const previous = active.provisional
+    if (
+      previous === usage ||
+      (previous &&
+        usage &&
+        previous.inputTokens === usage.inputTokens &&
+        previous.outputTokens === usage.outputTokens &&
+        previous.cachedInputTokens === usage.cachedInputTokens)
+    )
+      return
+    active.provisional = usage
+    this.#emit({ type: 'session.usage.changed', usage, observedForTurnId: active.command.turnId })
   }
 
   async #run(text: string) {
@@ -472,11 +574,16 @@ export class Session implements HarnessSession {
         this.#emit({ type: 'session.state.changed', state: this.initialState })
         if (this.#active.cancelling) return this.#finish({ status: 'cancelled' })
       }
+      if (!this.#active) return
+      if (this.#steer) this.#active.steerTarget = randomUUID()
       const { stopReason, usage, _meta } = await this.#acp.bounded(
         this.#acp.connection.prompt({
           sessionId: this.#ref.nativeSessionId,
           prompt: [{ type: 'text', text }],
-          _meta: { 'aicode/expectedRevision': this.#turns.length },
+          _meta: {
+            'aicode/expectedRevision': this.#turns.length,
+            'aicode/turnId': this.#active.steerTarget,
+          },
         }),
         null,
       )
@@ -485,14 +592,11 @@ export class Session implements HarnessSession {
       if (stopReason !== 'end_turn')
         return this.#finish({
           status: 'failed',
-          error: failure('nativeFailure', stopMessage(stopReason, _meta)).error,
+          error: failure('nativeFailure', stopMessage(stopReason, _meta) + recoveryHint(_meta))
+            .error,
         })
       this.#usage = totals(usage, this.#turns.length ? this.#usage : undefined)
-      this.#emit({
-        type: 'session.usage.changed',
-        usage: this.#usage,
-        observedForTurnId: this.#active.command.turnId,
-      })
+      this.#publishUsage(this.#active, this.#usage)
       this.#finish({ status: 'succeeded' })
     } catch (cause) {
       if (cause && typeof cause === 'object' && 'code' in cause && cause.code === -32003) {
@@ -501,18 +605,24 @@ export class Session implements HarnessSession {
         )
         return
       }
-      const http =
-        cause instanceof Error && 'code' in cause && cause.code === -32603
-          ? /^Model HTTP ([45]\d{2})$/.exec(cause.message)?.[1]
-          : undefined
+      const code = cause instanceof Error && 'code' in cause ? cause.code : undefined
+      const data = cause instanceof Error && 'data' in cause ? cause.data : undefined
+      const reason = code === -32603 && cause instanceof Error ? cause.message : ''
+      const http = /^Model HTTP ([45]\d{2})$/.exec(reason)?.[1]
       const denied = http === '401' || http === '403'
-      const message = http
-        ? `AICode model request failed (HTTP ${http}).` +
-          (denied ? ' Check the API key and access to the selected model.' : '')
-        : 'AICode prompt failed. Check the model connection and project diagnostics.'
+      let message = '任务未完成，请检查模型连接和项目诊断。'
+      if (code === -32005) message = '当前会话没有可恢复的任务。'
+      else if (code === -32800) message = '本轮请求超时。'
+      else if (reason === 'Interrupted model stream')
+        message = '模型连接中断，未执行不完整的工具调用。'
+      else if (http)
+        message = `模型请求失败（HTTP ${http}）。` + (denied ? '请核对密钥和模型访问权限。' : '')
       this.#finish({
         status: 'failed',
-        error: failure(denied ? 'authenticationRequired' : 'nativeFailure', message).error,
+        error: failure(
+          denied ? 'authenticationRequired' : 'nativeFailure',
+          message + recoveryHint(data),
+        ).error,
       })
     }
   }
@@ -532,6 +642,9 @@ export class Session implements HarnessSession {
     active.output.finish(outcome)
     this.#activity.finish(active, outcome)
     const { input, turnId } = active.command
+    // The durable total counts committed turns only. Don't add the live readings twice.
+    if (outcome.status !== 'succeeded' && active.provisional !== undefined)
+      this.#publishUsage(active, this.#usage)
     // AICode only commits successful turns. Failed/cancelled turns consume no revision.
     if (outcome.status === 'succeeded' && this.#ref) {
       const nativeTurnRef = turnRef(this.#ref, this.#turns.length + 1)

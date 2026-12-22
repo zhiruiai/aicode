@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import {
   IncompleteResponse,
+  type ModelRequest,
   type ModelResponse,
   type Model,
   type Message,
@@ -93,7 +94,11 @@ const frame = z.object({
     .nullish(),
 })
 
-async function readReply(response: Response, onText: (text: string) => void, signal: AbortSignal) {
+async function readReply(
+  response: Response,
+  { onText, onToolInput }: ModelRequest,
+  signal: AbortSignal,
+) {
   const result: ModelResponse = { content: '', calls: [] }
   let finished: string | null | undefined
   for await (const raw of frames(response, signal)) {
@@ -123,6 +128,8 @@ async function readReply(response: Response, onText: (text: string) => void, sig
       call.id += part.id ?? ''
       call.name += part.function.name ?? ''
       call.arguments += part.function.arguments ?? ''
+      if (choice.delta && part.function.arguments)
+        onToolInput?.(Buffer.byteLength(part.function.arguments))
     }
   }
   signal.throwIfAborted()

@@ -118,7 +118,7 @@ export async function* frames(
   }
   signal.throwIfAborted()
   if (!sse) yield frame(pending)
-  else if (!/^data:\s*\[DONE\]\s*$/.test(pending)) throw new Error('Interrupted model stream')
+  else if (!/^data:\s*\[DONE\]\s*$/.test(pending)) throw new IncompleteResponse('interrupted')
 }
 
 async function firstFrame(response: Response, signal: AbortSignal, limit: number) {
@@ -186,7 +186,18 @@ async function send(
         if (!(error instanceof TypeError)) throw error
       })
       if (response?.ok) {
-        const result = await read(response)
+        const result = await read(response).catch((error: unknown) => {
+          signal.throwIfAborted()
+          const cause = error instanceof TypeError && error.cause
+          if (
+            cause instanceof Error &&
+            ['ECONNRESET', 'UND_ERR_SOCKET', 'ETIMEDOUT'].includes(
+              (cause as NodeJS.ErrnoException).code ?? '',
+            )
+          )
+            throw new IncompleteResponse('interrupted')
+          throw error
+        })
         success = true
         return result
       }
@@ -220,11 +231,7 @@ interface Protocol {
   path: string
   version?: string
   encode(request: ModelRequest, hostname: string): object
-  read(
-    response: Response,
-    onText: (text: string) => void,
-    signal: AbortSignal,
-  ): Promise<ModelResponse>
+  read(response: Response, request: ModelRequest, signal: AbortSignal): Promise<ModelResponse>
 }
 
 export function httpModel(options: HttpOptions, protocol: Protocol): Model {
@@ -262,7 +269,7 @@ export function httpModel(options: HttpOptions, protocol: Protocol): Model {
             body,
           }),
         signal,
-        (response) => protocol.read(response, request.onText, signal),
+        (response) => protocol.read(response, request, signal),
         request.retry,
       )
     },

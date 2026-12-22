@@ -3,7 +3,7 @@
   "adapterApiVersion": 1,
   "id": "aicode",
   "name": "AICode",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "entry": "./plugin.mjs",
   "launchCommand": true,
   "icon": "aicode.svg",
@@ -16,8 +16,8 @@
       { "terminal": "Node.js 24.12+", "command": "npm ci --ignore-scripts && npm run build" }
     ],
     "before": {
-      "en": "Build AICode 0.2.0-rc.30 in a trusted checkout of zhiruiai/aicode.",
-      "zh-CN": "在可信的 zhiruiai/aicode 源码根目录构建 AICode 0.2.0-rc.30。"
+      "en": "Build AICode 0.2.0-rc.31 in a trusted checkout of zhiruiai/aicode.",
+      "zh-CN": "在可信的 zhiruiai/aicode 源码根目录构建 AICode 0.2.0-rc.31。"
     },
     "after": {
       "en": "Select the installation directory or set AICODE_CLI to the absolute path of dist/cli.js. Start CodexHost with the AICode model environment.",
