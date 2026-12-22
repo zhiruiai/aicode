@@ -77,7 +77,7 @@ export function workspaceTools(
     defineTool({
       name: 'write',
       description:
-        'Create UTF-8 file and parents. No overwrite. For large files, start small and extend with edit.',
+        'Create a complete UTF-8 file and parents. No overwrite. Split large work into usable files.',
       access: 'write',
       schema: z.strictObject({ path, content: z.string() }),
       async run({ path, content }, { signal }) {
@@ -88,7 +88,7 @@ export function workspaceTools(
     defineTool({
       name: 'edit',
       description:
-        'Unique exact old/new or atomic disjoint edits. whole:true + new needs a full read or version hash. Attached files count as read.',
+        'Unique exact old/new. Batch disjoint edits per file. whole:true + new needs a full read, attachment or version hash.',
       access: 'write',
       schema: edit.extend({ path }),
       async run({ path, ...args }, { signal }) {

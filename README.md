@@ -109,9 +109,9 @@ node dist/cli.js --root D:\project --json --budget 60000 --steps 12 "检查未�
 | `--acp-files`、`--acp-audio` | 在 [编辑器](docs/acp.md#vs-code-接入)中按需开启缓冲区读写和兼容模型的音频输入 |
 | `--team` | 在私有副本中[并行分工与交接草稿](docs/team.md)，由主任务决定如何应用修改 |
 | `--code` | 开启 TS/JS 导航和只读重命名预览。与 `--write` 一起使用时提供 `rename` 提交工具 |
-| `--check-code` | 开启 TS/JS 索引，编辑后检查新增语法错误和部分本地类型错误，按需复查模型的类型示例。详见[编程工作流](docs/workflows.md) |
+| `--check-code` | 检查 TS/JS 新增错误和[静态页面](docs/workflows.md#前端页面)的内联脚本、样式表与入口引用。可选[真实浏览器验证](https://github.com/zhiruiai/aicode/tree/main/extensions/preview) |
 | `--repo-map` | 可选。未点名源码文件时，首轮附带 TS/JS 文件路径、符号和依赖摘要。包含 `--code`，不授予写入权限。见[仓库地图](docs/workflows.md#仓库地图) |
-| `--focus` | 可选。在首轮向模型附加本次输入中点名的最多四份小型 TS/JS 源文件。使用前确认允许发送文件内容，见[范围和限制](docs/workflows.md#聚焦指定文件) |
+| `--focus` | 可选。在首轮向模型附加点名的最多四份小型 JS/TS、HTML、CSS/SCSS、Vue 或 Svelte 文件。使用前确认允许发送文件内容，见[范围和限制](docs/workflows.md#聚焦指定文件) |
 | `--test-first` | 内置工具改动 TS/JS 前要求模型先提出具名的类型用例，改后自动复查。包含 `--check-code`。适合 TypeScript 公开接口任务，仍需单独授权写入 |
 | `--contract FILE` | 指定只读的公开 `.ts` 类型验收文件，可重复传入。已有的验收错误也会阻止成功结束。包含 `--check-code` 的能力 |
 | `--instructions AGENTS.md` | 仅显式选取项目规则，路径相对于工作区，可重复指定，总计 16 KiB |

@@ -27,6 +27,21 @@ export function numberedLines(text: string, limit: number, start = 1, query?: st
   return { rows, count }
 }
 
+// A fresh project needs no recursive list round-trip. Disclose no names.
+export async function emptyRoot(root: string, signal: AbortSignal) {
+  try {
+    const dir = await opendir(await resolvePath(root, '.', signal))
+    for await (const entry of dir) {
+      signal.throwIfAborted()
+      if (!blocked(entry.name)) return false
+    }
+    return true
+  } catch {
+    signal.throwIfAborted()
+    return false
+  }
+}
+
 export async function* walk(
   start: string,
   signal: AbortSignal,

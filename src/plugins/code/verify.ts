@@ -4,7 +4,9 @@ import type { Context } from 'cordis'
 import type TS from 'typescript'
 import type { ToolCall } from '../../contracts.ts'
 import { clip } from '../../shared.ts'
+import { emptyRoot } from '../workspace/scan.ts'
 import type { Outcome } from '../tools.ts'
+import { isPage, pageDiagnostics } from './page.ts'
 import type { typeCases } from './cases.ts'
 import { entryReview } from './exports.ts'
 import type { examples } from './examples.ts'
@@ -204,12 +206,20 @@ async function compare(
 
 export function verifyEdits(
   ctx: Context,
-  { root, getProject, contracts: pinned }: CodeWorkspace,
+  workspace: CodeWorkspace,
   checks: ReturnType<typeof examples>,
   cases?: ReturnType<typeof typeCases>,
 ) {
+  const { root, getProject, contracts: pinned } = workspace
   const advised = new WeakMap<AbortSignal, string[]>()
   const paths = new WeakMap<ToolCall, string>()
+  // Keep only the final write per page, then only outstanding asset reports.
+  const pages = new WeakMap<AbortSignal, Map<string, Outcome | string>>()
+  function track(signal: AbortSignal, path: string, value: Outcome | string) {
+    const entries = pages.get(signal) ?? new Map<string, Outcome | string>()
+    if (entries.size < 4 || entries.has(path)) entries.set(path, value)
+    pages.set(signal, entries)
+  }
   const renames = new WeakMap<AbortSignal, readonly string[]>()
   const sourceName = (path: string) => virtual(root, resolve(root, path.replaceAll('\\', '/')))
   const publicExports = entryReview(ctx, sourceName)
@@ -241,8 +251,32 @@ export function verifyEdits(
     states.set(signal, state)
     return state.failure
   }
+  // An empty listing is true only at the start. It must not persist after a write.
+  const empty = new WeakSet<AbortSignal>()
+  ctx.on('agent/hints', (signal, hints) => {
+    if (empty.delete(signal))
+      hints.push(
+        '\n[Harness: Empty workspace. When building, take one small step now. Call write for the first complete file. Split large writes across calls. For UI, prioritize one clear action and fit narrow screens.]',
+      )
+  })
   ctx.on('agent/start', async (signal, notes, data) => {
     const resumed: readonly string[] = (await ctx.get('tasks')?.resuming(signal)) ?? []
+    const tools = new Set(ctx.tools.specs().map((tool) => tool.name))
+    if (
+      !resumed.length &&
+      !pinned.size &&
+      tools.has('list') &&
+      tools.has('write') &&
+      (await emptyRoot(root, signal))
+    )
+      empty.add(signal)
+    if (tools.has('read')) {
+      for (const path of resumed.filter(isPage).slice(0, 4)) {
+        const report = await pageDiagnostics(workspace, path, signal)
+        data?.push(report.text)
+        if (report.pending) track(signal, path, report.text)
+      }
+    }
     const changed = new Set(resumed.map(sourceName).filter(isSource))
     if (!pinned.size && !changed.size) return
     if (pinned.size) {
@@ -266,6 +300,7 @@ export function verifyEdits(
       return
     const name = sourceName(args.path)
     if (protectedFiles.has(identity(name))) throw new Error('TypeScript contract is read-only')
+    if (isPage(name)) paths.set(call, name)
     if (!isSource(name)) return
     cases?.require(signal)
     if (call.name === 'rename') return // The refactor scans the full project before preparing edits.
@@ -280,6 +315,10 @@ export function verifyEdits(
     const name = paths.get(call)
     const renamed = call.name === 'rename' && renames.get(signal)
     if (!renamed && (!name || !result.ok || result.access !== 'write')) return
+    if (name && isPage(name)) {
+      track(signal, display(name), result)
+      return
+    }
     // The index still holds the pre-edit files. A failed write never triggers the compiler.
     const state: Pending = states.get(signal) ?? { files: new Set() }
     if (!state.resumed) state.before ??= getProject().service.getProgram()
@@ -294,6 +333,17 @@ export function verifyEdits(
   })
   ctx.on('process/exit', (signal) => cases?.markChanged(signal))
   ctx.on('tools/complete', async (results, signal) => {
+    const entries = pages.get(signal)
+    const lastWrite = entries?.size && results.findLast((r) => r.ok && r.access === 'write')
+    if (entries && lastWrite && ctx.tools.specs().some((t) => t.name === 'read')) {
+      for (const [path, previous] of entries) {
+        const { text, pending } = await pageDiagnostics(workspace, path, signal)
+        const target = typeof previous === 'string' ? lastWrite : previous
+        if (text !== previous) target.content += '\n' + text
+        if (pending) entries.set(path, text)
+        else entries.delete(path)
+      }
+    }
     const state: Pending = states.get(signal) ?? { files: new Set() }
     const changed = state.last !== undefined
     const refresh = changed || pinned.size > 0
@@ -339,6 +389,7 @@ export function verifyEdits(
   })
   ctx.on('agent/block', (signal) => states.get(signal)?.failure ?? cases?.failure(signal))
   ctx.on('agent/finish', (signal) => {
+    pages.delete(signal)
     advised.delete(signal)
     checks.finish(signal)
     states.delete(signal)

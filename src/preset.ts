@@ -45,7 +45,7 @@ export interface HarnessOptions extends Limits, CommandOptions {
   recall?: boolean
   code?: boolean
   checkCode?: boolean
-  /** Include small JS/TS files named explicitly in the request in the initial model context. */
+  /** Include small source files named explicitly in the request in the initial model context. */
   focus?: boolean
   /** Attach a limited TS/JS map to the first request when no source path is named. */
   repoMap?: boolean

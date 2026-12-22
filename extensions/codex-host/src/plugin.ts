@@ -188,6 +188,7 @@ export function createHarnessAdapter(context: HarnessPluginContext): HarnessAdap
       const cli = installation()
       if (!cli) return failure('notInstalled', 'AICode installation missing')
       const args = [...cli.args, '--acp', ...clientFlags, '--tasks', '--write', '--snapshots']
+      if (environment.AICODE_FOCUS === '1') args.push('--focus')
       if (team) args.push('--team')
       if (processes) args.push('--exec', '--session-processes')
       const transfer = input.kind === 'fork' && source !== undefined && input.cwd !== source.cwd

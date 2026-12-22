@@ -38,9 +38,9 @@ export const help = `aicode [options] [task]    Omit task for interactive use or
   --fork NAME         Fork --session into NAME, optionally up to --revision N
   --contract FILE     Require a workspace TS acceptance file to typecheck (repeatable)
   --test-first        Require named in-memory TS type cases before TS/JS edits (includes --check-code)
-  --check-code        Enable --code and verify new local TS/JS errors after edits
+  --check-code        Enable --code and check TS/JS edits and static HTML pages
   --repo-map          Send ranked TS/JS declarations once for tasks without named files (includes --code)
-  --focus             Send up to four small JS/TS files named in the request as context
+  --focus             Send up to four named JS/TS, HTML, CSS/SCSS, Vue or Svelte files as context
   --root DIR          Workspace (current directory by default)
   --code              TS/JS symbols, references, diagnostics, imports and retrieval
   --tasks             Enable task plans and recovery drafts (--session persists drafts)

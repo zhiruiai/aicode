@@ -5,6 +5,7 @@ import { clip } from '../../shared.ts'
 import { filePosition } from '../workspace/schema.ts'
 import { diagnosticText, display, positionOf, type CodeWorkspace, type Project } from './project.ts'
 import { examples } from './examples.ts'
+import { isPage, pageDiagnostics } from './page.ts'
 import { previewRename, registerRename } from './rename.ts'
 import { retrieve } from './retrieve.ts'
 import { registerMap, repositoryMap } from './map.ts'
@@ -175,13 +176,15 @@ export async function registerTools(
     access: 'read',
     schema,
     description:
-      'TS/JS, 1-based. probe(source) checks ./ imports in memory, even after edit in the same batch. Assert with type T=AICodeExpect<AICodeEqual<A,B>>. query expands an alias. map(query/path), retrieve(query), impact(path), rename(query=new name) preview.',
+      'TS/JS, 1-based. diagnostics also checks HTML scripts and local assets. probe(source) checks ./ imports in memory, even after edit in the same batch. Assert with type T=AICodeExpect<AICodeEqual<A,B>>. query expands an alias. map(query/path), retrieve(query), impact(path), rename(query=new name) preview.',
     async run(args, { signal }) {
       if (args.op === 'probe') {
         if (!args.source || args.path || args.line || args.column)
           throw new Error('Probe expects source with optional query and limit')
         return checks.run(signal, args.source, args.limit, args.query)
       } else if (args.source !== undefined) throw new Error('Source is only valid for probe')
+      if (args.op === 'diagnostics' && args.path && isPage(args.path))
+        return (await pageDiagnostics(workspace, args.path, signal, args.limit)).text
       if (args.op === 'map' && (args.line || args.column || (args.path && args.query)))
         throw new Error('map expects an optional path or query and limit')
       const p = getProject()
