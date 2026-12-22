@@ -1,56 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
-  <defs>
-    <linearGradient id="surface" x1="0.38" y1="0.02" x2="0.6" y2="0.99">
-      <stop offset="0" stop-color="#FFFFFF"/>
-      <stop offset="0.6" stop-color="#F7FAFF"/>
-      <stop offset="1" stop-color="#E5EDFF"/>
-    </linearGradient>
-    <linearGradient id="edge" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#A3B4D2" stop-opacity="0.36"/>
-      <stop offset="0.3" stop-color="#A3B4D2" stop-opacity="0.13"/>
-      <stop offset="0.83" stop-color="#A3B4D2" stop-opacity="0.38"/>
-      <stop offset="1" stop-color="#A3B4D2" stop-opacity="0.85"/>
-    </linearGradient>
-    <linearGradient id="front" x1="0.76" y1="0" x2="0.135" y2="1">
-      <stop offset="0" stop-color="#03BCFF"/>
-      <stop offset="0.56" stop-color="#1174FF"/>
-      <stop offset="1" stop-color="#2645F6"/>
-    </linearGradient>
-    <linearGradient id="back" x1="0.28" y1="0.08" x2="0.5" y2="0.71">
-      <stop offset="0" stop-color="#416EFE"/>
-      <stop offset="0.65" stop-color="#2336BD"/>
-      <stop offset="1" stop-color="#21116E"/>
-    </linearGradient>
-    <linearGradient id="base" x1="0.05" y1="0.24" x2="0.92" y2="0.6">
-      <stop offset="0" stop-color="#946EFF"/>
-      <stop offset="0.58" stop-color="#7951F8"/>
-      <stop offset="1" stop-color="#5734F1"/>
-    </linearGradient>
-    <linearGradient id="rim" x1="0" y1="0.1" x2="0.4" y2="1">
-      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.92"/>
-      <stop offset="0.55" stop-color="#FFFFFF" stop-opacity="0.16"/>
-      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0.45"/>
-    </linearGradient>
-    <linearGradient id="gleam" x1="0.14" y1="0" x2="0.78" y2="1">
-      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.37"/>
-      <stop offset="0.27" stop-color="#FFFFFF" stop-opacity="0.16"/>
-      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
-    </linearGradient>
-    <filter id="shade" x="-50%" y="-40%" width="200%" height="200%" color-interpolation-filters="sRGB">
-      <feGaussianBlur in="SourceAlpha" stdDeviation="4" result="blur"/>
-      <feOffset in="blur" dy="4" result="offset"/>
-      <feFlood flood-color="#2336BD" flood-opacity=".21"/>
-      <feComposite in2="offset" operator="in"/>
-      <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
-    </filter>
-  </defs>
-  <path d="M128 1C180 1 206 1 226 14Q239 22 245 35C255 55 255 81 255 128S255 201 245 221Q239 234 226 242C206 255 180 255 128 255S50 255 30 242Q17 234 11 221C1 201 1 175 1 128S1 55 11 35Q17 22 30 14C50 1 76 1 128 1Z" fill="url(#surface)" stroke="url(#edge)" stroke-width="1.65"/>
-  <path transform="translate(3 2) scale(.97656)" d="M128 1C180 1 206 1 226 14Q239 22 245 35C255 55 255 81 255 128S255 201 245 221Q239 234 226 242C206 255 180 255 128 255S50 255 30 242Q17 234 11 221C1 201 1 175 1 128S1 55 11 35Q17 22 30 14C50 1 76 1 128 1Z" fill="none" stroke="url(#rim)" stroke-width="2"/>
-  <g filter="url(#shade)">
-    <path d="M146 113L166 77Q169 71 172 77L219 165Q222 171 222 177L192 199Z" fill="url(#back)"/>
-    <path d="M33 192L108 59Q114 49 127 49H154Q164 49 159 58L84 191Q78 201 66 201H38Q28 201 33 192Z" fill="url(#front)"/>
-    <path d="M102 194L118 165Q124 155 136 155H198C211 155 222 164 222 177S212 201 198 201H106Q98 201 102 194Z" fill="url(#base)"/>
-    <path fill="url(#gleam)" d="M33 192L108 59Q114 49 127 49H154Q164 49 159 58C116 91 79 166 33 192Z"/>
-    <path fill="url(#gleam)" d="M102 194L118 165Q124 155 136 155H198C210 155 218 162 220 168C187 153 141 187 102 194Z"/>
-  </g>
+  <path fill="#EDF8F8" d="M128 0C181 0 207 0 226 13Q236 20 243 30C256 49 256 75 256 128S256 207 243 226Q236 236 226 243C207 256 181 256 128 256S49 256 30 243Q20 236 13 226C0 207 0 181 0 128S0 49 13 30Q20 20 30 13C49 0 75 0 128 0Z"/>
+  <path fill="#104C66" fill-rule="evenodd" d="M120 55C138 55 151 62 158 75L162 87L148 163H133L128 191C119 197 107 201 94 201C58 201 34 171 42 125C49 84 81 55 120 55ZM123 93C104 93 89 108 86 130C83 149 93 163 110 163C128 163 143 149 146 127C150 106 141 93 123 93Z"/>
+  <path fill="#00898F" d="M161 59H205L185.8 164H147V163H142Z"/>
+  <path fill="#30C5A2" d="M147 163H221L215 197H141Z"/>
 </svg>
