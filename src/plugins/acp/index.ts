@@ -136,10 +136,11 @@ function sameWorkspace(root: string, cwd: string) {
   }
 }
 
-// Expose the failed check and diagnostic codes, never raw source or process output.
+// Expose status and diagnostic codes, never response bodies, source or process output.
 function failure(cause: unknown) {
   if (!(cause instanceof Error)) return 'Prompt failed'
   const message = errorText(cause)
+  if (/^Model HTTP [45]\d{2}$/.test(message)) return message
   if (message.startsWith('Verification failed:'))
     return 'Project verification failed. Review the configured check and fix the changes.'
   if (message.startsWith('TypeScript contract changed or unavailable:'))

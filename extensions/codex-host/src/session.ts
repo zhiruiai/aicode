@@ -479,12 +479,18 @@ export class Session implements HarnessSession {
         )
         return
       }
+      const http =
+        cause instanceof Error && 'code' in cause && cause.code === -32603
+          ? /^Model HTTP ([45]\d{2})$/.exec(cause.message)?.[1]
+          : undefined
+      const denied = http === '401' || http === '403'
+      const message = http
+        ? `AICode model request failed (HTTP ${http}).` +
+          (denied ? ' Check the API key and access to the selected model.' : '')
+        : 'AICode prompt failed. Check the model connection and project diagnostics.'
       this.#finish({
         status: 'failed',
-        error: failure(
-          'nativeFailure',
-          'AICode prompt failed. Check the model connection and project diagnostics.',
-        ).error,
+        error: failure(denied ? 'authenticationRequired' : 'nativeFailure', message).error,
       })
     }
   }
@@ -522,8 +528,11 @@ export class Session implements HarnessSession {
         outcome: { ...outcome, checkpoint },
         nativeTurnRef,
       })
-    } else {
+    } else if (outcome.status === 'cancelled') {
       this.#emit({ type: 'turn.completed', turnId, outcome, ephemeral: true })
+    } else {
+      // Host needs a retained failure to end the pending UI turn, even without a native revision.
+      this.#emit({ type: 'turn.completed', turnId, outcome })
     }
   }
 
