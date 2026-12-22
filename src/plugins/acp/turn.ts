@@ -91,7 +91,7 @@ function requestProgress(update: (event: object) => void) {
       },
     }
   }
-  return { observe, text: () => onText?.() }
+  return { observe, text: () => onText?.(), status }
 }
 
 function progressPath(call: ToolCall, mask: (value: string) => string) {
@@ -382,6 +382,10 @@ export function turn(
         ctx.on('agent/event', (event, session) => {
           if (session !== sessionId) return
           if (event.type === 'step') {
+            if (event.split) {
+              if (streamed) output()
+              progress?.status('达到单次输出上限，已丢弃未完成的调用，正在分步继续。\n')
+            }
             streamed = false
             if (!signal.aborted) queue?.confirm()
           }

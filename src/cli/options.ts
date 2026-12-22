@@ -56,7 +56,7 @@ export const help = `aicode [options] [task]    Omit task for interactive use or
   --history           List recorded changes and exit
   --undo              Restore last recorded edit/create if unchanged and exit
   --recover           Reconcile interrupted file transactions and exit
-  --verify "npm test" Run this trusted check after edits or commands (space-separated argv)
+  --verify "npm test" Run this trusted check after edits or commands (words or JSON argv)
   --allow "npm test"  Enable run for these exact argv only (repeatable)
   --sandbox IMAGE     Run tools/checks in a local Linux Docker image, workspace read-only
   --exec              Allow arbitrary host programs. No OS sandbox.
@@ -282,6 +282,18 @@ export function number(raw: string | undefined, label: string) {
 export function command(raw: string) {
   if (!raw.trim()) throw Error('Expected a non-empty command')
   return raw.trim().split(/\s+/)
+}
+
+export function verifyCommand(raw: string) {
+  if (!raw.trimStart().startsWith('[')) return command(raw)
+  const argv: unknown = JSON.parse(raw)
+  if (
+    !Array.isArray(argv) ||
+    !argv[0] ||
+    !argv.every((s) => typeof s === 'string' && !s.includes('\0'))
+  )
+    throw Error('Expected --verify to contain a program and string arguments')
+  return argv as string[]
 }
 export async function config(path: string): Promise<unknown> {
   const value = await readFile(path, 'utf8')

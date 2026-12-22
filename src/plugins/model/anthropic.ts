@@ -274,7 +274,8 @@ async function read(
     )
       ? reason
       : 'unexpected stop'
-    throw new IncompleteResponse(label, result.usage)
+    const last = order.at(-1)
+    throw new IncompleteResponse(label, result.usage, !!last && 'tool' in last)
   }
   if ((reason === 'tool_use') !== result.calls.length > 0)
     throw new Error('Inconsistent Messages tool result')

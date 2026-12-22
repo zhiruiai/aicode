@@ -61,7 +61,7 @@ export interface Result {
 }
 export type AgentEvent =
   | { type: 'text'; text: string }
-  | { type: 'step'; step: number; contextTokens: number; remaining: number }
+  | { type: 'step'; step: number; contextTokens: number; remaining: number; split?: true }
   | { type: 'tools'; names: string[] }
   | { type: 'results'; ok: boolean[] }
 
@@ -186,7 +186,7 @@ async function loop(
   let repeats = 0
   let emptyAt = 0
   const split =
-    '\n[Harness: Output limit reached. Nothing from that response ran. Take one small step now. Split large writes across calls.]'
+    '\n[Harness: Output limit reached. No calls from that response ran. Keep the original scope. Skip the preamble. If editing, make one small complete change per call.]'
   let recovery:
     { before?: number; hint?: string; error: IncompleteResponse; step: number } | undefined
   function correction() {
@@ -243,6 +243,7 @@ async function loop(
         step: meter.steps + 1,
         contextTokens: tokens,
         remaining: meter.remaining,
+        ...(recovery?.step === step && recovery.hint ? { split: true as const } : {}),
       })
     let streamed = false
     let reply: Reply
@@ -269,15 +270,18 @@ async function loop(
       signal.throwIfAborted()
       if (
         recovery ||
-        streamed ||
         finalAnswerOnly ||
         (blocked && left === 2) ||
         !(error instanceof IncompleteResponse)
       )
         throw error
       const length = error.reason === 'length' || error.reason === 'max_tokens'
+      const capped = length && error.usage && error.usage.output >= maxTokens
+      // A preamble can precede a truncated tool batch. Never retry a visible
+      // answer or a dropped stream, or execute any part of the aborted batch.
+      if (streamed && !(capped && error.endedInTool)) throw error
       const interrupted = error.reason === 'interrupted' && task.retry?.enabled !== false
-      if (interrupted || (length && error.usage && error.usage.output >= maxTokens)) {
+      if (interrupted || capped) {
         // Only the uncommitted model step may be retried. Neither a disconnect
         // nor a full completion budget warrants deleting confirmed tool history.
         if (left < 3 || meter.remaining < tokens + maxTokens) throw error
@@ -364,7 +368,11 @@ async function loop(
     ctx.emit('agent/calls', signal, reply)
     emit({ type: 'tools', names: reply.calls.map((c) => c.name) })
     const results = await ctx.tools.batch(reply.calls, signal, meter)
-    if (results.some((r) => r.access === 'exec' || (r.ok && r.access === 'write'))) changed = true
+    // Only a confirmed write earns another split. Reads and denials cannot
+    // keep a failed generation alive, and the run meter never resets.
+    const wrote = results.some((r) => r.ok && r.access === 'write')
+    if (wrote && recovery?.hint) recovery = undefined
+    changed ||= wrote || results.some((r) => r.access === 'exec')
     // Polling a changing read (e.g. a build log) is progress.
     if (repeats === 2 && previousReads?.some((r, i) => r.content !== results[i]?.content))
       repeats = 1

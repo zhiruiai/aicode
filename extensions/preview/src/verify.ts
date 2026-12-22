@@ -21,13 +21,158 @@ const types: Record<string, string> = {
   '.ttf': 'font/ttf',
 }
 
+// Runs in the page. Only return short element identifiers and geometry.
+async function layout(listeners?: (target: EventTarget) => object) {
+  await document.fonts.ready
+  await new Promise(requestAnimationFrame)
+  const root = document.documentElement
+  const viewport = root.clientWidth
+  const content = root.scrollWidth
+  const outside = new Set<string>()
+  const issues = new Set<string>()
+  const label = (el: Element) => {
+    const suffix = el.id ? '#' + el.id : el.classList.length ? '.' + el.classList[0] : ''
+    return (el.localName + suffix).slice(0, 64)
+  }
+  const size = (rect: DOMRect) => Math.round(rect.width) + '×' + Math.round(rect.height)
+  // Check shared ancestors, document and window only once for delegated events.
+  const handlers = new Map<Node | null, boolean>()
+  const press = /^(click|dblclick|auxclick|contextmenu|tap|mouse|pointer|touch)/
+  const handlesPress = (node: Node | null): boolean => {
+    if (!listeners) return true
+    const cached = handlers.get(node)
+    if (cached !== undefined) return cached
+    const active =
+      Object.keys(listeners(node ?? window)).some((name) => press.test(name)) ||
+      (node !== null && handlesPress(node.parentNode))
+    handlers.set(node, active)
+    return active
+  }
+  const elements = document.body.getElementsByTagName('*')
+  inspect: for (let i = 0; i < Math.min(2048, elements.length) && issues.size < 6; i++) {
+    const el = elements[i]!
+    if (content > viewport && outside.size < 4 && el.getBoundingClientRect().right > viewport)
+      outside.add(label(el))
+    if (!el.matches('img,button,input[type=submit],input[type=button],[role=button]')) continue
+    if (
+      !el.checkVisibility({ visibilityProperty: true, opacityProperty: true }) ||
+      el.closest('[hidden],[inert],[aria-hidden=true]')
+    )
+      continue
+    const rect = el.getBoundingClientRect()
+    const { left, top, width, height } = rect
+    const box = `${label(el)} ${size(rect)} at ${Math.round(left)},${Math.round(top)}`
+    if (el instanceof HTMLImageElement) {
+      if (el.loading !== 'lazy' && el.currentSrc && el.complete && !el.naturalWidth)
+        issues.add('Broken image · ' + box)
+      continue
+    }
+    const style = getComputedStyle(el)
+    if (
+      el.matches(':disabled,[aria-disabled=true],[tabindex="-1"]') ||
+      style.pointerEvents === 'none' ||
+      style.transform !== 'none'
+    )
+      continue
+    const x = left + width / 2,
+      y = top + height / 2
+    if (width < 2 || height < 2 || y < 0 || y >= root.clientHeight) continue
+    const hit = document.elementFromPoint(x, y)
+    if (hit && el.contains(hit)) {
+      if (!(el instanceof HTMLButtonElement)) continue
+      if (
+        !el.labels?.length &&
+        Math.min(width, height) < 8 &&
+        [-4, 4].every(
+          (d) =>
+            !el.contains(
+              width < height
+                ? document.elementFromPoint(x + d, y)
+                : document.elementFromPoint(x, y + d),
+            ),
+        )
+      )
+        issues.add('Tiny hit area · ' + box)
+      if (
+        !el.form &&
+        !el.closest('form,label,a[href],summary,select,[popovertarget],[commandfor],[command]') &&
+        !handlesPress(hit)
+      )
+        issues.add('No click handler · ' + box)
+      continue
+    }
+    if (
+      width < 8 ||
+      height < 8 ||
+      hit?.closest('label')?.control === el ||
+      hit?.closest(':modal,:popover-open,[aria-modal=true],[role=dialog],[role=alertdialog]')
+    )
+      continue
+
+    // Off-centre children of a scrollable pane can be brought into view.
+    for (let parent = el.parentElement; parent; parent = parent.parentElement) {
+      const style = getComputedStyle(parent)
+      if (style.transform !== 'none') continue inspect
+      const rect = parent.getBoundingClientRect()
+      const edge =
+        x < rect.left || x >= rect.right
+          ? style.overflowX
+          : y < rect.top || y >= rect.bottom
+            ? style.overflowY
+            : ''
+      if (edge === 'auto' || edge === 'scroll') continue inspect
+      if (edge === 'hidden' || edge === 'clip') {
+        issues.add(`Clipped · ${box} by ${label(parent)} ${size(rect)}`)
+        continue inspect
+      }
+    }
+    if (content <= viewport && (rect.right <= 0 || left >= viewport))
+      issues.add('Offscreen · ' + box)
+    if (!hit || hit.contains(el)) continue
+    // A badge crossing one point does not necessarily obscure the action.
+    if (
+      [-1, 1].every((dx) =>
+        [-1, 1].every((dy) =>
+          hit.contains(document.elementFromPoint(x + (dx * width) / 4, y + (dy * height) / 4)),
+        ),
+      )
+    )
+      issues.add('Covered · ' + box + ' by ' + label(hit))
+  }
+  const result = [...issues]
+  if (content > viewport)
+    result.unshift(
+      `Horizontal overflow · content ${content}px exceeds viewport ${viewport}px` +
+        (outside.size ? ' · inspect ' + [...outside].join(', ') : ''),
+    )
+  return result
+}
+
+// Only use the first stack frame matching a document or script we served.
+function pageError(error: Error, sources: Map<string, string>) {
+  const message = (error.name + ' · ' + error.message)
+    .split(/[\r\n]/, 1)[0]!
+    .replace(/(?:https?:\/\/|data:|blob:)\S+/gi, '[URL]')
+  for (const frame of error.stack?.slice(0, 4096).split('\n', 16) ?? []) {
+    const match = /^\s*at (?:[^()]+ \()?(https:\/\/\S+):(\d{1,8}):(\d{1,8})\)?$/.exec(frame)
+    if (!match) continue
+    const url = URL.parse(match[1]!)
+    if (url?.origin !== origin) continue
+    const path = sources.get(url.pathname)
+    if (path) return `${path.slice(-128)}:${match[2]}:${match[3]} · ${message}`
+  }
+  return message
+}
+
 async function check(browser: Browser, url: string, width: number) {
   const context = await browser.newContext({
     viewport: { width, height: 800 },
+    hasTouch: width === 320,
     serviceWorkers: 'block',
     acceptDownloads: false,
   })
   const errors = new Set<string>()
+  const sources = new Map<string, string>()
   function report(message: string) {
     if (errors.size < 8) errors.add(message.slice(0, 300).replace(/\p{C}/gu, ' '))
   }
@@ -48,6 +193,8 @@ async function check(browser: Browser, url: string, width: number) {
         if (!contentType) throw Error('Unsupported resource')
         const file = await resolvePath(process.cwd(), path, signal)
         const { bytes } = await readBytes(file, signal, 4 * 1024 * 1024, budget)
+        if (['document', 'script'].includes(request.resourceType()))
+          sources.set(target.pathname, path)
         await route.fulfill({
           body: bytes,
           contentType: contentType.startsWith('text/')
@@ -66,46 +213,28 @@ async function check(browser: Browser, url: string, width: number) {
       }
     })
     const page = await context.newPage()
-    page.on('pageerror', (error) => report(error.name + ' · ' + error.message))
+    page.on('pageerror', (error) => report(pageError(error, sources)))
     page.on('console', (msg) => {
       if (msg.type() === 'error' && /(?:script|style).*Content Security Policy/i.test(msg.text()))
         report(msg.text())
     })
     await page.goto(url, { timeout: 8000 })
-    const size = await page.evaluate(async () => {
-      await document.fonts.ready
-      await new Promise(requestAnimationFrame)
-      const root = document.documentElement
-      const viewport = root.clientWidth
-      const content = root.scrollWidth
-      const outside = new Set<string>()
-      if (content > viewport) {
-        const elements = document.body.getElementsByTagName('*')
-        for (let i = 0; i < Math.min(2048, elements.length) && outside.size < 4; i++) {
-          const el = elements[i]!
-          if (el.getBoundingClientRect().right <= viewport) continue
-          const name = el.id ? '#' + el.id : el.classList.length ? '.' + el.classList[0] : ''
-          outside.add(el.localName + name)
-        }
-      }
-      return { viewport, content, outside: [...outside].join(', ') }
+    const session = await context.newCDPSession(page)
+    const { result, exceptionDetails } = await session.send('Runtime.evaluate', {
+      expression: `(${layout.toString()})(${errors.size ? '' : 'getEventListeners'})`,
+      includeCommandLineAPI: true,
+      awaitPromise: true,
+      returnByValue: true,
     })
-    if (size.content > size.viewport)
-      report(
-        'Horizontal overflow · content ' +
-          size.content +
-          'px exceeds viewport ' +
-          size.viewport +
-          'px' +
-          (size.outside ? ' · inspect ' + size.outside : ''),
-      )
+    if (exceptionDetails || !Array.isArray(result.value)) throw Error('Page inspection failed')
+    for (const issue of result.value) report(issue)
   } catch (error) {
     report(error instanceof Error ? error.message : 'Preview failed')
   } finally {
     await context.close()
   }
   if (errors.size) process.exitCode = 1
-  console.log(width + 'px · ' + (errors.size ? [...errors].join('\n') : 'OK'))
+  return width + 'px · ' + (errors.size ? [...errors].join('\n').slice(0, 1200) : 'OK')
 }
 
 async function main([entry, channel = 'chrome', ...extra]: string[]) {
@@ -125,7 +254,8 @@ async function main([entry, channel = 'chrome', ...extra]: string[]) {
   })
   const timer = setTimeout(() => void browser.close(), 18000)
   try {
-    await Promise.all([320, 1280].map((width) => check(browser, url, width)))
+    const reports = await Promise.all([320, 1280].map((width) => check(browser, url, width)))
+    console.log(reports.join('\n'))
   } finally {
     clearTimeout(timer)
     await browser.close()

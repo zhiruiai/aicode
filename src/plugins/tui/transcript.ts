@@ -57,11 +57,13 @@ export function transcript({ mask, chunk }: ReturnType<typeof redactor>) {
         stream = stream
           ? replace(stream, { text: clip(stream.text + delta, 48000), tone: 'text' })
           : add(delta, 'text')
-      } else if (event.type === 'tools') {
+      } else if (event.type === 'tools' || (event.type === 'step' && event.split)) {
         const tail = chunk()
         if (tail && stream) replace(stream, { text: stream.text + tail, tone: 'text' })
         else if (tail) add(tail, 'text')
         stream = undefined
+        if (event.type === 'step')
+          add('达到单次输出上限，已丢弃未完成的调用，正在分步继续。', 'warn')
       }
     },
     start(call: ToolCall) {

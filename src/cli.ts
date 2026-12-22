@@ -2,7 +2,16 @@
 import { dirname } from 'node:path'
 import { once } from 'node:events'
 import { piped } from './cli/input.ts'
-import { command, config, help, number, parse, toolFilter, workspace } from './cli/options.ts'
+import {
+  command,
+  config,
+  help,
+  number,
+  parse,
+  toolFilter,
+  verifyCommand,
+  workspace,
+} from './cli/options.ts'
 import { manage } from './cli/manage.ts'
 import { printable, terminal } from './plugins/terminal.ts'
 import { errorText, terminalContext } from './shared.ts'
@@ -182,7 +191,7 @@ async function main() {
       : undefined,
     write: v.write,
     selectTool,
-    verify: v.verify === undefined ? undefined : command(v.verify),
+    verify: v.verify === undefined ? undefined : verifyCommand(v.verify),
     exec: v.exec,
     processes,
     pty: v.pty,

@@ -65,6 +65,12 @@ export function terminal(json: boolean, finalOnly = false) {
       })
       ctx.on('agent/event', (event: AgentEvent) => {
         if (json) return line(event)
+        if (event.type === 'step' && event.split) {
+          finishLine()
+          process.stderr.write(
+            'Output limit reached. Discarded incomplete response, continuing in smaller steps.\n',
+          )
+        }
         if (event.type === 'text') {
           if (finalOnly) return
           process.stdout.write(printable(event.text))

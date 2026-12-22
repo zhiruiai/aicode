@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { toolArgs } from '../../shared.ts'
 import {
   IncompleteResponse,
   type ModelRequest,
@@ -96,11 +97,12 @@ const frame = z.object({
 
 async function readReply(
   response: Response,
-  { onText, onToolInput }: ModelRequest,
+  { onText, onToolInput, maxTokens }: ModelRequest,
   signal: AbortSignal,
 ) {
   const result: ModelResponse = { content: '', calls: [] }
   let finished: string | null | undefined
+  let endedInTool = false
   for await (const raw of frames(response, signal)) {
     const { choices, usage } = frame.parse(raw)
     if (usage) {
@@ -117,12 +119,14 @@ async function readReply(
     const delta = choice.delta ?? choice.message
     if (!delta) continue
     if (delta.content) {
+      endedInTool = false
       result.content += delta.content
       onText(delta.content)
     }
     if (delta.reasoning_content != null)
       result.reasoning = (result.reasoning ?? '') + delta.reasoning_content
     for (const [position, part] of (delta.tool_calls ?? []).entries()) {
+      if (part.function.name || part.function.arguments) endedInTool = true
       const index = part.index ?? position
       const call = (result.calls[index] ??= { id: '', name: '', arguments: '' })
       call.id += part.id ?? ''
@@ -136,6 +140,13 @@ async function readReply(
   if (!finished && (result.calls.length || isStream(response)))
     throw new Error('Missing finish reason')
   // OpenAI may send usage after the terminal choice, including a length stop.
+  // Some gateways label a cut-off JSON batch as tool_calls at the exact cap.
+  if (
+    finished === 'tool_calls' &&
+    result.usage?.output === maxTokens &&
+    result.calls.some((call) => !toolArgs(call))
+  )
+    finished = 'length'
   if (finished && finished !== 'stop' && finished !== 'tool_calls') {
     const known = [
       'length',
@@ -147,6 +158,7 @@ async function readReply(
     throw new IncompleteResponse(
       known.includes(finished) ? finished : 'unexpected stop',
       result.usage,
+      endedInTool,
     )
   }
   if ((finished === 'tool_calls') !== !!result.calls.length)

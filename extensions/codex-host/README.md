@@ -74,6 +74,23 @@ CodexHost 0.53 的桌面端会将插件图标和样式缓存 24 小时。升级�
 
 跨工作区分支会尝试遮蔽已知密钥，正文仍可能包含敏感信息。附件、资源链接、工具记录、摘要、用量、标题和授权均不迁移。目标会话使用独立 ID 和目标工作区的文件与授权。分支不会复制文件或接管后台进程。
 
+### 指定站点的浏览器检查
+
+默认关闭。**指定站点即授权验证器在写入后和需要复查的任务恢复时自动运行页面 JavaScript，无需逐次批准浏览器启动。** 仅用于独立、已信任且不含敏感信息的静态站点。诊断信息会返回模型。浏览器检查不提供运行不可信代码所需的隔离，也不会开放模型的命令执行权限。
+
+按[预览扩展说明](../preview/README.md)安装依赖，确认本机已安装 Chrome 或 Edge。在启动 Host 的 PowerShell 中设置以下变量。
+
+```powershell
+$env:AICODE_CLI = 'D:\aicode\dist\cli.js'
+$env:AICODE_PREVIEW_ROOT = 'D:\sites\focus desk'
+$env:AICODE_PREVIEW_BROWSER = 'msedge'
+$env:AICODE_SESSION_PROCESSES = '0'
+```
+
+只检查该绝对目录下的 `index.html`。会话目录必须与指定目录完全一致，子目录、其他项目和线程传入的环境变量不会启用检查。浏览器可选 `chrome`（默认）或 `msedge`。同一站点不能同时开启跨轮次进程。请使用真实目录和站点之外的可信 Node、AICode 源码安装及预览依赖，避开符号链接与目录重定向。验证脚本固定在所选 AICode 安装的 `extensions/preview/src/verify.ts`。
+
+删除 `AICODE_PREVIEW_ROOT` 即可关闭。配置变更在重新启动 Host 后生效。
+
 ## 审批与权限
 
 首次使用默认按次询问，点击 **Allow once** 旁的下拉箭头可选授权范围。

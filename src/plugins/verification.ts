@@ -92,6 +92,7 @@ export function verification(root: string, argv: readonly string[], sandbox?: st
           if (!manual.ok) error = manual.report
         } else {
           try {
+            if (ctx.bail('tool/deny', check)) throw Error('Project check disabled in this mode')
             await check.execute({ program, args }, { signal })
           } catch (cause) {
             signal.throwIfAborted()
@@ -123,7 +124,12 @@ export function verification(root: string, argv: readonly string[], sandbox?: st
         const tasks = ctx.get('tasks')
         if (!tasks) return
         const files = await tasks.resuming(signal)
-        if (tasks.needsVerification(signal, generation)) data?.push(await run(signal))
+        if (tasks.needsVerification(signal, generation))
+          data?.push(
+            ctx.bail('tool/deny', check)
+              ? 'Project check skipped in this mode.'
+              : await run(signal),
+          )
         else if (files.length) data?.push('Project check passed before interruption. No fresh run.')
       })
       const stale = (signal: AbortSignal) =>

@@ -251,12 +251,19 @@ export function verifyEdits(
     states.set(signal, state)
     return state.failure
   }
-  // An empty listing is true only at the start. It must not persist after a write.
-  const empty = new WeakSet<AbortSignal>()
+  // A plan leaves the workspace empty. Keep the entry hint for that next step
+  // only, and drop it as soon as another tool runs.
+  const empty = new WeakMap<AbortSignal, 'plan' | 'entry'>()
   ctx.on('agent/hints', (signal, hints) => {
-    if (empty.delete(signal))
+    const stage = empty.get(signal)
+    if (stage === 'plan') {
+      empty.set(signal, 'entry')
       hints.push(
-        '\n[Harness: Empty workspace. When building, take one small step now. Call write for the first complete file. Split large writes across calls. For UI, prioritize one clear action and fit narrow screens.]',
+        '\n[Harness: Empty workspace. For a new UI, call plan alone now with two concise steps: small complete entry file first, then styling and behavior. Name a distinctive visual motif, layout and palette suited to the brief. One focal action, legible type, fit 320px.]',
+      )
+    } else if (empty.delete(signal))
+      hints.push(
+        '\n[Harness: Empty workspace. When building, write only the first small complete file now. Defer other files to the next call. For UI, prioritize one clear action and fit 320px.]',
       )
   })
   ctx.on('agent/start', async (signal, notes, data) => {
@@ -269,7 +276,7 @@ export function verifyEdits(
       tools.has('write') &&
       (await emptyRoot(root, signal))
     )
-      empty.add(signal)
+      empty.set(signal, tools.has('plan') ? 'plan' : 'entry')
     if (tools.has('read')) {
       for (const path of resumed.filter(isPage).slice(0, 4)) {
         const report = await pageDiagnostics(workspace, path, signal)
@@ -312,6 +319,7 @@ export function verifyEdits(
   })
   ctx.on('tool/end', (call, result, signal) => {
     if (!signal) return
+    if (call.name !== 'plan' || !result.ok) empty.delete(signal)
     const name = paths.get(call)
     const renamed = call.name === 'rename' && renames.get(signal)
     if (!renamed && (!name || !result.ok || result.access !== 'write')) return

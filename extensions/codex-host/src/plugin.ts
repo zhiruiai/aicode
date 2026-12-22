@@ -1,5 +1,5 @@
-import { statSync } from 'node:fs'
-import { dirname, isAbsolute, join } from 'node:path'
+import { lstatSync, realpathSync, statSync } from 'node:fs'
+import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
 import type { HarnessAdapter, HarnessInspection } from '@codexhost/harness-adapter'
 import type { HarnessPluginContext } from '@codexhost/harness-adapter/plugin'
 import {
@@ -42,11 +42,58 @@ function locate({ environment, launchCommand }: HarnessPluginContext) {
   if (node && isAbsolute(node)) return { command: node, args: [path] }
 }
 
+// The verifier runs automatically after writes. Neither its executable nor its
+// imports may be redirected into a directory the agent can edit.
+function previewScript(root: string, cwd: string, node: string, cli?: string) {
+  if (!cli || !/^node(?:\.exe)?$/i.test(basename(node))) return
+  const base = dirname(dirname(cli))
+  if (relative(join(base, 'dist', 'cli.js'), cli)) return
+  const preview = join(base, 'extensions', 'preview')
+  const script = join(preview, 'src', 'verify.ts')
+  const dependency = join(preview, 'node_modules', 'playwright-core')
+  try {
+    const site = realpathSync.native(root)
+    if (
+      dirname(site) === site ||
+      relative(root, site) ||
+      site !== realpathSync.native(cwd) ||
+      !statSync(site).isDirectory()
+    )
+      return
+    if (lstatSync(join(dirname(script), 'node_modules'), { throwIfNoEntry: false })) return
+    for (const file of [
+      node,
+      cli,
+      script,
+      join(base, 'dist', 'plugins', 'workspace', 'files.js'),
+      join(base, 'dist', 'plugins', 'workspace', 'approval.js'),
+      join(base, 'dist', 'plugins', 'approval.js'),
+      join(dependency, 'package.json'),
+      join(dependency, 'index.mjs'),
+      join(dependency, 'index.js'),
+      join(dependency, 'lib', 'bootstrap.js'),
+      join(dependency, 'lib', 'coreBundle.js'),
+    ]) {
+      const path = relative(site, file)
+      if (!isAbsolute(path) && !path.startsWith('..' + sep)) return
+      const stat = statSync(file)
+      if (relative(file, realpathSync.native(file)) || !stat.isFile() || stat.nlink !== 1) return
+    }
+    return script
+  } catch {
+    return undefined
+  }
+}
+
 export function createHarnessAdapter(context: HarnessPluginContext): HarnessAdapter {
   const sessions = new Set<Session>()
   // AICode does not delegate to Host. Never pass a Host bearer token or override
   // the inspected gateway with the environment of an individual thread.
-  const environment = { ...withNodeRuntimeOnPath(context.environment) }
+  const {
+    AICODE_PREVIEW_ROOT: previewRoot,
+    AICODE_PREVIEW_BROWSER: browser = 'chrome',
+    ...environment
+  } = withNodeRuntimeOnPath(context.environment)
   const team = environment.AICODE_TEAM === '1'
   const processes = environment.AICODE_SESSION_PROCESSES === '1'
   for (const key of Object.keys(environment))
@@ -164,7 +211,28 @@ export function createHarnessAdapter(context: HarnessPluginContext): HarnessAdap
             return failure('checkpointNotFound', 'Invalid AICode fork checkpoint')
         }
       }
-      if (!isAbsolute(input.cwd)) return failure('invalidRequest', 'Expected an absolute workspace')
+      const { cwd } = input
+      if (!isAbsolute(cwd)) return failure('invalidRequest', 'Expected an absolute workspace')
+      const cli = installation()
+      if (!cli) return failure('notInstalled', 'AICode installation missing')
+      const args = [...cli.args, '--acp', ...clientFlags, '--tasks', '--write', '--snapshots']
+      if (previewRoot && isAbsolute(previewRoot) && !relative(previewRoot, cwd)) {
+        if (processes)
+          return failure('configurationRequired', 'Disable AICODE_SESSION_PROCESSES for preview.')
+        if (browser !== 'chrome' && browser !== 'msedge')
+          return failure('configurationRequired', 'Set AICODE_PREVIEW_BROWSER to chrome or msedge.')
+        const script = previewScript(previewRoot, cwd, cli.command, cli.args[0])
+        if (!script)
+          return failure(
+            'configurationRequired',
+            'Use a real preview directory and a separate, unlinked Node and AICode installation with dist/cli.js and extensions/preview dependencies.',
+          )
+        args.push(
+          '--no-learn',
+          '--verify',
+          JSON.stringify([cli.command, script, 'index.html', browser]),
+        )
+      }
       const inspection = await inspect()
       if (closed) return failure('invalidState', 'AICode adapter closed')
       if (inspection.status !== 'ready') return failure('unavailable', inspection.error.message)
@@ -185,13 +253,10 @@ export function createHarnessAdapter(context: HarnessPluginContext): HarnessAdap
           'invalidRequest',
           'Unknown AICode model, thinking level or permission mode. Refresh the catalog.',
         )
-      const cli = installation()
-      if (!cli) return failure('notInstalled', 'AICode installation missing')
-      const args = [...cli.args, '--acp', ...clientFlags, '--tasks', '--write', '--snapshots']
       if (environment.AICODE_FOCUS === '1') args.push('--focus')
       if (team) args.push('--team')
       if (processes) args.push('--exec', '--session-processes')
-      const transfer = input.kind === 'fork' && source !== undefined && input.cwd !== source.cwd
+      const transfer = input.kind === 'fork' && source !== undefined && cwd !== source.cwd
       if (transfer) {
         if (!inspection.capabilities.history.forkAcrossCwd)
           return failure('unsupported', 'AICode cross-workspace forks are disabled')
@@ -210,7 +275,7 @@ export function createHarnessAdapter(context: HarnessPluginContext): HarnessAdap
         {
           invocation: commandInvocation(cli.command, args, environment),
           environment,
-          cwd: input.cwd,
+          cwd,
         },
         input,
         transfer,

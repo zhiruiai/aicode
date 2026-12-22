@@ -111,6 +111,13 @@ export function events(
     text = ''
     return result
   }
+  function nextTurn(extra?: object) {
+    delta(chunk(), true)
+    if (!started) return
+    const result = finish(undefined, undefined, extra)
+    send({ type: 'turn_end', message: result, toolResults: [] })
+    send({ type: 'turn_start' })
+  }
   send({ type: 'agent_start' })
   send({ type: 'turn_start' })
   message(user(mask(prompt), images))
@@ -118,6 +125,7 @@ export function events(
   const release = [
     ctx.on('agent/event', (event) => {
       if (event.type === 'text') delta(chunk(event.text))
+      if (event.type === 'step' && event.split) nextTurn({ stopReason: 'length' })
     }),
     ctx.on('agent/calls', (_signal, reply) => {
       const content: object[] = reply.content ? [textBlock(mask(reply.content))] : []
@@ -132,11 +140,7 @@ export function events(
       last = finish(reply.content, undefined, { stopReason: 'toolUse', content })
     }),
     ctx.on('agent/steer', (_signal, update) => {
-      if (started) {
-        const result = finish()
-        send({ type: 'turn_end', message: result, toolResults: [] })
-        send({ type: 'turn_start' })
-      }
+      nextTurn()
       message(user(mask(update)))
     }),
     ctx.on('tool/start', (call) => {

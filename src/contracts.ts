@@ -62,7 +62,8 @@ export interface Usage {
 export class IncompleteResponse extends Error {
   readonly reason: string
   readonly usage?: Usage
-  constructor(reason: string, usage?: Usage) {
+  readonly endedInTool: boolean
+  constructor(reason: string, usage?: Usage, endedInTool = false) {
     super(
       reason === 'interrupted'
         ? 'Interrupted model stream'
@@ -70,6 +71,7 @@ export class IncompleteResponse extends Error {
     )
     this.reason = reason
     this.usage = usage
+    this.endedInTool = endedInTool
   }
 }
 
