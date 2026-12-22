@@ -166,8 +166,7 @@ export function toolkit(
             specs: [...snapshot.values()].map(spec),
             async batch(calls, signal) {
               if (!outer.has(parent)) throw Error('Nested read unavailable')
-              if (parent.meter && parent.meter.remaining <= 0)
-                throw new RangeError('Token budget exhausted before tool execution')
+              parent.meter?.beforeTool()
               return dispatch(
                 calls.map(({ name, args }) => ({
                   id: parent.id + '/' + ++index,
@@ -224,8 +223,7 @@ export function toolkit(
           if (!tool || needsApproval(tool)) {
             await flush()
             pending.clear()
-            if (meter && meter.remaining <= 0)
-              throw new RangeError('Token budget exhausted before tool execution')
+            meter?.beforeTool()
             results.push(await execute(call, signal, meter, nested))
             continue
           }

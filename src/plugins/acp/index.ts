@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { TokenBudgetError } from '../../meter.ts'
 import { realpathSync } from 'node:fs'
 import { isAbsolute, relative } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
@@ -125,7 +126,11 @@ const prompt = session.extend({
 function stopped(error: unknown): { stopReason: string; _meta?: object } | undefined {
   const limit = (kind: 'budget' | 'context' | 'output', output?: number) => ({
     stopReason: 'max_tokens',
-    _meta: { 'aicode/limit': kind, 'aicode/outputTokens': output },
+    _meta: {
+      'aicode/limit': kind,
+      'aicode/outputTokens': output,
+      ...(error instanceof TokenBudgetError && { 'aicode/budget': error.budget }),
+    },
   })
   if (error instanceof RangeError) {
     if (error.message.startsWith('Step limit')) return { stopReason: 'max_turn_requests' }
@@ -519,6 +524,12 @@ export function acp({
           if (!prior) return rpcError(id, -32005, 'No interrupted task in this session')
           const extra = task.slice('/resume-task'.length).trimStart()
           task = extra ? prior + '\n\n' + extra : prior
+        } else if (
+          parsed.data.prompt.length === 1 &&
+          parsed.data.prompt[0]?.type === 'text' &&
+          /^(?:请?继续(?:上次的?任务)?吧?|continue|resume)[。.!！]?$/i.test(task.trim())
+        ) {
+          task = draft(sessionId) ?? task
         }
         try {
           validateImages(images)

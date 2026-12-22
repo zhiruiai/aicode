@@ -356,6 +356,16 @@ export function contextWindow(capacity = 32000): Plugin {
               add({ ...correction, facts: [], correction: true })
             },
             snapshot(hints = [], finalAnswerOnly = false, budget) {
+              // Leave room for the next tool result and answer. Keep the newest
+              // transaction intact, including any evidence needed to edit safely.
+              if (budget && !finalAnswerOnly && rounds.length > 1) {
+                const share = Math.floor(budget.remaining / Math.min(3, budget.steps))
+                if (used > share) {
+                  const latest = rounds.findLast((block) => !block.correction)
+                  const floor = schemaTokens + pinned.tokens + corrections + (latest?.tokens ?? 0)
+                  trim(Math.max(share, floor))
+                }
+              }
               const body = render()
               const messages = pinned.messages.concat(body.messages)
               let tokens = schemaTokens + pinned.tokens + body.tokens

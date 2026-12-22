@@ -43,7 +43,7 @@ function recoveryHint(data: unknown) {
     typeof data === 'object' &&
     'aicode/taskDraft' in data &&
     data['aicode/taskDraft'] === true
-    ? ' 在本会话发送 /resume-task 复核已有改动并继续。'
+    ? ' 发送“继续”恢复草稿，或用 /resume-task 追加要求。'
     : ''
 }
 
@@ -51,7 +51,19 @@ function stopMessage(reason: string, meta?: Record<string, unknown> | null) {
   if (reason === 'max_tokens') {
     const limit = meta?.['aicode/limit']
     if (limit === 'context') return '模型上下文已满。请减少附件或缩短输入后重试。'
-    if (limit === 'budget') return '本轮 Token 预算已用完。请核对已有改动，再继续剩余任务。'
+    if (limit === 'budget') {
+      const b = meta?.['aicode/budget']
+      const count =
+        b &&
+        typeof b === 'object' &&
+        'used' in b &&
+        'limit' in b &&
+        Number.isSafeInteger(b.used) &&
+        Number.isSafeInteger(b.limit)
+          ? `（${'estimated' in b && b.estimated ? '估算' : '已用'} ${b.used} / ${b.limit}）`
+          : ''
+      return `本轮 Token 预算不足${count}，已保存的改动仍保留。`
+    }
     if (limit === 'output') {
       const count = meta?.['aicode/outputTokens']
       const size =

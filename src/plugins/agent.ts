@@ -354,7 +354,7 @@ async function loop(
       }
     }
     if (finalAnswerOnly || meter.stepsLeft <= 0) break
-    if (meter.remaining <= 0) throw new RangeError('Token budget exhausted before tool execution')
+    meter.beforeTool()
     // Omit volatile call IDs so a stuck model cannot loop by changing IDs.
     const key = JSON.stringify(reply.calls.map((c) => [c.name, c.arguments]))
     repeats = key === previous ? repeats + 1 : 1
