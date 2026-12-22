@@ -78,7 +78,7 @@ AICode 实现了 [Agent Client Protocol v1](https://agentclientprotocol.com/prot
 | [`session/list`](https://agentclientprotocol.com/protocol/v1/session-list) | 使用 `{}` 读取最新创建的 64 个会话，可用绝对路径 `cwd` 过滤。下一页将返回的 `nextCursor` 原样传入 `cursor` |
 | [`session/set_title`](https://agentclientprotocol.com/protocol/v1/session-titles) | 传 `sessionId` 和 `title`，标题会清理控制字符、压缩空白并尝试脱敏。处理后须在 1 至 160 个 UTF-16 单元内。响应返回保存的标题 |
 | [`session/load`](https://agentclientprotocol.com/protocol/v1/session-setup#loading-sessions) | 回放所有已完成的问答和已记录工具的名称与结果状态。先发 `session/update`，回放结束后回复 `{}` |
-| [`session/resume`](https://agentclientprotocol.com/protocol/v1/session-setup#resuming-sessions) | 恢复会话上下文，直接回复 `{}`。适合已有历史副本的编辑器 |
+| [`session/resume`](https://agentclientprotocol.com/protocol/v1/session-setup#resuming-sessions) | 恢复会话上下文，不重复发送历史消息。适合已有历史副本的编辑器 |
 
 加载和恢复的参数相同。启动时固定的工作区、模型、MCP 和写入权限继续生效。历史工具不会重新执行，不会恢复会话临时授权。显式保存的工作区文件信任仍生效。`session/close` 关闭本次连接上的会话，已持久化的会话可以再次加载。
 
@@ -90,6 +90,18 @@ AICode 实现了 [Agent Client Protocol v1](https://agentclientprotocol.com/prot
   "params": { "sessionId": "SESSION_ID", "cwd": "/path/to/project", "mcpServers": [] }
 }
 ```
+
+## 会话设置与分支
+
+启用 `--acp-grants` 后可选择权限模式。启用 `--acp-models` 后还可选择启动服务商的模型与推理档位。设置出现在创建、加载、恢复及派生会话的 `configOptions` 中。用 [`session/set_config_option`](https://agentclientprotocol.com/protocol/v1/session-config-options) 传入会话 ID、`configId` 和 `value`。每次以返回的完整列表为准，忙碌时拒绝切换。旧客户端仍可通过 `session/set_mode` 设置模式。
+
+| configId | 可选范围 |
+| --- | --- |
+| `mode` | `default` 复用已授予的授权，`ask` 忽略已保存的授权并逐次确认，`read-only` 仅开放无需审批的读取工具。模式不改变启动时的权限上限 |
+| `model` | 启动模型以及 `AICODE_MODELS` 中同服务商的显式候选 |
+| `thought_level` | 当前模型声明的推理档位。切换模型后若原档位不支持则回到默认值 |
+
+同一进程内各会话独立。重新连接后客户端应重新应用已保存的设置。临时审批不会写入历史。启用 `--acp-history` 后，`session/fork` 携带源会话 ID、原工作区和空的 `mcpServers`。默认复制最新已提交记录，可用 `_meta["aicode/revision"]` 指定正整数轮次，或用 `_meta["aicode/beforeLastTurn"] = true` 排除末轮。两种选项互斥。返回独立的 `sessionId` 和保留轮数，不删除原始记录，不还原文件。
 
 ## 单次授权
 
@@ -103,7 +115,7 @@ AICode 实现了 [Agent Client Protocol v1](https://agentclientprotocol.com/prot
 }
 ```
 
-拒绝时选择 `reject-once`。客户端取消整轮任务时，对尚未决定的授权回复 `{"outcome":{"outcome":"cancelled"}}` 作为 `result`。未知选项、错误响应和超过 120 秒的等待均按拒绝处理，迟到的确认无效。默认每次操作都需要新的授权。即使确认通过，工具仍受路径、文件版本、命令白名单和沙箱校验约束。显式配置的自动验证命令、外部服务和本地插件拥有各自的启动权限，工具确认无法隔离它们。
+拒绝时选择 `reject-once`。客户端取消整轮任务时，对尚未决定的授权回复 `{"outcome":{"outcome":"cancelled"}}` 作为 `result`。未知选项、错误响应和超过 120 秒的等待均按拒绝处理，迟到的确认无效。同一轮内完全相同的操作被拒绝后，重复请求不会再次弹窗。默认每次操作都需要新的授权。即使确认通过，工具仍受路径、文件版本、命令白名单和沙箱校验约束。显式配置的自动验证命令、外部服务和本地插件拥有各自的启动权限，工具确认无法隔离它们。
 
 ## 可选的授权范围
 

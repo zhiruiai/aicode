@@ -46,7 +46,13 @@ interface Sessions {
   source(name: string): PiSource | undefined
   list(): { name: string; turns: number }[]
   latest(): string | undefined
-  fork(source: string, target: string, revision?: number, mode?: 'before' | 'clone'): void
+  fork(
+    source: string,
+    target: string,
+    revision?: number,
+    mode?: 'before' | 'clone',
+    register?: () => void,
+  ): void
   turn<T extends { answer: string }>(
     name: string | undefined,
     prompt: string,
@@ -246,13 +252,15 @@ export function sessionStore(temporary = false, recall = false): Plugin {
           shutdown.signal.throwIfAborted()
           return branches.list()
         },
-        fork(source, target, revision, mode) {
+        fork(source, target, revision, mode, register) {
           checked(source)
           idle(target)
           if (revision !== undefined) positive(revision, 'revision')
           branches.transaction(() => {
             const end = branches.branch(source, target, revision, mode)
             copy(source, target, end)
+            // Publish protocol-specific identity in the same transaction as the copied history.
+            register?.()
           })
         },
         forkAt(source, target, revision, index, identity) {

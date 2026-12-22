@@ -5,7 +5,9 @@ import {
   unsupportedSteer,
   type HarnessError,
   type HarnessErrorCode,
-  type HarnessModelRef,
+  type ModelSelectCommand,
+  type PermissionModeSelectCommand,
+  type ThinkingSelectCommand,
   type HarnessOutput,
   type HarnessResult,
   type HarnessSession,
@@ -15,6 +17,7 @@ import {
   type HostUsage,
   type InteractionRespondAccepted,
   type InteractionRespondCommand,
+  type OpenSessionInput,
   type TurnCancelAccepted,
   type TurnCancelCommand,
   type TurnOutcome,
@@ -27,18 +30,23 @@ import {
   type NativeSessionRef,
 } from '@codexhost/shared-contracts'
 import { approvalDetails } from './approval.js'
+import { choose, configure, type Ready, type Settings } from './configuration.js'
 import { project, replay, totals, turnRef, type Update } from './transcript.js'
 
 export const harnessId = harnessIdSchema.parse('aicode')
 export const capabilities = {
   configuration: {
-    selectModel: false,
-    selectThinkingOption: false,
-    selectPermissionMode: false,
+    selectModel: true,
+    selectThinkingOption: true,
+    selectPermissionMode: true,
     permissionModeScope: 'live',
   },
-  history: { fork: false, forkAcrossCwd: false, rollbackLastTurn: false },
+  history: { fork: true, forkAcrossCwd: false, rollbackLastTurn: true },
 } as const
+
+function checkpointFor({ nativeTurnKey, ...session }: HostTurnSnapshot['nativeTurnRef']) {
+  return { ...session, checkpointId: nativeTurnKey }
+}
 
 export function failure(code: HarnessErrorCode, message: string) {
   const error: HarnessError = {
@@ -50,8 +58,13 @@ export function failure(code: HarnessErrorCode, message: string) {
 }
 
 type Active = ReturnType<typeof project> & { command: TurnStartCommand; cancelling: boolean }
-type Accepted = TurnStartAccepted | TurnCancelAccepted | InteractionRespondAccepted
-type Other = Exclude<HostCommand, TurnStartCommand | TurnCancelCommand | InteractionRespondCommand>
+type Select = ModelSelectCommand | ThinkingSelectCommand | PermissionModeSelectCommand
+type Accepted =
+  TurnStartAccepted | TurnCancelAccepted | InteractionRespondAccepted | { completed: true }
+type Other = Exclude<
+  HostCommand,
+  TurnStartCommand | TurnCancelCommand | InteractionRespondCommand | Select
+>
 
 // ACP uses allow_always for both scopes. Only AICode's specific IDs identify the lifetime.
 function effect({ kind, optionId }: { kind: string; optionId: string }) {
@@ -64,7 +77,9 @@ function effect({ kind, optionId }: { kind: string; optionId: string }) {
 
 export class Session implements HarnessSession {
   readonly harnessId = harnessId
-  readonly capabilities = capabilities
+  get capabilities() {
+    return this.ready.capabilities
+  }
   readonly #channel = new HarnessOutputChannel<HarnessOutput>()
   readonly outputs = this.#channel.outputs
   readonly #interactions = new AcpInteractions({
@@ -74,7 +89,11 @@ export class Session implements HarnessSession {
         type: 'approval',
         turnId,
         interactionId: hostInteractionIdSchema.parse(randomUUID()),
-        ...approvalDetails(toolCall.title, toolCall.rawInput),
+        ...approvalDetails(
+          toolCall.title,
+          toolCall.rawInput,
+          options.some((o) => o.optionId === 'allow-session'),
+        ),
         actions: options.map((option) => ({
           id: option.optionId,
           label: option.name,
@@ -98,13 +117,25 @@ export class Session implements HarnessSession {
   #initialUsage: HostUsage | null = null
   #usage: HostUsage | null = null
 
+  #selecting = false
   constructor(
-    readonly model: HarnessModelRef,
+    readonly ready: Ready,
+    private settings: Settings,
     readonly release: () => void,
   ) {}
 
   get initialState() {
-    return { ...(this.#ref && { nativeRef: this.#ref }), effectiveModel: this.model }
+    return {
+      ...(this.#ref && { nativeRef: this.#ref }),
+      effectiveModel: this.settings.model,
+      effectivePermissionModeId: this.settings.permissionModeId,
+      ...(this.capabilities.configuration.selectThinkingOption && {
+        effectiveThinkingOptionId: this.settings.thinkingOptionId,
+      }),
+    }
+  }
+  get selection() {
+    return this.settings
   }
   get initialUsage() {
     return this.#initialUsage
@@ -112,10 +143,11 @@ export class Session implements HarnessSession {
 
   async open(
     options: AcpProcessOptions & { cwd: string },
-    resume?: string,
+    input: OpenSessionInput,
   ): Promise<HarnessResult<HarnessSession>> {
     this.#cwd = options.cwd
-    let history: Update[] | undefined = resume ? [] : undefined
+    let resume = input.kind === 'resume' ? input.nativeRef.nativeSessionId : undefined
+    let history: Update[] | undefined
     try {
       const acp = (this.#acp = AcpProcess.spawn({
         ...options,
@@ -157,13 +189,50 @@ export class Session implements HarnessSession {
         await this.close()
         return failure('protocolError', 'AICode with ACP v1 history is required')
       }
-      if (resume && history) {
+      let expected: number | undefined
+      if (input.kind === 'fork' || input.kind === 'rollbackLastTurn') {
+        const fork = init.agentCapabilities.sessionCapabilities?.fork
+        const key = input.kind === 'fork' ? 'aicode/revision' : 'aicode/beforeLastTurn'
+        if (fork?._meta?.[key] !== true) {
+          await this.close()
+          return failure('unsupported', 'Update AICode to fork at a saved revision')
+        }
+        const source = input.sourceRef.nativeSessionId
+        const revision = input.kind === 'fork' ? Number(input.checkpoint.checkpointId) : undefined
+        const derived = await acp.bounded(
+          connection.unstable_forkSession({
+            sessionId: source,
+            cwd: this.#cwd,
+            mcpServers: [],
+            _meta: { [key]: revision ?? true },
+          }),
+        )
+        if (!derived.sessionId || derived.sessionId === source) {
+          await this.close()
+          return failure('protocolError', 'AICode fork did not create a distinct session')
+        }
+        const end = derived._meta?.['aicode/revision']
+        if (typeof end !== 'number' || (revision !== undefined && end !== revision)) {
+          await this.close()
+          return failure('protocolError', 'AICode fork returned an invalid revision')
+        }
+        expected = end
+        resume = derived.sessionId
+      }
+      if (resume) {
+        history = []
         const loaded = await acp.bounded(
           connection.loadSession({ cwd: this.#cwd, mcpServers: [], sessionId: resume }),
         )
+        await configure(acp, resume, loaded, this.settings)
         this.#ref = { harnessId, nativeSessionId: resume, formatVersion: 1 }
         this.#turns = replay(this.#ref, history)
         history = undefined
+        if (expected !== undefined && this.#turns.length !== expected) {
+          await this.close()
+          return failure('protocolError', 'AICode fork history does not match the checkpoint')
+        }
+        for (const turn of this.#turns) turn.checkpoint = checkpointFor(turn.nativeTurnRef)
         this.#initialUsage = this.#usage = totals(loaded._meta?.['aicode/sessionUsage'])
       }
       void acp.failed.catch(() =>
@@ -172,8 +241,12 @@ export class Session implements HarnessSession {
       return { ok: true, value: this }
     } catch (cause) {
       await this.close().catch(() => undefined)
-      if (resume && cause && typeof cause === 'object' && 'code' in cause && cause.code === -32002)
-        return failure('sessionNotFound', 'AICode session not found in this workspace')
+      if (cause && typeof cause === 'object' && 'code' in cause) {
+        if (cause.code === -32002)
+          return failure('sessionNotFound', 'AICode session not found in this workspace')
+        if (cause.code === -32004)
+          return failure('checkpointNotFound', 'AICode fork revision not found')
+      }
       return failure(
         'unavailable',
         'Unable to open AICode. Check the installation, model and workspace.',
@@ -193,10 +266,37 @@ export class Session implements HarnessSession {
   execute(command: TurnStartCommand): Promise<HarnessResult<TurnStartAccepted>>
   execute(command: TurnCancelCommand): Promise<HarnessResult<TurnCancelAccepted>>
   execute(command: InteractionRespondCommand): Promise<HarnessResult<InteractionRespondAccepted>>
+  execute(command: Select): Promise<HarnessResult<{ completed: true }>>
   execute(command: Other): Promise<HarnessResult<never>>
   async execute(command: HostCommand): Promise<HarnessResult<Accepted>> {
     if (this.#closing) return failure('invalidState', 'AICode session closed')
+    if (this.#selecting) return failure('sessionBusy', 'AICode is applying settings')
     switch (command.type) {
+      case 'model.select':
+      case 'thinking.select':
+      case 'permissionMode.select': {
+        if (this.#active)
+          return failure('sessionBusy', 'Wait for the current turn before switching')
+        const next = choose(this.ready, command, this.settings)
+        if (!next) return failure('invalidRequest', 'Unsupported AICode setting')
+        this.#selecting = true
+        try {
+          if (this.#ref) await configure(this.#acp, this.#ref.nativeSessionId, this.settings, next)
+          if (this.#closing) return failure('invalidState', 'AICode session closed')
+          this.settings = next
+          this.#emit({ type: 'session.state.changed', state: this.initialState })
+          return { ok: true, value: { completed: true } }
+        } catch {
+          const problem = failure(
+            'protocolError',
+            'AICode could not confirm settings. Reopen this thread.',
+          )
+          this.#fault(problem.error)
+          return problem
+        } finally {
+          this.#selecting = false
+        }
+      }
       case 'turn.start': {
         if (this.#active) return failure('sessionBusy', 'AICode is running')
         const text = command.input.map((part) => part.text).join('\n')
@@ -255,9 +355,11 @@ export class Session implements HarnessSession {
     try {
       // Desktop prewarms drafts. Persist only once the first prompt arrives.
       if (!this.#ref) {
-        const { sessionId } = await this.#acp.bounded(
+        const created = await this.#acp.bounded(
           this.#acp.connection.newSession({ cwd: this.#cwd, mcpServers: [] }),
         )
+        const { sessionId } = created
+        await configure(this.#acp, sessionId, created, this.settings)
         if (!this.#active) return
         this.#ref = { harnessId, nativeSessionId: sessionId, formatVersion: 1 }
         this.#emit({ type: 'session.state.changed', state: this.initialState })
@@ -319,8 +421,21 @@ export class Session implements HarnessSession {
     // AICode only commits successful turns. Failed/cancelled turns consume no revision.
     if (outcome.status === 'succeeded' && this.#ref) {
       const nativeTurnRef = turnRef(this.#ref, this.#turns.length + 1)
-      this.#turns.push({ nativeTurnRef, input, items: active.items, outcome, model: this.model })
-      this.#emit({ type: 'turn.completed', turnId, outcome, nativeTurnRef })
+      const checkpoint = checkpointFor(nativeTurnRef)
+      this.#turns.push({
+        nativeTurnRef,
+        checkpoint,
+        input,
+        items: active.items,
+        outcome,
+        model: this.settings.model,
+      })
+      this.#emit({
+        type: 'turn.completed',
+        turnId,
+        outcome: { ...outcome, checkpoint },
+        nativeTurnRef,
+      })
     } else {
       this.#emit({ type: 'turn.completed', turnId, outcome, ephemeral: true })
     }

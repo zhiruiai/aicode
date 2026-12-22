@@ -24,6 +24,7 @@ declare module 'cordis' {
     policy: { allows(tool: Tool): boolean }
   }
   interface Events {
+    'tool/deny'(tool: Readonly<Tool>): true | undefined
     'tool/start'(call: ToolCall): void
     'tool/dispatch'(call: ToolCall, access: 'write' | 'exec', signal: AbortSignal): void
     'tool/before'(call: ToolCall, signal: AbortSignal): Promise<void>
@@ -69,7 +70,8 @@ export function toolkit(
       const allowed = (tool: Tool) =>
         (!tool.requiresApproval || !!approveTool) &&
         ctx.policy.allows(tool) &&
-        (!selectTool || selectTool(tool.name))
+        (!selectTool || selectTool(tool.name)) &&
+        !ctx.bail('tool/deny', tool)
       const needsApproval = (tool: Tool) => tool.access !== 'read' || tool.requiresApproval
 
       async function execute(

@@ -62,7 +62,11 @@ async function operation(
       const model = (await import('../plugins/model/config.ts')).modelInfo()
       if ((v.code || v.contract || v['test-first'] || v['check-code']) && !details.typescript)
         throw Error('Install typescript to use code tools')
-      return { ...details, ready: true, ...model }
+      const client = v['acp-models'] && {
+        ...(await import('../plugins/acp/models.ts')).acpModels().catalog,
+        modes: (await import('../plugins/grants.ts')).permissionModes,
+      }
+      return { ...details, ready: true, ...model, ...client }
     } catch (error) {
       process.exitCode = 1
       return { ...details, ready: false, error: errorText(error) }

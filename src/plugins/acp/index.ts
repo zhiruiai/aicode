@@ -11,8 +11,9 @@ import { version } from '../../version.ts'
 import type { CommandOptions } from '../command.ts'
 import { rpcError, rpcId, serveJsonRpc } from '../rpc.ts'
 import type { ToolApproval } from '../tools.ts'
-import type { Grants } from '../grants.ts'
+import { permissionModes, type Grants } from '../grants.ts'
 import { history } from './history.ts'
+import type { AcpModels } from './models.ts'
 import { turn } from './turn.ts'
 import { bufferTools, clientFiles } from './buffers.ts'
 
@@ -21,6 +22,8 @@ export interface AcpOptions {
   permissionTimeoutMs?: number
   /** Requires a dedicated persistent session store. */
   persistent?: boolean
+  /** Use the same controller's model when creating the harness. */
+  models?: AcpModels
   /** Discard client MCP declarations without ever starting their servers. */
   ignoreMcp?: boolean
   /** Pass the returned executeCommand to the same harness. */
@@ -46,8 +49,20 @@ const initialize = z.object({
     .optional(),
 })
 const session = z.object({ sessionId: z.string().min(1).max(256) })
+const config = session.extend({ configId: z.string(), value: z.string() })
+const mode = session.extend({ modeId: z.string() }).transform(({ sessionId, modeId }) => ({
+  sessionId,
+  configId: 'mode',
+  value: modeId,
+}))
 const setup = z.object({
   sessionId: session.shape.sessionId.optional(),
+  _meta: z
+    .object({
+      'aicode/revision': z.int().positive().optional(),
+      'aicode/beforeLastTurn': z.literal(true).optional(),
+    })
+    .nullish(),
   cwd: z.string().refine(isAbsolute),
   mcpServers: z.array(z.unknown()).optional(),
   additionalDirectories: z.array(z.unknown()).max(0).nullish(),
@@ -135,6 +150,7 @@ export function acp({
   root,
   permissionTimeoutMs = 120_000,
   persistent = false,
+  models,
   ignoreMcp = false,
   terminal = false,
   files = false,
@@ -154,11 +170,38 @@ export function acp({
 
   async function run(ctx: Context, input: Readable, output: Writable, signal: AbortSignal) {
     if (serving) throw new Error('ACP bridge already connected')
+    if (models && ctx.model !== models.model) throw Error('ACP requires its configured model')
     if (terminal && ctx.get('commandPolicy')?.executeCommand !== executeCommand)
       throw Error('ACP terminal requires exec and this bridge’s executeCommand')
     const saved = persistent ? history(ctx, workspace) : undefined
     serving = true
-    const sessions = new Map<string, Grants | undefined>()
+    type Session = { grants?: Grants; model?: ReturnType<AcpModels['session']> }
+    const sessions = new Map<string, Session>()
+    function configOptions({ grants, model }: Session) {
+      const options = model?.options() ?? []
+      if (grants)
+        options.push({
+          id: 'mode',
+          category: 'mode',
+          type: 'select',
+          name: '权限模式',
+          currentValue: grants.mode,
+          options: permissionModes.availableModes.map(({ id: value, ...info }) => ({
+            value,
+            ...info,
+          })),
+        })
+      return options
+    }
+    function attach(sessionId: string) {
+      const grants = ctx.get('grants')?.()
+      const model = models?.session()
+      sessions.set(sessionId, { grants, model })
+      return {
+        ...(grants && { modes: permissionModes }),
+        ...((grants || model) && { configOptions: configOptions({ grants, model }) }),
+      }
+    }
     using registrations = new DisposableStack()
     let ready = false
     try {
@@ -202,13 +245,39 @@ export function acp({
                 embeddedContext: true,
                 ...(audio && { audio: true }),
               },
-              sessionCapabilities: { close: {}, ...(saved && { list: {}, resume: {}, title: {} }) },
+              sessionCapabilities: {
+                close: {},
+                ...(saved && {
+                  list: {},
+                  resume: {},
+                  title: {},
+                  fork: { _meta: { 'aicode/revision': true, 'aicode/beforeLastTurn': true } },
+                }),
+              },
             },
             authMethods: [],
           })
         }
         if (!ready) return rpcError(id, -32600, 'Initialize first')
         if (method === '$/ping') return reply({})
+        if (
+          (method === 'session/set_config_option' && (models || ctx.get('grants'))) ||
+          (method === 'session/set_mode' && ctx.get('grants'))
+        ) {
+          const legacy = method === 'session/set_mode'
+          const parsed = (legacy ? mode : config).safeParse(params)
+          if (!parsed.success) return invalid()
+          const { sessionId, configId, value } = parsed.data
+          const current = sessions.get(sessionId)
+          if (!current) return missing(sessionId)
+          if (active) return rpcError(id, -32600, 'Prompt or load in progress')
+          const accepted =
+            configId === 'mode'
+              ? current.grants?.setMode(value)
+              : current.model?.set(configId, value)
+          if (!accepted) return invalid()
+          return reply(legacy ? {} : { configOptions: configOptions(current) })
+        }
         try {
           if (saved && method === 'session/list') {
             const parsed = list.safeParse(params ?? {})
@@ -230,7 +299,10 @@ export function acp({
           }
           if (
             method === 'session/new' ||
-            (saved && (method === 'session/load' || method === 'session/resume'))
+            (saved &&
+              (method === 'session/load' ||
+                method === 'session/resume' ||
+                method === 'session/fork'))
           ) {
             const parsed = setup.safeParse(params)
             if (!parsed.success || id === undefined) return invalid()
@@ -240,14 +312,26 @@ export function acp({
             if (!sameWorkspace(workspace, parsed.data.cwd))
               return rpcError(id, -32602, 'Session cwd must match the configured workspace')
             const sessionId = parsed.data.sessionId ?? randomUUID()
-            if (!sessions.has(sessionId) && sessions.size >= 128)
+            if ((method === 'session/fork' || !sessions.has(sessionId)) && sessions.size >= 128)
               return rpcError(id, -32602, 'Close an existing session first')
             let metadata
             if (method === 'session/new') saved?.create(sessionId)
             else if (!saved?.has(sessionId)) return missing(sessionId)
             else if (active && (method === 'session/load' || active.sessionId === sessionId))
               return rpcError(id, -32600, 'Prompt or load in progress')
-            else if (method === 'session/load') {
+            else if (method === 'session/fork') {
+              const revision = parsed.data._meta?.['aicode/revision']
+              const beforeLast = parsed.data._meta?.['aicode/beforeLastTurn']
+              if (beforeLast && revision !== undefined) return invalid()
+              const target = randomUUID()
+              const end = saved.fork(sessionId, target, revision, beforeLast)
+              if (end === undefined) return rpcError(id, -32004, 'Fork revision not found')
+              return reply({
+                sessionId: target,
+                ...attach(target),
+                _meta: { 'aicode/revision': end },
+              })
+            } else if (method === 'session/load') {
               active = turn(ctx, sessionId, id, stop, send, permissionTimeoutMs, workspace)
               try {
                 metadata = await saved.replay(sessionId, active.signal, output, active.update)
@@ -259,8 +343,12 @@ export function acp({
                 active = undefined
               }
             }
-            sessions.set(sessionId, ctx.get('grants')?.())
-            return reply(method === 'session/new' ? { sessionId } : { _meta: metadata })
+            const settings = attach(sessionId)
+            return reply(
+              method === 'session/new'
+                ? { sessionId, ...settings }
+                : { _meta: metadata, ...settings },
+            )
           }
         } catch {
           return rpcError(id, -32603, 'Session storage unavailable or changed')
@@ -283,7 +371,8 @@ export function acp({
         const parsed = prompt.safeParse(params)
         if (!parsed.success || id === undefined) return invalid()
         const { sessionId } = parsed.data
-        if (!sessions.has(sessionId)) return missing(sessionId)
+        const current = sessions.get(sessionId)
+        if (!current) return missing(sessionId)
         if (active) return rpcError(id, -32600, 'Prompt in progress')
         const expected = parsed.data._meta?.['aicode/expectedRevision']
         if (expected !== undefined && (!saved || ctx.sessions.revision(sessionId) !== expected))
@@ -316,7 +405,8 @@ export function acp({
           send,
           permissionTimeoutMs,
           workspace,
-          sessions.get(sessionId),
+          current.grants,
+          current.model?.activate,
         )
         try {
           return reply(await active.run(task, images.length ? images : undefined, clip))

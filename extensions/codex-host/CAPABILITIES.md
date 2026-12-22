@@ -6,7 +6,7 @@
 |---|---|
 | Harness ID | `aicode` |
 | 原生接口与传输方式 | AICode ACP v1，独立 Node.js 子进程，stdio JSON-RPC |
-| 源码基线 | AICode 0.2.0-rc.28，CodexHost 0.53.0（`e3e839e`） |
+| 源码基线 | AICode 0.2.0-rc.29，CodexHost 0.53.0（`e3e839e`） |
 | 交付范围 | 独立用户插件。仅覆盖本地交互式 Thread。 |
 | 参考实现 | CodexHost 的 `@codexhost/adapter-acp` 负责 ACP 传输、回放和事件转换。WorkBuddy 提供自定义安装路径的接入示例。 |
 | 验证环境 | Windows，Node.js 24.18.0。本地联调结果见文末。 |
@@ -29,15 +29,15 @@ AICode 的 SDK 需要 Node.js 24.12 以上版本，CodexHost 也支持 Node.js 2
 | A8 | 持久身份 + resume | 必做 | P0 | 支持 | `src/plugin.ts`、`src/session.ts` | `history.ts`、`docs/acp.md`、Host `routing-replay.test.ts` | `--acp-history` 保留原生 `sessionId`，按工作区恢复可写会话 |
 | A9 | 错误与并发 | 必做 | P0 | 支持 | `src/session.ts` | `index.ts`、`test/acp.test.ts` | 单个会话一次执行一轮，拒绝并发请求 |
 | A10 | 关闭 | 必做 | P0 | 支持 | `src/plugin.ts`、`src/session.ts` | `test/acp.test.ts`、Host `process-lifecycle.test.ts` | 关闭会话、输出流和子进程 |
-| B1 | 切换 Model | 原生有则必做 | P1 | 不支持 | `src/plugin.ts` | `src/cli.ts`、`index.ts` | 模型由进程启动配置决定，ACP 未提供模型选择方法 |
-| B2 | 切换 Thinking | 原生有则必做 | P1 | 不支持 | `src/plugin.ts` | `src/cli.ts`、`index.ts` | 启动时配置 `AICODE_THINKING`，ACP 无运行时切换接口 |
-| B3 | 权限模式 | 原生有则必做 | P1 | 受限 | `src/plugin.ts` | `src/cli.ts`、`src/plugins/tools.ts` | 按次、会话与工作区文件授权。未开启任意命令执行 |
+| B1 | 切换 Model | 原生有则必做 | P1 | 支持 | `src/configuration.ts` | `models.ts`、`index.ts` | 启动模型和同服务商显式候选，拒绝目录外的名字 |
+| B2 | 切换 Thinking | 原生有则必做 | P1 | 支持 | `src/configuration.ts` | `models.ts` | 按模型显示支持的推理等级，等待 ACP 确认 |
+| B3 | 权限模式 | 原生有则必做 | P1 | 支持 | `src/session.ts` | `index.ts`、`turn.ts`、`src/plugins/grants.ts` | 按授权执行、只读、逐次确认，均不启用任意 Shell |
 | B4 | 无人值守执行 | 必做（支持或明确拒绝） | P1 | 受限 | `src/plugin.ts` | `src/plugins/tools.ts`、`test/acp.test.ts` | 明确拒绝 `unattended-full-access` |
-| B5 | Fork | 原生有则必做 | P1 | 不支持 | `src/plugin.ts` | `index.ts`、`src/cli/manage.ts` | ACP 历史独立，无原生派生接口 |
-| B6 | 跨目录 Fork | 原生有则必做 | P2 | 不支持 | `src/plugin.ts` | `index.ts`、`history.ts` | 会话绑定工作区，且无 Fork 接口 |
-| B7 | 回滚最后一轮 | 原生有则必做 | P1 | 不支持 | `src/plugin.ts` | `index.ts`、`src/cli/manage.ts` | ACP 无删除最后一轮的操作，磁盘快照仅保护文件 |
+| B5 | Fork | 原生有则必做 | P1 | 支持 | `src/session.ts` | `history.ts`、`index.ts` | 按检查点派生独立会话，临时授权不复制 |
+| B6 | 跨目录 Fork | 原生有则必做 | P2 | 不支持 | `src/plugin.ts` | `index.ts`、`history.ts` | 会话绑定工作区，仅允许在原目录派生 |
+| B7 | 回滚最后一轮 | 原生有则必做 | P1 | 支持 | `src/session.ts` | `history.ts`、`src/plugins/state.ts` | 复制至末轮之前，保留源会话。文件需另行撤销 |
 | B8 | 工具、命令、文件内容 | 原生有则必做 | P0 | 受限 | `src/session.ts` | `turn.ts`、`test/acp.test.ts`、Host `turn-output.test.ts` | 显示工具名称和执行状态 |
-| B9 | 审批 | 原生有则必做 | P0 | 支持 | `src/session.ts` | `turn.ts`、`test/acp.test.ts`、Host `interactions.test.ts` | `session/request_permission` 按次允许或拒绝，默认 120 秒超时拒绝 |
+| B9 | 审批 | 原生有则必做 | P0 | 支持 | `src/session.ts` | `turn.ts`、`test/acp.test.ts`、Host `interactions.test.ts` | `session/request_permission` 区分本次、临时和工作区文件授权，默认 120 秒超时拒绝 |
 | B10 | 提问 | 原生有则必做 | P0 | 不适用 | — | `turn.ts` | 未提供结构化提问请求 |
 | B11 | 原生 Subagent | 原生有则必做 | P2 | 不支持 | — | `turn.ts`、`history.ts` | 无子代理事件和独立子会话快照 |
 | B12 | 自主 Turn | 原生有则必做 | P1 | 不适用 | — | `index.ts`、`turn.ts` | 仅在收到 `session/prompt` 后执行 |
@@ -71,7 +71,11 @@ AICode 的 SDK 需要 Node.js 24.12 以上版本，CodexHost 也支持 Node.js 2
 
 修改 AICode 的 `src/plugins/acp/turn.ts`、`history.ts`、`index.ts`，提供完整用量、历史累计值和可选的轮次检查。`docs/acp.md` 和根目录 `README.md` 记录协议与接入入口。AICode 内核、CodexHost 源码和预装清单未改动。
 
-## 验证记录
+## 0.3.0 验证记录
+
+Windows 本地使用实际 ACP 子进程、CodexHost 插件加载器、审批协议转换和回环模型。只读模式未暴露写入和搜索，强行提交写入也未修改磁盘。两次普通文件写入共享一次会话授权。逐次确认模式下拒绝后重复同一请求，只有一次审批。复开保留四轮历史，分支保留指定的一轮，回滚派生前三轮。模型与推理档位的请求值已核对。Windows 发行版使用独立数据目录，`harness inspect aicode` 已返回 `ready`，列出了三种权限模式、两个离线模型、推理选项和同工作区历史能力。未验证真实网关的档位支持和原生窗口交互。
+
+## 早期版本验证记录
 
 | 层次 | 命令或方式 | 结果 |
 |---|---|---|

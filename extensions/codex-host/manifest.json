@@ -3,7 +3,7 @@
   "adapterApiVersion": 1,
   "id": "aicode",
   "name": "AICode",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "entry": "./plugin.mjs",
   "launchCommand": true,
   "iconStyle": {
@@ -34,7 +34,7 @@
     }
   },
   "notice": {
-    "en": "Choose approval scope from the Allow menu. Use /permissions reset to revoke grants. Shell disabled. History saved locally.",
-    "zh-CN": "允许按钮旁可选授权范围。发送 /permissions reset 可撤销授权。未开启 Shell，会话保存在本机。"
+    "en": "Choose read-only, saved approvals or ask every time. Temporary approvals expire on reconnect. Shell disabled. History stored locally.",
+    "zh-CN": "可选只读、按授权执行或逐次确认。临时授权重连失效，使用 /permissions 管理。未开启 Shell，会话保存在本机。"
   }
 }

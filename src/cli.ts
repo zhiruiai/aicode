@@ -63,7 +63,10 @@ async function main() {
     ? await (await import('./cli/setup.ts')).terminalModel(v.setup)
     : undefined
   const selection = selector ?? (v.rpc ? switchableModelFromEnv() : undefined)
-  const model = selection?.model ?? modelFromEnv()
+  const editorModels = v['acp-models']
+    ? (await import('./plugins/acp/models.ts')).acpModels()
+    : undefined
+  const model = editorModels?.model ?? selection?.model ?? modelFromEnv()
   const fixed = selection ? undefined : modelInfo()
   const learn = !v['no-learn'] && !!(v.exec || v.verify || v.sandbox || v.allow)
   const mcp = await Promise.all(
@@ -92,6 +95,7 @@ async function main() {
     ? (await import('./plugins/acp/index.ts')).acp({
         root,
         persistent: v['acp-history'],
+        models: editorModels,
         ignoreMcp: v['acp-ignore-mcp'],
         terminal: v['acp-terminal'],
         files: v['acp-files'],

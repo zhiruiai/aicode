@@ -25,6 +25,18 @@ export function history(ctx: Context, cwd: string) {
     create(id: string) {
       create.run(id, cwd)
     },
+    fork(source: string, target: string, revision?: number, beforeLastTurn = false) {
+      const latest = ctx.sessions.revision(source)
+      if ((revision !== undefined && revision > latest) || (beforeLastTurn && !latest)) return
+      const register = () => {
+        create.run(target, cwd)
+      }
+      // Empty ACP sessions have no session-store node until their first committed turn.
+      if (latest)
+        ctx.sessions.fork(source, target, revision, beforeLastTurn ? 'before' : undefined, register)
+      else register()
+      return ctx.sessions.revision(target)
+    },
     has: (id: string) => !!lookup.get(cwd, id),
     rename(id: string, text: string) {
       const title = historyMask(mask)(text).replace(/\s+/g, ' ').trim()

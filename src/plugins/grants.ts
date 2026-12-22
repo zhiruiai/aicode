@@ -5,6 +5,18 @@ import { components } from './workspace/files.ts'
 import { checkedDirectory, optional, read, workspaceSettings } from './workspace/settings.ts'
 
 export type Scope = 'files' | 'search' | `argv:${string}`
+export const permissionModes = {
+  currentModeId: 'default',
+  availableModes: [
+    { id: 'default', name: '按授权执行', description: '使用已明确授予的权限，其余操作先询问。' },
+    {
+      id: 'read-only',
+      name: '只读',
+      description: '只开放无需审批的读取工具，不修改文件、不执行命令。',
+    },
+    { id: 'ask', name: '逐次确认', description: '忽略已记住的授权，每次单独询问。' },
+  ],
+}
 const scopeName = (scope: Scope): string =>
   scope === 'files'
     ? '新建和编辑普通文件'
@@ -65,15 +77,26 @@ async function policy(root: string, account: string, commands: readonly string[]
   // Each live session owns its own grants. Workspace revocation is visible across processes.
   return () => {
     const session = new Set<Scope>()
+    let mode = permissionModes.availableModes[0]!
     return {
+      get mode() {
+        return mode.id
+      },
+      setMode(id: string) {
+        const next = permissionModes.availableModes.find((item) => item.id === id)
+        if (!next) return false
+        mode = next
+        return true
+      },
       command,
-      choices,
+      choices: (scope: Scope) => (mode.id === 'default' ? choices(scope) : []),
       commandChoices: () =>
         [...allowed].flatMap(([key, argv]) =>
           choices(`argv:${key}`, '执行 ' + commandPreview(argv)),
         ),
       clear: () => session.clear(),
       async permits(scope: Scope) {
+        if (mode.id !== 'default') return false
         if (!session.has(scope) && scope !== 'files') return false
         await checkRoot()
         return session.has(scope) || (scope === 'files' && !!(await trusted()))
@@ -95,7 +118,8 @@ async function policy(root: string, account: string, commands: readonly string[]
           current.push(session.size - current.length + ' 条白名单命令')
         const files = await trusted()
         return [
-          '本次会话免确认：' + (current.join('、') || '无'),
+          '当前模式：' + mode.name + '。' + mode.description,
+          '已记录的临时授权（重连失效）：' + (current.join('、') || '无'),
           '当前工作区：' +
             (files === undefined
               ? '授权记录不可用，按次确认'

@@ -21,6 +21,7 @@ export const help = `aicode [options] [task]    Omit task for interactive use or
   --desktop           Launch the local UI in a dedicated browser app window
   --acp               Serve ACP editor requests over stdio (temporary sessions)
   --acp-history       Persist ACP sessions separately for list/load/resume (requires --acp)
+  --acp-models        Select configured models and thinking levels in ACP or list with --doctor
   --acp-grants        Offer explicit session grants and workspace file trust (requires --acp)
   --acp-ignore-mcp    Discard client-supplied MCP servers instead of rejecting the session
   --acp-terminal      Run commands via the editor terminal (requires --acp --exec)
@@ -42,9 +43,10 @@ export const help = `aicode [options] [task]    Omit task for interactive use or
   --task-notes        Include redacted checkpoints and failed checks in drafts (implies --tasks)
   --recall            Retain and recall masked tool details in this session (plaintext)
   --team              Enable parallel workers in disposable workspace copies
-  -t, --tools LIST    Limit tools to comma-separated names or * patterns
-  --exclude-tools LIST  Remove matching tools after selection
-  --no-tools          Disable all tool calls
+  -t, --tools LIST    Allow names or * patterns, or adjust defaults with +name,-name
+  -xt, --exclude-tools LIST  Remove matching tools after selection
+  -nbt, --no-builtin-tools   Start with only plugin and MCP tools
+  -nt, --no-tools     Disable all tool calls
   --write             Enable create and edit tools
   --snapshots         Store change history for file tools (plaintext)
   --history           List recorded changes and exit
@@ -93,7 +95,20 @@ export function parse() {
   const flag = { type: 'boolean' } as const
   const value = { type: 'string' } as const
   const repeated = { ...value, multiple: true } as const
+  // parseArgs takes single-letter aliases and treats a leading -name as another flag.
+  const args = process.argv.slice(2)
+  for (let i = 0; i < args.length && args[i] !== '--'; i++) {
+    const arg = args[i]!
+    if (arg === '-nt') args[i] = '--no-tools'
+    else if (arg === '-nbt') args[i] = '--no-builtin-tools'
+    else if (arg === '-xt') args[i] = '--exclude-tools'
+    else if ((args[i - 1] === '--tools' || args[i - 1] === '-t') && /^-\w./.test(arg)) {
+      args.splice(i - 1, 2, '--tools=' + arg)
+      i--
+    }
+  }
   const { values: v, positionals } = parseArgs({
+    args,
     allowPositionals: true,
     options: {
       help: { ...flag, short: 'h' },
@@ -106,6 +121,7 @@ export function parse() {
       rpc: flag,
       acp: flag,
       'acp-history': flag,
+      'acp-models': flag,
       'acp-grants': flag,
       'acp-ignore-mcp': flag,
       'acp-terminal': flag,
@@ -134,6 +150,7 @@ export function parse() {
       team: flag,
       tools: { ...value, short: 't' },
       'exclude-tools': value,
+      'no-builtin-tools': flag,
       'no-tools': flag,
       code: flag,
       snapshots: flag,
@@ -185,25 +202,53 @@ export function workspace(dir = process.cwd()) {
 
 export type Flags = ReturnType<typeof parse>['v']
 
+// Plugins can reuse the name of an optional tool when its provider is absent.
+function builtinNames(v: Flags) {
+  const names = ['checkpoint', 'list', 'search', 'read', 'write', 'edit']
+  if (v.exec || v.allow || v.sandbox !== undefined) names.push('run')
+  if (v.processes || v['session-processes'] || v.pty !== undefined)
+    names.push('processLog', 'manageProcess')
+  if (v.code || v['repo-map'] || v['check-code'] || v['test-first'] || v.contract) {
+    names.push('code')
+    if (v.write) names.push('rename')
+    if (v['test-first']) names.push('type_cases')
+  }
+  if (v.tasks || v['task-notes']) names.push('plan')
+  if (v.recall) names.push('recall')
+  if (v.team) names.push('delegate')
+  if (v.skills) names.push('skill')
+  if (v.lsp) names.push('lsp')
+  if (v['acp-files']) names.push('readBuffer', 'writeBuffer')
+  return names
+}
+
 export function toolFilter(v: Flags) {
   if (v['no-tools']) {
-    if (v.tools !== undefined || v['exclude-tools'] !== undefined)
-      throw Error('--no-tools cannot be combined with tool lists')
+    if (v.tools !== undefined || v['exclude-tools'] !== undefined || v['no-builtin-tools'])
+      throw Error('--no-tools cannot be combined with other tool selection options')
     return () => false
   }
-  function patterns(list?: string) {
-    return list?.split(',').map((item) => {
-      const pattern = item.trim()
-      if (!/^[a-zA-Z0-9_*-]{1,128}$/.test(pattern)) throw Error('Invalid tool pattern')
-      return pattern
-    })
+  const split = (list?: string) => list?.split(',').map((item) => item.trim())
+  let include = split(v.tools)
+  const exclude = split(v['exclude-tools'])
+  if (!include && !exclude && !v['no-builtin-tools']) return
+  const changes = new Map<string, boolean>()
+  if (v['no-builtin-tools']) for (const name of builtinNames(v)) changes.set(name, false)
+  if (include?.some((entry) => /^[+-]/.test(entry))) {
+    for (const entry of include) {
+      if (!/^[+-]\w[\w-]{0,63}$/.test(entry))
+        throw Error('Use only exact +name and -name entries when adjusting --tools')
+      changes.set(entry.slice(1), entry[0] === '+')
+    }
+    include = undefined
   }
-  const include = patterns(v.tools)
-  const exclude = patterns(v['exclude-tools'])
-  if (!include && !exclude) return
+  for (const pattern of [...(include ?? []), ...(exclude ?? [])])
+    if (!/^[\w*-]{1,128}$/.test(pattern)) throw Error('Invalid tool pattern')
   return (name: string) => {
     const matches = (pattern: string) => posix.matchesGlob(name, pattern)
-    return (!include || include.some(matches)) && !exclude?.some(matches)
+    if (exclude?.some(matches)) return false
+    if (include) return include.some(matches)
+    return changes.get(name) ?? true
   }
 }
 

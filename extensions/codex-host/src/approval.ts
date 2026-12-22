@@ -29,11 +29,24 @@ function file(path: string, text: string, create: boolean) {
   })
 }
 
-export function approvalDetails(tool: string | null | undefined, raw: unknown) {
+export function approvalDetails(tool: string | null | undefined, raw: unknown, remember: boolean) {
   const input = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
-  const { path, content, whole, new: next, query, line, column } = input
+  const { path, query } = input
   if (tool === 'web_search' && typeof query === 'string')
-    return details('联网搜索 · 允许后将以下关键词发送至 Exa', query)
+    return details(
+      remember
+        ? '搜索 · 允许本次会话后，重连前的搜索词将直接发给 Exa'
+        : '联网搜索 · 本次关键词发送至 Exa',
+      query,
+    )
+  const result = preview(tool, input)
+  if (remember && typeof path === 'string')
+    result.title = '记住授权涵盖普通文件新建及覆盖 · ' + result.title
+  return result
+}
+
+function preview(tool: string | null | undefined, input: Record<string, unknown>) {
+  const { path, content, whole, new: next, query, line, column } = input
   if (typeof path === 'string') {
     if (tool === 'write' && typeof content === 'string') return file(path, content, true)
     if (tool === 'edit') {
@@ -71,5 +84,5 @@ export function approvalDetails(tool: string | null | undefined, raw: unknown) {
         '新名称 ' + query + '（可能涉及多个文件）',
       )
   }
-  return details(tool ?? 'AICode', JSON.stringify(raw) ?? '')
+  return details(tool ?? 'AICode', JSON.stringify(input))
 }

@@ -21,7 +21,7 @@
 交付包有两个版本。标准包通过 npm 解析依赖，离线包包含锁定版本的运行依赖和 TypeScript。两者都需要 Node.js。下面的示例在放有离线包的空目录运行。校验、标准包安装、升级与回退见[交付指南](docs/release.md)。
 
 ```powershell
-npm.cmd install --offline --ignore-scripts --no-audit --no-fund .\aicode-harness-0.2.0-rc.28-offline.tgz
+npm.cmd install --offline --ignore-scripts --no-audit --no-fund .\aicode-harness-0.2.0-rc.29-offline.tgz
 .\node_modules\.bin\aicode.cmd --version
 # 首次打开可以使用本次会话的交互式配置
 .\node_modules\.bin\aicode.cmd --setup --root D:\project --check-code --tasks --write --snapshots --session main
@@ -47,11 +47,14 @@ npm.cmd start -- --help
 
 ```powershell
 node dist/cli.js --tools list,read,search -p "找出入口文件，说明会话在哪里保存"
+node dist/cli.js --no-builtin-tools --tools +read -p "概括 README.md 的安装步骤"
 git diff | node dist/cli.js --no-tools -p "检查这份差异中会导致用户数据丢失的改动"
 node dist/cli.js --session review "阅读最近修改的模块"
 node dist/cli.js -c "接着列出需要人工确认的风险"
 node dist/cli.js -r
 ```
+
+`--tools`（`-t`）可用名称或 `*` 模式限定全部工具，包括插件和 MCP。也可以用 `--tools -search,-list` 调整默认选择。增减列表只能写精确的 `+名称` 或 `-名称`，按顺序生效。`--no-builtin-tools`（`-nbt`）默认只保留插件和 MCP 工具，可用 `+名称` 加回内置工具。`--exclude-tools`（`-xt`）最后排除匹配项，`--no-tools`（`-nt`）单独使用。筛选不会授予写入或执行权限。
 
 请先确认差异内容可以发给模型。想在独立窗口查看本地 ACP 连接，可运行 `node examples/acp-reader/server.mjs --desktop`。这个只读示例随源码提供，默认离线。
 

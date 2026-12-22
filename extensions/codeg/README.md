@@ -23,7 +23,7 @@ codeg-cli agents --json
 
 - Codeg 启动一个 Node 入口，扩展只从 `AICODE_CLI` 加载本机程序。请勿将它指向不可信工作区。扩展设置的 `NODE_OPTIONS=--preserve-symlinks-main` 用于兼容 Windows 下 Codeg 生成的长路径，仅作用于代理进程及其子进程。
 - 启用文件写入审批、快照、代码检查、任务和 ACP 历史。未开启任意命令执行。Codeg 与 AICode 会各自保存本地会话，可能包含源码。请在可信设备使用。
-- 扩展 0.2.0 需要支持 `--acp-grants` 的 AICode。仅在客户端明确显示授权范围时选择记住授权。发送 `/permissions` 查看、`/permissions reset` 清除当前会话授权和工作区文件信任。
+- 扩展 0.3.0 需要支持 `--acp-models` 与 `--acp-grants` 的 AICode（rc.29 起）。选择器是否可见取决于 Codeg 对 ACP `configOptions` 的支持。仅在客户端明确显示授权范围时选择记住授权。发送 `/permissions` 查看、`/permissions reset` 清除当前会话授权和工作区文件信任。
 - 扩展忽略客户端传入的 MCP 服务，包括 Codeg 的伴随服务。依赖它的跨代理委派等功能不可用。旧版 AICode 若不识别此选项，请先更新构建。
 - Codeg 0.56.0 的扩展功能仍在试验阶段。若设置中的通用预检提示找不到 `ext~…`，先检查 `codeg-cli agents --json` 中的 `custom:ext~zhiruiai.aicode~aicode` 并实际新建会话。不要按这个内部 ID 安装第三方命令。
 

@@ -6,6 +6,8 @@
 
 `--tools list,read,search` 限定工具，`--exclude-tools "mcp*"` 在筛选后排除名称匹配的工具。名称区分大小写，可以使用 `*` 通配符。白名单作用于全部工具，包括扩展、MCP 和委派任务。`--no-tools` 单独使用。SDK 可传入 `selectTool(name)`。工具说明和实际调用共用同一个过滤条件，筛选不会授予额外权限。`--test-first` 必须保留 `type_cases`。
 
+增减式 `--tools "+read,-write,-edit"` 在默认集合上调整。`--no-builtin-tools`（`-nbt`）保留扩展和 MCP 工具，可用 `--tools +read` 加回内建读取。`-xt` 最后排除，`-nt` 关闭全部工具且单独使用。增减项按顺序取最后一次设置，只接受精确名称。
+
 上述选项只控制模型工具。显式启用的项目说明、文件聚焦、验证命令和宿主插件依然可以运行。处理外部文本时应按需启用这些选项。
 
 ```powershell

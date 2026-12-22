@@ -61,6 +61,7 @@ export function turn(
   permissionTimeoutMs: number,
   cwd: string,
   grants?: Grants,
+  activateModel?: () => string,
 ) {
   const controller = new AbortController()
   const signal = AbortSignal.any([stop, controller.signal])
@@ -68,6 +69,7 @@ export function turn(
   // Provider call IDs may recur in later steps. ACP IDs must be unique across the session.
   const calls = new Map<string, { call: ToolCall; toolCallId: string }>()
   const pending = new Map<string, (value: unknown) => void>()
+  const refused = new Set<string>()
   let ticket: { toolCallId: string; guard: AbortSignal; name: string; args: string } | undefined
   function consume(name: string, guard: AbortSignal, args: readonly string[]) {
     const approval = ticket
@@ -94,7 +96,8 @@ export function turn(
     if (guard.aborted || stop.aborted) return
     const id = randomUUID()
     const packet = { jsonrpc: '2.0', id, method, params: { sessionId, ...params } }
-    if (Buffer.byteLength(JSON.stringify(packet)) > maxBytes) return
+    if (Buffer.byteLength(JSON.stringify(packet)) > maxBytes)
+      throw Error('Request exceeds the ACP frame limit. Split it into smaller operations.')
     const choice = Promise.withResolvers<unknown>()
     pending.set(id, choice.resolve)
     let grace: NodeJS.Timeout | undefined
@@ -138,6 +141,7 @@ export function turn(
       return request('fs/write_text_file', { path, content }, timeout)
     },
     async approve(call: Readonly<ToolCall>, guard: AbortSignal) {
+      if (grants?.mode === 'read-only') return false
       const current = calls.get(call.id)
       if (
         !current ||
@@ -173,6 +177,8 @@ export function turn(
           : grants && (call.name === 'write' || call.name === 'edit')
             ? fileScope(input?.path)
             : undefined
+      const action = call.name + '\n' + text
+      if (refused.has(action)) throw Error('Already declined this turn. Do not retry.')
       if (!scope || !grants || !(await grants.permits(scope))) {
         const choices = scope && grants ? grants.choices(scope) : []
         const options = [
@@ -182,11 +188,14 @@ export function turn(
         const timeout = AbortSignal.any([guard, signal, AbortSignal.timeout(permissionTimeoutMs)])
         const choice = await request('session/request_permission', { toolCall, options }, timeout)
         const selected = selection.safeParse(choice).data?.outcome.optionId
-        if (timeout.aborted) return false
-        if (selected !== 'allow-once') {
+        if (timeout.aborted || selected !== 'allow-once') {
+          refused.add(action)
+          if (timeout.aborted) throw Error('Approval timed out or cancelled. Do not retry.')
+          if (selected === 'reject-once') return false
           const grant = choices.find((option) => option.id === selected)
-          if (!grants || !grant) return false
+          if (!grants || !grant) throw Error('No valid client approval. Do not retry.')
           await grants.grant(grant, timeout)
+          refused.delete(action)
         }
       }
       if (signal.aborted || guard.aborted) return false
@@ -299,8 +308,20 @@ export function turn(
           update(toolEnd(current.toolCallId, result.ok))
         }),
       ]
+      if (grants?.mode === 'read-only')
+        release.push(
+          ctx.on('tool/deny', (tool) =>
+            tool.access !== 'read' || tool.requiresApproval ? true : undefined,
+          ),
+        )
       try {
-        const result = await ctx.agent.run(prompt, { session: sessionId, signal, images, audio })
+        const result = await ctx.agent.run(prompt, {
+          session: sessionId,
+          modelName: activateModel?.(),
+          signal,
+          images,
+          audio,
+        })
         if (!streamed) output(result.answer)
         output()
         return {

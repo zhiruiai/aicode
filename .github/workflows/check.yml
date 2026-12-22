@@ -5,6 +5,29 @@ permissions:
   contents: read
 
 jobs:
+  codex-host:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: BytePioneer-AI/codex-host
+          ref: e3e839e30049d8d951b52976da3053c87b9fcf77
+          path: host
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: host/package-lock.json
+      - run: npm ci --prefix host --ignore-scripts
+      - run: node extensions/codex-host/build.mjs host
+      - run: npm exec -- vitest run --config tests/vitest.config.js packages/adapters/acp/test
+        working-directory: host
+
   check:
     strategy:
       fail-fast: false
