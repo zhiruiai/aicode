@@ -1,6 +1,15 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { constants, type Stats } from 'node:fs'
-import { link, lstat, mkdir, open, realpath, rename, unlink } from 'node:fs/promises'
+import {
+  type FileHandle,
+  link,
+  lstat,
+  mkdir,
+  open,
+  realpath,
+  rename,
+  unlink,
+} from 'node:fs/promises'
 import { basename, dirname, join, relative } from 'node:path'
 import { type FileApproval, type Replacement, review } from './approval.ts'
 
@@ -104,7 +113,7 @@ export interface Journal {
     target: string
     stage: string
     stat: Stats
-  }): (status: 'applied' | 'cancelled' | 'pending') => void
+  }): (status: 'applied' | 'cancelled' | 'pending', published?: Stats) => void
 }
 
 // Atomic replacement succeeded, but the durable intent may still be pending.
@@ -194,6 +203,29 @@ export async function commit(
   }
 }
 
+// Once exclusively reserved, finish even if the turn is cancelled. Closing the
+// handle may finalize mtime, so record the verified destination, not the stage.
+async function completeCreate(
+  file: string,
+  target: FileHandle,
+  content: string,
+  hash: string,
+  sync: boolean,
+) {
+  let written: Stats
+  try {
+    await target.writeFile(content)
+    if (sync) await target.sync()
+    written = await target.stat()
+  } finally {
+    await target.close()
+  }
+  const current = await snapshot(file, AbortSignal.any([]))
+  if (written.dev !== current.stat.dev || written.ino !== current.stat.ino || current.hash !== hash)
+    throw new Error('File changed during creation')
+  return current.stat
+}
+
 async function publish(
   root: string,
   file: string,
@@ -207,7 +239,8 @@ async function publish(
   const hash = digest(content)
   const temp = join(dirname(file), `.aicode-${randomUUID()}.tmp`)
   const handle = await open(temp, 'wx', 0o600)
-  let published = false
+  let status: 'cancelled' | 'pending' | 'applied' = 'cancelled'
+  let created: Stats | undefined
   let stage: Stats
   let finish: ReturnType<Journal['begin']> | undefined
   try {
@@ -231,29 +264,45 @@ async function publish(
         stage: basename(temp),
         stat: stage,
       })
-    if (before) {
-      signal.throwIfAborted()
-      await rename(temp, file)
-    } else {
-      // Publishing via link is atomic and fails if the destination already exists.
-      signal.throwIfAborted()
-      await link(temp, file)
+    signal.throwIfAborted()
+    if (before) await rename(temp, file)
+    else {
+      // A hard link publishes the complete file without replacing an existing path.
+      try {
+        await link(temp, file)
+      } catch (error) {
+        // Some Windows document folders reject links even between two regular files.
+        const code = (error as NodeJS.ErrnoException).code
+        if (
+          code !== 'ENOTSUP' &&
+          code !== 'EOPNOTSUPP' &&
+          code !== 'ENOSYS' &&
+          !(process.platform === 'win32' && (code === 'EISDIR' || code === 'EPERM'))
+        )
+          throw error
+        await resolvePath(root, path, signal, true)
+        signal.throwIfAborted()
+        const target = await open(file, 'wx', 0o600)
+        // Never remove an unverified destination on a partial write.
+        status = 'pending'
+        created = await completeCreate(file, target, content, hash, !!journal)
+      }
     }
-    published = true
+    status = 'applied'
   } finally {
     let cleaned = false
     try {
-      if (!published || !before) await unlink(temp)
+      if (!before || status !== 'applied') await unlink(temp)
       cleaned = true
     } finally {
-      if (!cleaned) finish?.('pending')
-      else if (!published) finish?.('cancelled')
+      if (!cleaned) finish?.('pending', created)
+      else if (status !== 'applied') finish?.(status)
     }
   }
   try {
-    finish?.('applied')
+    finish?.('applied', created)
   } catch (cause) {
     throw new SnapshotCommitError('File published. Run --recover before undo.', { cause })
   }
-  return { file, stat: stage, version: shortVersion(hash) }
+  return { file, stat: created ?? stage, version: shortVersion(hash) }
 }

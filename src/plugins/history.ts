@@ -134,8 +134,15 @@ export function history(directory: string): Plugin {
             process.pid,
           )
           active.add(root)
-          return (result) => {
+          return (result, published) => {
             active.delete(root)
+            // An exclusive create has its own inode. Persist it before acknowledging
+            // the snapshot so recovery can still verify a failed acknowledgement.
+            if (published)
+              db.prepare("UPDATE snapshots SET identity=? WHERE id=? AND status='pending'").run(
+                identity(published),
+                id,
+              )
             if (result === 'cancelled') discard.run(id)
             else status.run(result, id, 'pending')
           }
