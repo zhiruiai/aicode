@@ -57,6 +57,8 @@ AICode 实现了 [Agent Client Protocol v1](https://agentclientprotocol.com/prot
 
 当 `stopReason` 为 `max_tokens` 时，可通过响应的 `_meta["aicode/limit"]` 区分单次输出截断（`output`）、模型上下文超限（`context`）和任务总预算耗尽（`budget`）。截断时，`_meta["aicode/outputTokens"]` 只记录服务端报告的最后一次请求输出量。客户端应保留失败状态，不自动重发整轮请求。
 
+触及本地任务预算时，`_meta["aicode/budget"]` 提供已用值 `used`、上限 `limit` 和是否包含估算 `estimated`。当下一次输入已放不下时，已用值可能低于上限。每次请求都计入输入与输出，估算值不能当作服务商的账单。
+
 如需[停止当前轮次](https://agentclientprotocol.com/protocol/v1/prompt-turn)，发送不带 `id` 的通知。原提示请求会收到 `stopReason: "cancelled"`。已完成的文件或进程操作不会自动回滚。
 
 ```json
@@ -107,6 +109,8 @@ AICode 实现了 [Agent Client Protocol v1](https://agentclientprotocol.com/prot
 同时开启 `--tasks` 和 `--acp-history` 后，`session/load`、`session/resume` 以及被取消或超限的提示可通过 `_meta["aicode/taskDraft"]` 返回 `true`。请求出错时检查 `error.data["aicode/taskDraft"]`。加载只读取状态，不会继续执行。
 
 在同一会话发送 `/resume-task`，也可以追加要求，例如 `/resume-task 只检查已改的文件`。每个会话只保留一份草稿，发送新的普通任务会替换它。没有可恢复的草稿时返回 `-32005`。原来的图片或音频需要重附。恢复时先核对待确认的文件和外部操作，尤其是命令与 MCP 的副作用。手动核对快照时给 `--history`、`--recover` 或 `--undo` 加上 `--acp-history`，并指定原工作区及会话。
+
+对于仍有草稿的会话，单独的一段纯文本“继续”“继续吧”“继续上次任务”、`continue` 或 `resume` 也可恢复。没有草稿时，这些文字仍作为普通消息处理。带有额外要求或附件时请使用显式的 `/resume-task`。若旧版已用新消息覆盖原草稿，需要重新发送原始需求。
 
 ## 会话设置与分支
 
