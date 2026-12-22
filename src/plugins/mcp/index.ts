@@ -9,22 +9,26 @@ import { RpcError, type ServerMessage, stdioConfig } from '../stdio.ts'
 import { stdio } from './stdio.ts'
 import { httpConfig, streamable } from './http.ts'
 import { account, validToken, type Credential, type OAuth } from './oauth.ts'
+import { exposeResources, resourceScope, serverName } from './resources.ts'
 
 function qualify(server: string, name: string) {
   return `mcp__${server}__${name.replaceAll('.', '_')}`
 }
 
 const fields = {
-  name: z.string().regex(/^[\w-]+$/),
+  name: serverName,
   shareRoot: z.boolean().optional(),
+  resources: resourceScope.optional(),
   tools: z
     .array(z.string().regex(/^[\w.-]+$/))
-    .min(1)
-    .max(128),
+    .max(128)
+    .default([]),
 }
 export const mcpConfig = z
   .union([stdioConfig.extend(fields), httpConfig.extend(fields)])
-  .superRefine(({ name, tools }, ctx) => {
+  .superRefine(({ name, tools, resources }, ctx) => {
+    if (!tools.length && !resources)
+      ctx.addIssue({ code: 'custom', message: 'Select MCP tools or resources' })
     const qualified = new Set<string>()
     for (const tool of tools) {
       const label = qualify(name, tool)
@@ -38,7 +42,7 @@ export const mcpConfig = z
       qualified.add(label)
     }
   })
-export type McpServer = z.infer<typeof mcpConfig>
+export type McpServer = z.input<typeof mcpConfig>
 export type McpOptions = McpServer & { root: string }
 type Client = ReturnType<typeof stdio> | ReturnType<typeof streamable>
 
@@ -50,7 +54,10 @@ const metadata = {
   'io.modelcontextprotocol/clientInfo': clientInfo,
 }
 const server = z.object({
-  capabilities: z.object({ tools: z.object({ listChanged: z.boolean().optional() }) }),
+  capabilities: z.object({
+    tools: z.object({ listChanged: z.boolean().optional() }).optional(),
+    resources: z.object({}).optional(),
+  }),
 })
 
 async function initialize(client: Client, shareRoot: boolean | undefined, signal?: AbortSignal) {
@@ -68,7 +75,7 @@ async function initialize(client: Client, shareRoot: boolean | undefined, signal
     .parse(hello)
   if ('initialized' in client) await client.initialized(info.protocolVersion, signal)
   else client.send({ method: 'notifications/initialized' })
-  return { _meta: undefined, listChanged: info.capabilities.tools.listChanged }
+  return { _meta: undefined, capabilities: info.capabilities }
 }
 
 async function negotiate(client: Client, shareRoot: boolean | undefined, signal?: AbortSignal) {
@@ -88,7 +95,7 @@ async function negotiate(client: Client, shareRoot: boolean | undefined, signal?
   }
   const info = server.extend({ supportedVersions: z.array(z.string()) }).parse(discovery)
   if (!info.supportedVersions.includes(version)) throw new Error('Unsupported MCP protocol version')
-  return { _meta: metadata, listChanged: info.capabilities.tools.listChanged }
+  return { _meta: metadata, capabilities: info.capabilities }
 }
 
 const page = z.object({
@@ -123,7 +130,8 @@ function readOutput(value: unknown) {
 export async function callPublicTool(url: string, name: string, args: object, signal: AbortSignal) {
   const client = streamable(httpConfig.parse({ url }))
   try {
-    await initialize(client, false, signal)
+    const { capabilities } = await initialize(client, false, signal)
+    if (!capabilities.tools) throw Error('Server does not offer MCP tools')
     return readOutput(await client.request('tools/call', { name, arguments: args }, signal))
   } finally {
     await client.close()
@@ -132,7 +140,7 @@ export async function callPublicTool(url: string, name: string, args: object, si
 
 async function discover(
   client: Client,
-  config: McpOptions,
+  config: z.output<typeof mcpConfig>,
   _meta?: typeof metadata,
   signal?: AbortSignal,
 ) {
@@ -192,6 +200,7 @@ declare module 'cordis' {
 export function mcp(input: McpOptions): Plugin {
   const { root, ...rest } = input
   const config = { ...mcpConfig.parse(rest), root: z.string().min(1).parse(root) }
+  const names = config.resources ? [...config.tools, '@resources'] : config.tools
   const remote = 'url' in config ? config : undefined
   const inject = ['policy', 'tools']
   return {
@@ -240,18 +249,44 @@ export function mcp(input: McpOptions): Plugin {
             for (const remove of visible.values()) remove()
             visible.clear()
           })
-          const { _meta, listChanged } = await negotiate(client, config.shareRoot, signal)
+          const { _meta, capabilities } = await negotiate(client, config.shareRoot, signal)
+          if (config.tools.length && !capabilities.tools)
+            throw Error('Server does not offer MCP tools')
+          if (config.resources && !capabilities.resources)
+            throw Error('Server does not offer MCP resources')
           // Roots are a legacy capability. The operator must explicitly share this path.
           if (config.shareRoot && !_meta) rootUri = pathToFileURL(root).href
           const tools = await discover(client, config, _meta, signal)
           signal?.throwIfAborted()
-          for (const name of config.tools) {
+          function expose(name: string) {
+            if (name === '@resources' && config.resources) {
+              const stop = new AbortController()
+              const remove = exposeResources(child.tools, config.name, {
+                scope: config.resources,
+                timeoutMs: config.timeoutMs,
+                request(method, params, signal) {
+                  requirePermission()
+                  return client.request(
+                    method,
+                    { _meta, ...params },
+                    AbortSignal.any([signal, stop.signal]),
+                  )
+                },
+              })
+              return () => {
+                stop.abort()
+                remove()
+              }
+            }
             const entry = tools.get(name)
             if (!entry) throw Error(`Missing MCP tool: ${name}`)
-            if (!hidden.has(name)) visible.set(name, child.tools.add(entry))
+            return child.tools.add(entry)
+          }
+          for (const name of names) {
+            if (!hidden.has(name)) visible.set(name, expose(name))
           }
           stale = false
-          watch = !!listChanged
+          watch = !!capabilities.tools?.listChanged && !!config.tools.length
           async function refresh() {
             try {
               requirePermission()
@@ -278,14 +313,14 @@ export function mcp(input: McpOptions): Plugin {
             }
           }
           toggle = (name) => {
-            const tool = tools.get(name)
-            if (!tool) throw Error('MCP tool unavailable')
             if (hidden.has(name)) {
-              visible.set(name, child.tools.add(tool))
+              visible.set(name, expose(name))
               hidden.delete(name)
               return true
             }
-            visible.get(name)?.()
+            const remove = visible.get(name)
+            if (!remove) throw Error('MCP tool unavailable')
+            remove()
             visible.delete(name)
             hidden.add(name)
             return false
@@ -342,7 +377,7 @@ export function mcp(input: McpOptions): Plugin {
       ctx.on('mcp/list', (servers) => {
         servers.push({
           name: config.name,
-          tools: [...config.tools],
+          tools: [...names],
           enabled: !!current,
           stale: !!current && stale,
           change,

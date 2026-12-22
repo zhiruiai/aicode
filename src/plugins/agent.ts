@@ -5,6 +5,7 @@ import {
   type ImageAttachment,
   type Message,
   type Model,
+  type ModelRetry,
   type Reply,
   type ToolCall,
   type Usage,
@@ -36,6 +37,9 @@ export interface Limits {
 }
 export interface RunOptions {
   session?: string
+  retry?: ModelRetry
+  /** Controls post-turn summaries only. The context window remains bounded. */
+  autoCompact?: boolean
   /** User-authored request without transient terminal output or other attachments. */
   recoveryPrompt?: string
   /** Model identity at dispatch, used only for local session accounting. */
@@ -82,6 +86,7 @@ declare module 'cordis' {
       },
     ): void
     'agent/steer'(signal: AbortSignal, update: string): void
+    'agent/calls'(signal: AbortSignal, reply: Readonly<Reply>): void
     'agent/hints'(signal: AbortSignal, hints: string[]): void
     'agent/start'(
       signal: AbortSignal,
@@ -231,6 +236,7 @@ async function loop(
           messages,
           tools: available,
           finalAnswerOnly,
+          retry: task.retry,
           signal,
           maxTokens,
           onText(text) {
@@ -331,6 +337,7 @@ async function loop(
     if (repeats >= 3) throw new Error('Loop stopped after repeated identical tool requests')
     previous = key
     view.reserve(reply)
+    ctx.emit('agent/calls', signal, reply)
     emit({ type: 'tools', names: reply.calls.map((c) => c.name) })
     const results = await ctx.tools.batch(reply.calls, signal, meter)
     if (results.some((r) => r.access === 'exec' || (r.ok && r.access === 'write'))) changed = true
@@ -447,7 +454,7 @@ export function agent(options: Limits = {}, defaultModel?: string): Plugin {
           try {
             const result = await task
             success = true
-            if (session && state) {
+            if (session && state && options.autoCompact !== false) {
               try {
                 afterTurn(
                   ctx,

@@ -18,18 +18,23 @@ export function historyMask(mask: (text: string) => string) {
   return (text: string) => maskCredentials(mask(printable(mask(text)))).toWellFormed()
 }
 
+/** Include named keys even after a provider has been disabled or removed from the list. */
+export function secretNames(env: NodeJS.ProcessEnv) {
+  return [
+    'AICODE_API_KEY',
+    'OPENROUTER_API_KEY',
+    'OPENAI_API_KEY',
+    'DEEPSEEK_API_KEY',
+    'ANTHROPIC_API_KEY',
+    'LLM_API_KEY',
+    'AICODE_GIST_TOKEN',
+    ...Object.keys(env).filter((name) => /^AICODE_[A-Z][A-Z0-9_]*_API_KEY$/i.test(name)),
+  ]
+}
+
 /** One filter per text stream. Hold only a suffix that might start a split key. */
 export function redactor(env: NodeJS.ProcessEnv = process.env, secrets?: ReadonlySet<string>) {
-  const keys = [
-    'AICODE',
-    'AICODE_LLAMA',
-    'OPENROUTER',
-    'OPENAI',
-    'DEEPSEEK',
-    'ANTHROPIC',
-    'LLM',
-  ].flatMap((provider) => env[provider + '_API_KEY'] || [])
-  if (env.AICODE_GIST_TOKEN) keys.push(env.AICODE_GIST_TOKEN)
+  const keys = secretNames(env).flatMap((name) => env[name] || [])
   const longestFirst = (a: string, b: string) => b.length - a.length
   keys.sort(longestFirst)
   const active = () =>

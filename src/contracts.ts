@@ -14,6 +14,7 @@ export interface ToolSpec {
 }
 
 export interface ToolContext {
+  id?: string
   signal: AbortSignal
   meter?: RunMeter
 }
@@ -22,6 +23,8 @@ export interface Tool extends ToolSpec {
   access: 'read' | 'write' | 'exec'
   /** Hide this tool without an approval handler. Ask before each call, even for reads. */
   requiresApproval?: boolean
+  /** Needs the original turn signal or its own model run. Excluded from nested reads. */
+  directOnly?: boolean
   execute(raw: unknown, context: ToolContext): Promise<string>
 }
 
@@ -32,7 +35,7 @@ export function toolParameters(schema: z.ZodObject) {
 
 // The model schema and runtime validator always come from the same definition.
 export function defineTool<S extends z.ZodObject>(
-  input: Pick<Tool, 'name' | 'description' | 'access' | 'requiresApproval'> & {
+  input: Pick<Tool, 'name' | 'description' | 'access' | 'requiresApproval' | 'directOnly'> & {
     schema: S
     run(args: z.output<S>, context: ToolContext): Promise<string> | string
   },
@@ -91,11 +94,23 @@ export type Message =
   | ({ role: 'assistant' } & Reply)
   | { role: 'tool'; id: string; content: string }
 
+/** Per-request control for transient transport failures before the response starts. */
+export interface ModelRetry {
+  enabled?: boolean
+  /** The abort callback cancels only this wait, never a subsequent request. */
+  onStart?(
+    info: { attempt: number; maxAttempts: number; delayMs: number; errorMessage: string },
+    abort: () => void,
+  ): void
+  onEnd?(info: { attempt: number; success: boolean; finalError?: string }): void
+}
+
 export interface ModelRequest {
   messages: readonly Message[]
   tools: readonly ToolSpec[]
   /** Tools on the last step describe prior calls only. Return an answer without new calls. */
   finalAnswerOnly?: boolean
+  retry?: ModelRetry
   signal: AbortSignal
   onText(chunk: string): void
   maxTokens: number

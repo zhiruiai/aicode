@@ -6,7 +6,7 @@
 |---|---|
 | Harness ID | `aicode` |
 | 原生接口与传输方式 | AICode ACP v1，独立 Node.js 子进程，stdio JSON-RPC |
-| 源码基线 | AICode 0.2.0-rc.29，CodexHost 0.53.0（`e3e839e`） |
+| 源码基线 | 插件 0.4.0，AICode 0.2.0-rc.30，CodexHost 0.53.0（`e3e839e`） |
 | 交付范围 | 独立用户插件。仅覆盖本地交互式 Thread。 |
 | 参考实现 | CodexHost 的 `@codexhost/adapter-acp` 负责 ACP 传输、回放和事件转换。WorkBuddy 提供自定义安装路径的接入示例。 |
 | 验证环境 | Windows，Node.js 24.18.0。本地联调结果见文末。 |
@@ -29,29 +29,30 @@ AICode 的 SDK 需要 Node.js 24.12 以上版本，CodexHost 也支持 Node.js 2
 | A8 | 持久身份 + resume | 必做 | P0 | 支持 | `src/plugin.ts`、`src/session.ts` | `history.ts`、`docs/acp.md`、Host `routing-replay.test.ts` | `--acp-history` 保留原生 `sessionId`，按工作区恢复可写会话 |
 | A9 | 错误与并发 | 必做 | P0 | 支持 | `src/session.ts` | `index.ts`、`test/acp.test.ts` | 单个会话一次执行一轮，拒绝并发请求 |
 | A10 | 关闭 | 必做 | P0 | 支持 | `src/plugin.ts`、`src/session.ts` | `test/acp.test.ts`、Host `process-lifecycle.test.ts` | 关闭会话、输出流和子进程 |
-| B1 | 切换 Model | 原生有则必做 | P1 | 支持 | `src/configuration.ts` | `models.ts`、`index.ts` | 启动模型和同服务商显式候选，拒绝目录外的名字 |
+| B1 | 切换模型 | 原生有则必做 | P1 | 支持 | `src/configuration.ts` | `models.ts`、`index.ts` | 仅启动模型和 `AICODE_MODELS` 中的候选项。跨供应商时所有 ID 均带供应商前缀 |
 | B2 | 切换 Thinking | 原生有则必做 | P1 | 支持 | `src/configuration.ts` | `models.ts` | 按模型显示支持的推理等级，等待 ACP 确认 |
-| B3 | 权限模式 | 原生有则必做 | P1 | 支持 | `src/session.ts` | `index.ts`、`turn.ts`、`src/plugins/grants.ts` | 按授权执行、只读、逐次确认，均不启用任意 Shell |
+| B3 | 权限模式 | 原生有则必做 | P1 | 支持 | `src/session.ts` | `index.ts`、`turn.ts`、`src/plugins/grants.ts` | 按授权执行、只读、逐次确认。只读模式禁止写入、联网搜索、委派和进程工具 |
 | B4 | 无人值守执行 | 必做（支持或明确拒绝） | P1 | 受限 | `src/plugin.ts` | `src/plugins/tools.ts`、`test/acp.test.ts` | 明确拒绝 `unattended-full-access` |
 | B5 | Fork | 原生有则必做 | P1 | 支持 | `src/session.ts` | `history.ts`、`index.ts` | 按检查点派生独立会话，临时授权不复制 |
-| B6 | 跨目录 Fork | 原生有则必做 | P2 | 不支持 | `src/plugin.ts` | `index.ts`、`history.ts` | 会话绑定工作区，仅允许在原目录派生 |
+| B6 | 跨工作区分支 | 原生有则必做 | P2 | 可选 | `src/plugin.ts`、`src/session.ts` | `src/cli/acp-fork.ts`、`index.ts` | `AICODE_FORK_ACROSS_CWD=1`。源会话须已打开，只复制截至指定检查点的问答正文 |
 | B7 | 回滚最后一轮 | 原生有则必做 | P1 | 支持 | `src/session.ts` | `history.ts`、`src/plugins/state.ts` | 复制至末轮之前，保留源会话。文件需另行撤销 |
 | B8 | 工具、命令、文件内容 | 原生有则必做 | P0 | 受限 | `src/session.ts` | `turn.ts`、`test/acp.test.ts`、Host `turn-output.test.ts` | 显示工具名称和执行状态 |
 | B9 | 审批 | 原生有则必做 | P0 | 支持 | `src/session.ts` | `turn.ts`、`test/acp.test.ts`、Host `interactions.test.ts` | `session/request_permission` 区分本次、临时和工作区文件授权，默认 120 秒超时拒绝 |
 | B10 | 提问 | 原生有则必做 | P0 | 不适用 | — | `turn.ts` | 未提供结构化提问请求 |
-| B11 | 原生 Subagent | 原生有则必做 | P2 | 不支持 | — | `turn.ts`、`history.ts` | 无子代理事件和独立子会话快照 |
+| B11 | 原生子任务进度 | 原生有则必做 | P2 | 可选 | `src/activity.ts`、`src/session.ts` | `turn.ts`、`src/plugins/team.ts` | `AICODE_TEAM=1`。通过 `subagentDelegation` 和 `subagents.replace` 展示状态，无独立子会话或对话回放 |
 | B12 | 自主 Turn | 原生有则必做 | P1 | 不适用 | — | `index.ts`、`turn.ts` | 仅在收到 `session/prompt` 后执行 |
 | B13 | 会话用量 | 原生有则必做 | P1 | 支持 | `src/transcript.ts`、`src/session.ts` | `turn.ts`、`history.ts`、下方两轮实测 | 累计输入、输出和缓存读取，恢复后使用原生历史值，缺失或估算时保留未知 |
 | B14 | 请求级计量 | 原生有则必做 | P2 | 不支持 | — | `turn.ts` | 无单次模型调用用量或费用事件 |
 | B15 | 接收委派 | 必做（验证项） | P1 | 受限 | `src/plugin.ts` | Host `harness-delegation-coordinator.test.ts`、`test/acp.test.ts` | 仅支持普通交互式会话，拒绝无人值守全权限 |
-| B16 | 向下委派 | 原生有则必做 | P2 | 不支持 | `src/plugin.ts` | `src/cli.ts`、`index.ts` | 未开启命令执行，忽略客户端 MCP 服务 |
+| B16 | 向其他 Harness 委派 | 原生有则必做 | P2 | 不支持 | `src/plugin.ts` | `src/plugins/team.ts` | `delegate` 仅调度 AICode 内部子任务。忽略客户端附带的 MCP 服务 |
+| B17 | 会话后台进程 | 可选 | P2 | 可选 | `src/activity.ts`、`src/session.ts` | `index.ts`、`src/plugins/processes.ts` | `AICODE_SESSION_PROCESSES=1`。跨轮次作业通过 `item.detached` 留在原轮次，支持查询运行状态和停止全部作业 |
 | C1 | 展示元数据 | 必做 | P1 | 支持 | `manifest.json` | Host `harness-plugins.test.ts` | 由 Host 根据清单展示名称和说明 |
 | C2 | 手动安装指引 | 必做 | P1 | 支持 | `manifest.json` | Host `harness-plugins.test.ts` | 连接页提供手动安装指引 |
 | C3 | 版本检查与更新 | 必做 | P1 | 受限 | `src/plugin.ts` | `src/cli.ts`、Host `harness-installation-tasks.test.ts` | 检查本机 CLI 版本，更新需手动完成 |
 | C4 | 首次安装 | 可选 | P2 | 不支持 | — | `package.json` | 项目为私有 npm 包，无一键安装器 |
 | C5 | 自定义启动路径 | 条件必做 | P1 | 支持 | `manifest.json`、`src/plugin.ts` | Host `harness-plugin-loader.test.ts` | 指定安装目录或通过 `AICODE_CLI` 提供 `dist/cli.js` 绝对路径 |
 | C6 | 会话导入 | 可选 | P2 | 不支持 | — | `history.ts` | ACP 可列举会话，本版未实现 Host 外部会话导入 |
-| C7 | 全局用量统计 | 可选 | P2 | 不支持 | — | `history.ts` | ACP 回放不含用量统计 |
+| C7 | 全局用量统计 | 可选 | P2 | 不支持 | — | `history.ts` | 只提供当前会话的累计用量 |
 | C8 | 账号额度 | 可选 | P2 | 不支持 | — | `index.ts` | ACP 未提供账号及额度接口 |
 | D1 | Workspace / 构建 | 预装时必做 | P1 | 不适用 | `build.mjs` | 用户插件独立构建 | 无 Host Workspace 变更 |
 | D2 | 预装清单 | 预装时必做 | P1 | 不适用 | — | 用户插件独立启用 | 不写入预装名单 |
@@ -62,14 +63,25 @@ AICode 的 SDK 需要 Node.js 24.12 以上版本，CodexHost 也支持 Node.js 2
 ## 受限与已知缺口
 
 - **B4、B15、B16**　普通会话可逐次审批写入。插件拒绝无人值守全权限，也不向其他 Harness 派发任务。未验证跨机器委派。
+- **B6**　跨工作区分支默认关闭。源会话的工作区标识、会话 ID 和检查点须匹配。目标数据库以明文保存问答，脱敏后仍可能含敏感信息。省略附件、资源链接、工具记录、用量、摘要、标题和授权。目标会话使用独立 ID，文件和进程均不迁移。
 - **B8**　原生工具进度只含名称、类别与状态。审批请求另带本次参数。历史不包含原始工具输出、文件差异或内部推理。
 - **B9**　`src/approval.ts` 将简短说明与可选的 `subject.changes` 分开发送。原版显示说明，支持该字段的 Web 服务可以复用文件审批组件。搜索与写入默认按次确认，可单独记住会话选择。未决定时等待 120 秒后拒绝。
+- **B11、B17**　[启动示例](README.md#启用)显式关闭子任务和本机命令。子任务使用私有工作副本，进度事件不含提示词或报告。启用进程功能后，前台及后台命令都以当前用户权限运行。命令和进程控制只允许单次批准或拒绝，审批说明超过 500 个字符时拒绝。跨轮次作业最长 5 分钟，切换只读前须先停止。若宿主未转发 `stopBackgroundWork`，可通过 `manageProcess` 按编号停止。
 - **C3**　检查本机版本。升级时手动更新可信安装目录并重新构建 AICode。
-- **历史与隐私**　启用 `--acp-history` 后，AICode 在 `~/.aicode/` 下按工作区保存明文会话。历史加载不会执行旧工具，也不会复用审批。仅在可信设备使用。
+- **历史与隐私**　AICode 在 `~/.aicode/` 下按工作区保存明文会话。历史加载不会执行旧工具或恢复临时授权。当前工作区已保存的文件信任仍有效。切换供应商后，新服务可能收到会话历史。
 
 ## 插件外改动
 
-修改 AICode 的 `src/plugins/acp/turn.ts`、`history.ts`、`index.ts`，提供完整用量、历史累计值和可选的轮次检查。`docs/acp.md` 和根目录 `README.md` 记录协议与接入入口。AICode 内核、CodexHost 源码和预装清单未改动。
+AICode CLI 和 ACP 桥接器负责模型路由、历史迁移、子任务通知及后台进程生命周期。详见[模型接入](../../docs/models.md)、[ACP](../../docs/acp.md)、[并行分工](../../docs/team.md)和[后台进程](../../docs/processes.md)。无需修改 CodexHost 源码或预装清单。
+
+## 0.4.0 验证记录
+
+Windows 本地使用构建后的插件、实际 AICode 子进程、CodexHost 的 `CodexTurnProjector` 和回环模拟模型。五轮对话共处理 14 次模型请求、57 个 Host 事件。未连接真实供应商，未操作原生桌面窗口。
+
+- 在 `desk/org/code` 与 `lab/org/code` 间切换，分别命中两个预设端点。两名子任务均发出开始、状态更新和完成事件。
+- 另用两个临时工作区验证跨目录分支。关闭开关时请求被拒绝。开启后从已打开的源会话派生，新会话拥有独立 ID，保留指定轮次的问答正文，未带入工具记录和用量。
+- 单次批准启动跨轮次作业，下一轮拒绝输入后作业仍在运行。调用 `stopBackgroundWork` 后，完成事件归入原轮次，并确认系统进程退出。另行验证关闭插件也会结束作业。
+- 超长命令在审批前被拒绝。关闭功能或切换为只读后，模型均无法使用命令、进程和委派工具。未订阅进度的普通 ACP 客户端也须先停止跨轮次作业才能切换只读，关闭会话会清理作业。
 
 ## 0.3.0 验证记录
 

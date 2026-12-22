@@ -29,8 +29,31 @@ function file(path: string, text: string, create: boolean) {
   })
 }
 
+// Host clamps approval descriptions at 500 code points. Never approve a partial command.
+export function commandPreview(raw: unknown) {
+  return JSON.stringify(raw).replace(
+    /[\p{Cf}\u2028\u2029]/gu,
+    (c) => '\\u{' + c.codePointAt(0)!.toString(16) + '}',
+  )
+}
+
 export function approvalDetails(tool: string | null | undefined, raw: unknown, remember: boolean) {
   const input = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
+  if (tool === 'run' || tool === 'manageProcess') {
+    const title =
+      tool === 'manageProcess'
+        ? '控制本机进程'
+        : input.background === 'session'
+          ? '在本机运行命令 · 回答后仍可继续，最长 5 分钟'
+          : input.background === true
+            ? '在本机运行本轮后台命令'
+            : '在本机执行命令'
+    return {
+      title: title + ' · 具有当前用户权限',
+      description: commandPreview(input),
+      subject: { type: 'nativeAction' as const },
+    }
+  }
   const { path, query } = input
   if (tool === 'web_search' && typeof query === 'string')
     return details(

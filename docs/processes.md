@@ -34,6 +34,14 @@ node dist/cli.js --tui --root D:\project --exec --session-processes --session ma
 2. 成功提交回复后，下一轮可用 `processLog({})` 列出本轮可访问的编号和状态。使用实际编号读取日志、发送输入或停止进程。每次控制仍遵循启动时的授权方式。默认 60 秒，最长 300 秒，从启动开始计算，切换会话或继续提问均不重置计时。
 3. 进程只留在同一个 AICode 实例。重命名会话后可继续，分支、克隆或复用旧名称都不能接管。结束同一会话中的当前任务时，取消或失败也会停止该会话已接管的进程。切换到另一个会话时，原进程会继续运行至超时、被停止或实例释放。
 
+## 在 CodexHost 管理进程
+
+[CodexHost 插件](https://github.com/zhiruiai/aicode/blob/main/extensions/codex-host/README.md) 默认关闭本机命令执行。在可信项目中，可在启动 Host 的 PowerShell 中设置 `$env:AICODE_SESSION_PROCESSES = '1'` 后重启。该开关会启用 `--exec --session-processes`，覆盖前台命令、单轮后台命令和跨轮次后台命令。**所有获准的命令都有当前用户的系统权限。** 运行命令和通过 `manageProcess` 发送输入、关闭输入或停止进程都需逐次批准。审批框最多显示 500 个字符，超出显示范围的请求会被拒绝。不要在参数或输入中提供凭据。
+
+- 可以要求模型“在当前会话后台启动预览服务，让它在回答后继续运行”。批准时确认参数含 `"background":"session"`，检查实际程序、参数和超时。只有这种作业会在回答结束后继续显示为后台命令。单轮 `background:true` 作业随本轮结束而清理。
+- 在支持直接控制后台命令的 Host 中，“停止所有后台终端”会停止当前会话的跨轮次作业。也可以让模型通过 `processLog` 列出作业，再用 `manageProcess` 按编号停止。切换到只读模式前请先停止跨轮次作业。只读模式下不能运行命令、读取进程日志或控制进程。
+- 进度通知只携带作业编号、状态和可用的退出码。读取日志无需单独审批，日志内容可能进入模型请求。插件使用管道，不启用伪终端。关闭实例后作业会清理，重连和派生会话不会重启或接管原进程。
+
 ## 交互式伪终端
 
 有些调试器、REPL 和命令行向导需要终端设备。提前在工作区外的可信目录安装适用于本机的 [node-pty](https://github.com/microsoft/node-pty)，核对其原生二进制和依赖后，把包目录的绝对路径传给 `--pty`。该参数包含 `--processes`，仍需明确开启 `--exec`。SDK 对应 `createHarness({ model, root, exec: true, pty: driverDirectory })`。

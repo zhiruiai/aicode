@@ -12,7 +12,12 @@ import { walk } from './workspace/scan.ts'
 
 declare module 'cordis' {
   interface Events {
-    'team/progress'(index: number, role: string, status: 'running' | 'done' | 'failed'): void
+    'team/progress'(
+      index: number,
+      role: string,
+      status: 'running' | 'done' | 'failed',
+      callId?: string,
+    ): void
   }
 }
 
@@ -102,11 +107,12 @@ export function team(root: string, createWorker: WorkerFactory): Plugin {
       const busy = new WeakSet<AbortSignal>()
       const tool = defineTool({
         name: 'delegate',
+        directOnly: true,
         access: 'read',
         schema,
         description:
           'Up to 3 parallel tasks in private copies sharing your budget. Optional after: earlier task numbers (1-based) whose reports and draft edits to inherit. Narrow paths for large repos. Inspect proposals before applying.',
-        async run({ tasks, paths = ['.'] }, { signal, meter }) {
+        async run({ tasks, paths = ['.'] }, { signal, meter, id }) {
           if (!meter) throw new Error('Delegation requires an active task')
           if (busy.has(signal)) throw new Error('Pass parallel tasks in one delegate call')
           for (const [index, { after = [] }] of tasks.entries()) {
@@ -127,7 +133,7 @@ export function team(root: string, createWorker: WorkerFactory): Plugin {
                 })
                 signal.throwIfAborted()
                 const changes = merge(parents)
-                ctx.emit('team/progress', index, role, 'running')
+                ctx.emit('team/progress', index, role, 'running', id)
                 await using dir = await mkdtempDisposable(join(tmpdir(), 'aicode-worker-'))
                 const path = await realpath(dir.path)
                 await populate(path, changes.size ? new Map([...files, ...changes]) : files, signal)
@@ -165,7 +171,7 @@ export function team(root: string, createWorker: WorkerFactory): Plugin {
                   changes,
                 }
               } finally {
-                ctx.emit('team/progress', index, role, done ? 'done' : 'failed')
+                ctx.emit('team/progress', index, role, done ? 'done' : 'failed', id)
               }
             }
             for (const i of tasks.keys()) jobs.push(run(i))

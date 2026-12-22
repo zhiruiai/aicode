@@ -57,6 +57,7 @@ async function operation(
       node: process.version,
       root,
       typescript: available('typescript'),
+      ...(v['acp-history'] && { acpForkAcrossCwd: true }),
     }
     try {
       const model = (await import('../plugins/model/config.ts')).modelInfo()

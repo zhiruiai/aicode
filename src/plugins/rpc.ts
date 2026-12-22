@@ -355,7 +355,12 @@ export async function serveJsonRpc(
     stop: AbortSignal,
     send: (packet: object) => void,
   ) => (packet: unknown) => Promise<object | undefined>,
-  options: { batch?: boolean; drainOnEof?: boolean } = {},
+  options: {
+    batch?: boolean
+    drainOnEof?: boolean
+    invalid?: (message: string) => object
+    eof?: () => void
+  } = {},
 ): Promise<void> {
   const disconnected = new AbortController()
   const stop = AbortSignal.any([signal, disconnected.signal])
@@ -380,17 +385,19 @@ export async function serveJsonRpc(
   }
   const dispatch = connect(stop, send)
   const decoder = new TextDecoder('utf-8', { fatal: true })
+  const invalid = (code: number, message: string) =>
+    options.invalid?.(message) ?? error(null, code, message)
   async function receive(line: Buffer | undefined) {
-    if (!line) return send(error(null, -32600, 'Request exceeds 1 MiB'))
+    if (!line) return send(invalid(-32600, 'Request exceeds 1 MiB'))
     let packet: unknown
     try {
       packet = JSON.parse(decoder.decode(line))
     } catch {
-      return send(error(null, -32700, 'Parse error'))
+      return send(invalid(-32700, 'Parse error'))
     }
     if (Array.isArray(packet)) {
       if (!options.batch || !packet.length || packet.length > 32)
-        return send(error(null, -32600, 'Invalid batch'))
+        return send(invalid(-32600, 'Invalid batch'))
       const replies = (await Promise.all(packet.map(dispatch))).filter(Boolean)
       if (replies.length) send(replies)
     } else {
@@ -408,6 +415,7 @@ export async function serveJsonRpc(
       pending.add(task)
       if (output.writableNeedDrain) await once(output, 'drain', { signal: stop })
     }
+    options.eof?.()
     if (!options.drainOnEof) close()
     await Promise.all(pending)
     await Promise.race([flushed, closed.promise])

@@ -145,16 +145,24 @@ export function models(
       async (arg) => {
         const { target: input, enabled: save } = credentialOption(arg, '--save')
         const { target, enabled: oauth } = credentialOption(input, '--oauth')
+        const gateways = controls.loginTargets()
         const provider = await choose(
           target,
-          oauth ? ['openrouter'] : officialProviders,
-          '选择官方提供商',
+          oauth
+            ? ['openrouter']
+            : save
+              ? officialProviders
+              : [...officialProviders, ...gateways.keys()],
+          '选择提供商',
         )
         if (!provider) return ''
         const key = oauth
           ? await authorize(save)
           : await ui.input(
-              provider + ' · API 密钥（' + (save ? 'Windows 加密保存' : '仅内存') + '，不回显）',
+              (gateways.get(provider) ?? provider) +
+                ' · API 密钥（' +
+                (save ? 'Windows 加密保存' : '仅内存') +
+                '，不回显）',
               { secret: true },
             )
         if (!key) return ''

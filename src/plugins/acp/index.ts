@@ -9,12 +9,13 @@ import { validateImages, validateAudio } from '../images.ts'
 import { errorText } from '../../shared.ts'
 import { version } from '../../version.ts'
 import type { CommandOptions } from '../command.ts'
+import type { Exchange } from '../context.ts'
 import { rpcError, rpcId, serveJsonRpc } from '../rpc.ts'
 import type { ToolApproval } from '../tools.ts'
 import { permissionModes, type Grants } from '../grants.ts'
 import { history } from './history.ts'
 import type { AcpModels } from './models.ts'
-import { turn } from './turn.ts'
+import { toolEnd, toolStart, turn } from './turn.ts'
 import { bufferTools, clientFiles } from './buffers.ts'
 
 export interface AcpOptions {
@@ -22,6 +23,9 @@ export interface AcpOptions {
   permissionTimeoutMs?: number
   /** Requires a dedicated persistent session store. */
   persistent?: boolean
+  /** A trusted launcher may grant a single fork from a fixed committed prefix. */
+  workspaceId?: string
+  forkFrom?: { sessionId: string; revision: number; read(): Iterable<Exchange> }
   /** Use the same controller's model when creating the harness. */
   models?: AcpModels
   /** Discard client MCP declarations without ever starting their servers. */
@@ -45,7 +49,16 @@ const envelope = z.object({
 const initialize = z.object({
   protocolVersion: z.int().positive(),
   clientCapabilities: z
-    .object({ terminal: z.boolean().optional(), fs: clientFiles.optional() })
+    .object({
+      terminal: z.boolean().optional(),
+      fs: clientFiles.optional(),
+      _meta: z
+        .object({
+          'aicode/team': z.boolean().optional(),
+          'aicode/sessionProcesses': z.boolean().optional(),
+        })
+        .nullish(),
+    })
     .optional(),
 })
 const session = z.object({ sessionId: z.string().min(1).max(256) })
@@ -61,6 +74,7 @@ const setup = z.object({
     .object({
       'aicode/revision': z.int().positive().optional(),
       'aicode/beforeLastTurn': z.literal(true).optional(),
+      'aicode/forkAcrossCwd': z.literal(true).optional(),
     })
     .nullish(),
   cwd: z.string().refine(isAbsolute),
@@ -150,6 +164,8 @@ export function acp({
   root,
   permissionTimeoutMs = 120_000,
   persistent = false,
+  workspaceId,
+  forkFrom,
   models,
   ignoreMcp = false,
   terminal = false,
@@ -203,6 +219,9 @@ export function acp({
       }
     }
     using registrations = new DisposableStack()
+    let team = false
+    const jobs = ctx.get('processes')?.session
+    let observeJobs = false
     let ready = false
     try {
       await serveJsonRpc(input, output, signal, (stop, send) => async (packet) => {
@@ -234,11 +253,42 @@ export function acp({
             const tools = bufferTools(workspace, fs.writeTextFile, () => active)
             for (const tool of tools) registrations.defer(ctx.tools.add(tool))
           }
+          // Negotiate observation only. The launcher must already have enabled these tools.
+          const meta = init.data.clientCapabilities?._meta
+          team =
+            !!meta?.['aicode/team'] && ctx.tools.specs().some((tool) => tool.name === 'delegate')
+          observeJobs = !!meta?.['aicode/sessionProcesses'] && !!jobs
+          if (observeJobs) {
+            registrations.defer(
+              ctx.on('process/session', (sessionId, id, status, code) => {
+                if (stop.aborted || !sessions.has(sessionId)) return
+                const key = 'aicode-process-' + id
+                const update =
+                  status === 'running'
+                    ? toolStart(key, 'processLog')
+                    : toolEnd(key, status === 'completed')
+                send({
+                  jsonrpc: '2.0',
+                  method: 'session/update',
+                  params: {
+                    sessionId,
+                    update: {
+                      ...update,
+                      _meta: { 'aicode/sessionProcess': { id, status, code } },
+                    },
+                  },
+                })
+              }),
+            )
+          }
           ready = true
           return reply({
             protocolVersion: 1,
             agentInfo: { name: 'aicode', title: 'AICode Harness', version },
             agentCapabilities: {
+              ...((team || observeJobs) && {
+                _meta: { 'aicode/team': team, 'aicode/sessionProcesses': observeJobs },
+              }),
               loadSession: persistent,
               promptCapabilities: {
                 image: true,
@@ -251,7 +301,14 @@ export function acp({
                   list: {},
                   resume: {},
                   title: {},
-                  fork: { _meta: { 'aicode/revision': true, 'aicode/beforeLastTurn': true } },
+                  fork: {
+                    _meta: {
+                      'aicode/revision': true,
+                      'aicode/beforeLastTurn': true,
+                      ...(workspaceId && { 'aicode/workspaceId': workspaceId }),
+                      ...(forkFrom && { 'aicode/forkAcrossCwd': true }),
+                    },
+                  },
                 }),
               },
             },
@@ -260,6 +317,14 @@ export function acp({
         }
         if (!ready) return rpcError(id, -32600, 'Initialize first')
         if (method === '$/ping') return reply({})
+        if (observeJobs && jobs && method === '_aicode/stopBackgroundWork') {
+          const parsed = session.strict().safeParse(params)
+          if (!parsed.success) return invalid()
+          const { sessionId } = parsed.data
+          if (!sessions.has(sessionId)) return missing(sessionId)
+          await jobs.stop(sessionId)
+          return reply({ stopped: true })
+        }
         if (
           (method === 'session/set_config_option' && (models || ctx.get('grants'))) ||
           (method === 'session/set_mode' && ctx.get('grants'))
@@ -271,6 +336,8 @@ export function acp({
           const current = sessions.get(sessionId)
           if (!current) return missing(sessionId)
           if (active) return rpcError(id, -32600, 'Prompt or load in progress')
+          if (configId === 'mode' && value === 'read-only' && jobs?.busy(sessionId))
+            return rpcError(id, -32600, 'Stop background commands before switching to read-only')
           const accepted =
             configId === 'mode'
               ? current.grants?.setMode(value)
@@ -312,11 +379,13 @@ export function acp({
             if (!sameWorkspace(workspace, parsed.data.cwd))
               return rpcError(id, -32602, 'Session cwd must match the configured workspace')
             const sessionId = parsed.data.sessionId ?? randomUUID()
+            const transfer = parsed.data._meta?.['aicode/forkAcrossCwd']
+            if (transfer && method !== 'session/fork') return invalid()
             if ((method === 'session/fork' || !sessions.has(sessionId)) && sessions.size >= 128)
               return rpcError(id, -32602, 'Close an existing session first')
             let metadata
             if (method === 'session/new') saved?.create(sessionId)
-            else if (!saved?.has(sessionId)) return missing(sessionId)
+            else if (!saved || (!transfer && !saved.has(sessionId))) return missing(sessionId)
             else if (active && (method === 'session/load' || active.sessionId === sessionId))
               return rpcError(id, -32600, 'Prompt or load in progress')
             else if (method === 'session/fork') {
@@ -324,7 +393,15 @@ export function acp({
               const beforeLast = parsed.data._meta?.['aicode/beforeLastTurn']
               if (beforeLast && revision !== undefined) return invalid()
               const target = randomUUID()
-              const end = saved.fork(sessionId, target, revision, beforeLast)
+              let end
+              if (transfer) {
+                if (!forkFrom || sessionId !== forkFrom.sessionId || revision !== forkFrom.revision)
+                  return invalid()
+                const source = forkFrom
+                forkFrom = undefined
+                ctx.sessions.import(target, source.read(), undefined, () => saved.create(target))
+                end = source.revision
+              } else end = saved.fork(sessionId, target, revision, beforeLast)
               if (end === undefined) return rpcError(id, -32004, 'Fork revision not found')
               return reply({
                 sessionId: target,
@@ -364,7 +441,7 @@ export function acp({
           if (!parsed.success) return invalid()
           const { sessionId } = parsed.data
           if (active?.sessionId === sessionId) active.cancel()
-          if (method === 'session/close') sessions.delete(sessionId)
+          if (method === 'session/close' && sessions.delete(sessionId)) await jobs?.stop(sessionId)
           return reply({})
         }
         if (method !== 'session/prompt') return rpcError(id, -32601, 'Method not found')
@@ -407,6 +484,7 @@ export function acp({
           workspace,
           current.grants,
           current.model?.activate,
+          team,
         )
         try {
           return reply(await active.run(task, images.length ? images : undefined, clip))
@@ -421,6 +499,7 @@ export function acp({
         }
       })
     } finally {
+      if (jobs) await Promise.allSettled(Array.from(sessions.keys(), (id) => jobs.stop(id)))
       serving = false
     }
   }

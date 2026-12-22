@@ -1,6 +1,6 @@
 import { confirm, type Approval } from './approval.ts'
 import type { Context } from 'cordis'
-import type { Tool, ToolCall, ToolSpec } from '../contracts.ts'
+import type { Tool, ToolCall, ToolContext, ToolSpec } from '../contracts.ts'
 import type { RunMeter } from '../meter.ts'
 import { type Plugin, provide } from '../core/index.ts'
 import { clip, errorText, positive } from '../shared.ts'
@@ -15,6 +15,10 @@ export interface Outcome {
 interface Toolkit {
   add(tool: Tool): () => void
   specs(): readonly ToolSpec[]
+  reads(parent: ToolContext): {
+    specs: readonly ToolSpec[]
+    batch(calls: readonly { name: string; args: string }[], signal: AbortSignal): Promise<Outcome[]>
+  }
   batch(calls: readonly ToolCall[], signal: AbortSignal, meter?: RunMeter): Promise<Outcome[]>
 }
 
@@ -54,7 +58,7 @@ export function register(
   }
 }
 
-export type ToolApproval = Approval<Readonly<ToolCall>>
+export type ToolApproval = Approval<Readonly<ToolCall & { requiresApproval?: boolean }>>
 
 export function toolkit(
   concurrency = 4,
@@ -67,40 +71,61 @@ export function toolkit(
     inject: ['policy'],
     apply(ctx) {
       const registry = new Map<string, Tool>()
+      const outer = new WeakMap<ToolContext, string>()
       const allowed = (tool: Tool) =>
         (!tool.requiresApproval || !!approveTool) &&
         ctx.policy.allows(tool) &&
         (!selectTool || selectTool(tool.name)) &&
         !ctx.bail('tool/deny', tool)
       const needsApproval = (tool: Tool) => tool.access !== 'read' || tool.requiresApproval
+      const spec = ({ name, description, parameters }: Tool): ToolSpec => ({
+        name,
+        description,
+        parameters,
+      })
 
       async function execute(
         call: ToolCall,
         signal: AbortSignal,
         meter?: RunMeter,
+        nested?: ReadonlyMap<string, Tool>,
       ): Promise<Outcome> {
         signal.throwIfAborted()
         const { name, id } = call
         const tool = registry.get(name)
-        if (!tool || !allowed(tool))
+        if (
+          !tool ||
+          (nested && (nested.get(name) !== tool || tool.directOnly || needsApproval(tool))) ||
+          !allowed(tool)
+        )
           return { id, ok: false, content: 'Error: tool unavailable or denied' }
         ctx.emit('tool/start', call)
+        const context = { signal, meter, id }
         let result: Outcome
         let dispatched = false
         try {
           const args: unknown = JSON.parse(call.arguments)
           if (needsApproval(tool) && approveTool)
-            await confirm(approveTool, { ...call }, signal, 'Tool denied by operator')
-          if (tool.access === 'write') await ctx.parallel('tool/before', call, signal)
+            await confirm(
+              approveTool,
+              { ...call, ...(tool.requiresApproval && { requiresApproval: true }) },
+              signal,
+              'Tool denied by operator',
+            )
+          await ctx.parallel('tool/before', call, signal)
+          signal.throwIfAborted()
           if (tool.access !== 'read') {
             ctx.emit('tool/dispatch', call, tool.access, signal)
             dispatched = true
           }
-          const content = await tool.execute(args, { signal, meter })
+          if (!nested && !needsApproval(tool)) outer.set(context, name)
+          const content = await tool.execute(args, context)
           result = { id, ok: true, content: clip(content, 24000), access: tool.access }
         } catch (error) {
           result = { id, ok: false, content: 'Error: ' + clip(errorText(error), 6000) }
           if (dispatched) result.access = tool.access
+        } finally {
+          outer.delete(context)
         }
         signal.throwIfAborted()
         ctx.emit('tool/end', call, result, signal)
@@ -124,9 +149,37 @@ export function toolkit(
           }
         },
         specs() {
-          return Array.from(registry.values())
-            .filter(allowed)
-            .map(({ name, description, parameters }) => ({ name, description, parameters }))
+          return Array.from(registry.values()).filter(allowed).map(spec)
+        },
+        // Already inside the batch lane. Re-queuing here would wait for our own parent.
+        reads(parent) {
+          const owner = outer.get(parent)
+          if (!owner) throw Error('No active outer read')
+          const snapshot = new Map(
+            [...registry].filter(
+              ([name, tool]) =>
+                name !== owner && !tool.directOnly && !needsApproval(tool) && allowed(tool),
+            ),
+          )
+          let index = 0
+          return {
+            specs: [...snapshot.values()].map(spec),
+            async batch(calls, signal) {
+              if (!outer.has(parent)) throw Error('Nested read unavailable')
+              if (parent.meter && parent.meter.remaining <= 0)
+                throw new RangeError('Token budget exhausted before tool execution')
+              return dispatch(
+                calls.map(({ name, args }) => ({
+                  id: parent.id + '/' + ++index,
+                  name,
+                  arguments: args,
+                })),
+                AbortSignal.any([signal, parent.signal]),
+                parent.meter,
+                snapshot,
+              )
+            },
+          }
         },
         async batch(calls, signal, meter) {
           signal.throwIfAborted()
@@ -144,7 +197,12 @@ export function toolkit(
           return Promise.race([task, queued.promise])
         },
       }
-      async function dispatch(calls: readonly ToolCall[], signal: AbortSignal, meter?: RunMeter) {
+      async function dispatch(
+        calls: readonly ToolCall[],
+        signal: AbortSignal,
+        meter?: RunMeter,
+        nested?: ReadonlyMap<string, Tool>,
+      ) {
         signal.throwIfAborted()
         const results: Outcome[] = []
         // Only adjacent reads can share a snapshot. A mutation always drains the queue.
@@ -168,7 +226,7 @@ export function toolkit(
             pending.clear()
             if (meter && meter.remaining <= 0)
               throw new RangeError('Token budget exhausted before tool execution')
-            results.push(await execute(call, signal, meter))
+            results.push(await execute(call, signal, meter, nested))
             continue
           }
           const key = call.name + ':' + call.arguments
@@ -176,14 +234,14 @@ export function toolkit(
           if (cached) {
             queue.push(cached.then((value) => ({ ...value, id: call.id })))
           } else {
-            const task = execute(call, signal, meter)
+            const task = execute(call, signal, meter, nested)
             pending.set(key, task)
             queue.push(task)
             if (++running === concurrency) await flush()
           }
         }
         await flush()
-        await ctx.parallel('tools/complete', results, signal)
+        if (!nested) await ctx.parallel('tools/complete', results, signal)
         signal.throwIfAborted()
         return results
       }

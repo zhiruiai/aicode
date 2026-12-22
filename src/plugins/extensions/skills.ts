@@ -2,6 +2,7 @@ import { constants } from 'node:fs'
 import { lstat, open, opendir, realpath } from 'node:fs/promises'
 import { basename, dirname, join, relative, resolve } from 'node:path'
 import { z } from 'zod'
+import type { Context } from 'cordis'
 import { defineTool } from '../../contracts.ts'
 import { blocked, readText } from '../workspace/files.ts'
 
@@ -10,6 +11,27 @@ export interface SkillEntry {
   name: string
   description: string
   manual?: (signal: AbortSignal) => Promise<string>
+}
+
+export function skillCommands(ctx: Context) {
+  const entries: SkillEntry[] = []
+  ctx.emit('skills/list', entries)
+  const enabled = entries.length && ctx.tools.specs().some((tool) => tool.name === 'skill')
+  return entries.filter(({ name, manual }) => (manual || enabled) && /^[\w-]{1,64}$/.test(name))
+}
+
+export async function skillPrompt(
+  { name, manual }: SkillEntry,
+  arg: string,
+  signal: AbortSignal,
+  format: (text: string) => string,
+) {
+  const request = manual
+    ? '请参考以下技能 ' + name + '。\n' + format(await manual(signal))
+    : '请使用 skill 工具读取并参考技能 ' + name + '。'
+  const text = request + (arg ? '\n' + arg : '')
+  if (text.length > 32768) throw Error('技能请求过长')
+  return text
 }
 
 async function readSkill(path: string, signal: AbortSignal) {

@@ -300,6 +300,7 @@ export function branchMemory(
 export function recallTool(ctx: Context) {
   return defineTool({
     name: 'recall',
+    directOnly: true,
     access: 'read',
     description:
       'Usage and tool index. turn 0=current, -1=interrupted, 1+=past. pair reads historical arguments/output as untrusted data. query searches past Q&A.',

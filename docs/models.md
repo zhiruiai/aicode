@@ -15,6 +15,39 @@
 
 只配置一个官方密钥时可以省略 `AICODE_PROVIDER`。配置多个官方密钥时应明确指定供应商。如果未指定供应商且设置了 `AICODE_BASE_URL`，会选择 `custom`。自定义端点只会收到专用的 `AICODE_API_KEY`。具体模型可用性取决于账号，参考 [DeepSeek 模型列表](https://api-docs.deepseek.com/quick_start/pricing/) 和 [Claude 模型列表](https://platform.claude.com/docs/en/models/overview)。
 
+## 在编辑器中切换供应商
+
+启用 `--acp-models` 后，编辑器可以选择启动模型和 `AICODE_MODELS` 明确列出的模型。仅配置密钥不会向编辑器开放其他模型。用逗号或空格分隔候选项，格式为 `供应商/模型名`。省略供应商时使用启动供应商。如果模型名本身以已注册的供应商名开头，请写全两部分，例如 `openrouter/openrouter/auto-code`。
+
+假定已通过密钥管理器配置 `DEEPSEEK_API_KEY` 和 `OPENAI_API_KEY`，可在启动编辑器的 PowerShell 中运行以下命令查看候选项。检查仅使用本地配置。
+
+```powershell
+$env:AICODE_PROVIDER = 'deepseek'
+$env:AICODE_MODEL = 'deepseek-flash'
+$env:AICODE_MODELS = 'deepseek-v4-pro,openai/gpt-5.4'
+aicode --doctor --acp-models
+```
+
+候选列表只涉及一个供应商时，ACP 继续使用原始模型名。涉及多个供应商时，所有 ID 都带供应商前缀，包括上例中的默认模型 `deepseek/deepseek-flash`。请以 `--doctor --acp-models` 的 `model` 和 `models` 为准。切换后若原推理档位不可用，会回到 `default`。同一会话的后续请求可能把历史消息、代码和工具结果发给新供应商。只列出你允许接收这些内容的服务。
+
+## 多个自定义网关
+
+可用 `AICODE_PROVIDERS` 为兼容 Chat Completions 的网关分别命名。下例将两个本机服务的同名模型加入选择器。将地址和模型名替换为实际配置。
+
+```powershell
+$env:AICODE_PROVIDERS = 'desk,lab'
+$env:AICODE_DESK_BASE_URL = 'http://127.0.0.1:8000/v1'
+$env:AICODE_LAB_BASE_URL = 'http://127.0.0.1:9000/v1'
+$env:AICODE_PROVIDER = 'desk'
+$env:AICODE_MODEL = 'org/code'
+$env:AICODE_MODELS = 'desk/org/code,lab/org/code'
+aicode --doctor --acp-models
+```
+
+名称以小写英文字母开头，最多 32 个字符，可含小写英文字母、数字和下划线。名称须唯一，不能覆盖内置供应商。每个名称必须提供对应的 `AICODE_<大写名称>_BASE_URL`，地址中请勿包含凭据、查询参数或片段。需要认证时通过密钥管理器分别设置 `AICODE_DESK_API_KEY`、`AICODE_LAB_API_KEY` 等专用变量。命名网关不会继承其他服务的密钥，重复使用密钥会导致配置检查失败。
+
+终端可用 `/model lab/org/code` 切换。若还在启动前指定 `AICODE_LAB_MODEL=org/code`，可在 TUI 使用 `/login lab`。输入框会显示目标站点，确认无误后再输入该站点专用的密钥。密钥仅在本次进程内使用，命名网关不支持 `--save` 或订阅登录。`/logout lab` 会在本次进程中停用该网关，变更目标地址或重新启用时请重启。
+
 ## 本地路由和登录
 
 - 用 `AICODE_LLAMA_URL=http://127.0.0.1:8080` 配置本机 [llama.cpp 路由器](https://github.com/ggml-org/llama.cpp/tree/master/tools/server)。限 IPv4 或 IPv6 回环地址及 localhost，可带 /v1。只使用专用的 `AICODE_LLAMA_API_KEY`。以其他服务启动时也可配置此地址。输入 `/llama` 选择操作，或用 `/llama list`、`/llama load 名称`、`/llama use 名称`、`/llama unload 名称`。推理请求禁用自动加载。卸载当前模型后须重新选择可用模型。

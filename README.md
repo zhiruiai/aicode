@@ -10,6 +10,8 @@
 
 使用 CodexHost 的开发者可以安装 [AICode Harness 插件](https://github.com/zhiruiai/aicode/tree/main/extensions/codex-host)，通过 ACP 使用流式对话、工具审批、取消、用量统计和会话恢复。
 
+Pi 客户端可用 [`aicode --mode rpc`](docs/pi-rpc.md) 连接。原有 `--rpc` 继续提供 JSON-RPC 2.0。[命名网关](docs/models.md)、[MCP 资源](docs/mcp-auth.md)、[只读 Codemode](docs/codemode.md) 和第三方扩展按需启用。
+
 当前为候选版，适合在有人工复核的工作区试用。默认模型工具只读，不持久化对话。用户仍可主动保存设置、导出会话或策略、准备问题报告和分享问答。请参阅[终端手册](docs/terminal.md)和[与 Pi 的能力对照](docs/pi.md)。
 
 可用 `--focus` 附上点名的小文件，或用 `--repo-map` 提供 TS/JS 项目地图。模型从首轮就能自由选择已授权的工具。开启 `--check-code` 后，编辑结果带有编译诊断。长任务可用 `--tasks` 配合 `--session` 恢复草稿。详见[写入和检查范围](docs/workflows.md)、[任务恢复](docs/terminal.md)和[版本评测](docs/evaluation.md)。
@@ -21,7 +23,7 @@
 交付包有两个版本。标准包通过 npm 解析依赖，离线包包含锁定版本的运行依赖和 TypeScript。两者都需要 Node.js。下面的示例在放有离线包的空目录运行。校验、标准包安装、升级与回退见[交付指南](docs/release.md)。
 
 ```powershell
-npm.cmd install --offline --ignore-scripts --no-audit --no-fund .\aicode-harness-0.2.0-rc.29-offline.tgz
+npm.cmd install --offline --ignore-scripts --no-audit --no-fund .\aicode-harness-0.2.0-rc.30-offline.tgz
 .\node_modules\.bin\aicode.cmd --version
 # 首次打开可以使用本次会话的交互式配置
 .\node_modules\.bin\aicode.cmd --setup --root D:\project --check-code --tasks --write --snapshots --session main

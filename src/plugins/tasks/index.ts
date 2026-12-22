@@ -297,6 +297,7 @@ export function taskJournal(root: string, temporary = false, taskNotes = false):
       })
       const tool = defineTool({
         name: 'plan',
+        directOnly: true,
         access: 'read',
         description:
           'Long tasks: set steps and completed count. Quote short user phrases for resume. Optional verify lists fixed 1-based stages, each requiring its own passing --verify after edits. Advance with done alone.',

@@ -1,22 +1,22 @@
-import { configuration } from '../model/config.ts'
 import { switchableModelFromEnv } from '../model/index.ts'
-import { levels } from '../model/thinking.ts'
 
 function select(id: string, name: string, currentValue: string, values: string[]) {
   const options = values.map((value) => ({ value, name: value }))
   return { type: 'select', id, category: id, name, currentValue, options }
 }
 
-/** Only the startup provider and explicitly scoped models may receive editor context. */
+/** Only the startup model and explicitly scoped models may receive editor context. */
 export function acpModels(env = process.env) {
-  const { provider, protocol } = configuration(env)
-  const { model, models, switchModel } = switchableModelFromEnv(env)
+  const { model, models, scopedModels } = switchableModelFromEnv(env)
   const { current, scope, thinking } = models.snapshot()
-  const prefix = provider + '/'
-  const ids = [...new Set([current, ...scope])]
-    .filter((id) => id.startsWith(prefix))
-    .map((id) => id.slice(prefix.length))
-  const choices = ids.map((id) => ({ id, levels: levels(protocol, id) }))
+  const home = current.slice(0, current.indexOf('/') + 1)
+  // Keep existing IDs within one provider. Qualify every choice when routes can overlap.
+  const prefix = scope.some((id) => !id.startsWith(home)) ? '' : home
+  const choices = Array.from(scopedModels(), ([route, levels]) => ({
+    id: route.slice(prefix.length),
+    levels,
+  }))
+  const ids = choices.map(({ id }) => id)
 
   function session() {
     let selected = choices[0]!
@@ -39,13 +39,15 @@ export function acpModels(env = process.env) {
       // The bridge runs one prompt at a time. Bind its selection only when it owns the slot.
       activate() {
         const name = prefix + selected.id
-        if (models.snapshot().current !== name) switchModel(selected.id)
+        if (models.snapshot().current !== name) models.select(name === current ? '' : name)
         if (models.snapshot().thinking !== level) models.think(level)
         return name
       },
     }
   }
-  return { model, catalog: { thinking, models: choices }, session }
+  // --doctor merges this into modelInfo. The default must match an ID in its catalog.
+  const catalog = { ...(!prefix && { model: current }), thinking, models: choices }
+  return { model, catalog, session }
 }
 
 export type AcpModels = ReturnType<typeof acpModels>

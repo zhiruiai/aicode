@@ -21,6 +21,7 @@ export const help = `aicode [options] [task]    Omit task for interactive use or
   --desktop           Launch the local UI in a dedicated browser app window
   --acp               Serve ACP editor requests over stdio (temporary sessions)
   --acp-history       Persist ACP sessions separately for list/load/resume (requires --acp)
+  --acp-fork-from REF  Authorize one text fork from WORKSPACE_ID:SESSION_ID:REVISION (--acp-history)
   --acp-models        Select configured models and thinking levels in ACP or list with --doctor
   --acp-grants        Offer explicit session grants and workspace file trust (requires --acp)
   --acp-ignore-mcp    Discard client-supplied MCP servers instead of rejecting the session
@@ -28,6 +29,9 @@ export const help = `aicode [options] [task]    Omit task for interactive use or
   --acp-files         Offer editor buffer tools when advertised by the client
   --acp-audio         Accept WAV/MP3 prompts for audio-capable Chat Completions models
   --rpc               Serve JSON-RPC 2.0 over stdio
+  --mode rpc          Serve Pi-compatible JSON lines over stdio
+  --pi-extension PATH Load a trusted Pi extension or package (repeatable, full host access)
+  --codemode DIR      Run read-only JS with a trusted quickjs-emscripten installation
   -p, --print         Print only the final answer. Combine piped input with a task.
   --sessions          List saved sessions in this workspace
   --export NAME       Export completed exchanges as JSON
@@ -88,6 +92,7 @@ Anthropic: ANTHROPIC_API_KEY [AICODE_MODEL]
 OpenAI:   OPENAI_API_KEY AICODE_MODEL
 Custom:   AICODE_BASE_URL AICODE_MODEL [AICODE_API_KEY]
 Local:    AICODE_LLAMA_URL AICODE_MODEL [AICODE_LLAMA_API_KEY]
+Named:    AICODE_PROVIDERS AICODE_<NAME>_BASE_URL [AICODE_<NAME>_API_KEY]
 OpenRouter: OPENROUTER_API_KEY [AICODE_MODEL]
 Set AICODE_PROVIDER to deepseek, openai, anthropic, openrouter, llama or custom.`
 
@@ -119,8 +124,12 @@ export function parse() {
       setup: flag,
       'tui-config': value,
       rpc: flag,
+      mode: value,
+      'pi-extension': repeated,
+      codemode: value,
       acp: flag,
       'acp-history': flag,
+      'acp-fork-from': value,
       'acp-models': flag,
       'acp-grants': flag,
       'acp-ignore-mcp': flag,
@@ -190,14 +199,27 @@ export function parse() {
     },
   })
 
+  if (v.mode !== undefined) {
+    if (v.mode !== 'rpc' || v.rpc) throw Error('Choose --mode rpc or --rpc')
+    v.rpc = true
+  }
   return { v, positionals }
 }
 
 export function workspace(dir = process.cwd()) {
   const root = realpathSync.native(dir)
   if (!statSync(root).isDirectory()) throw Error('--root must point to a directory')
-  const id = createHash('sha256').update(root).digest('hex').slice(0, 24)
-  return { root, path: join(homedir(), '.aicode', id + '.sqlite') }
+  const id = workspaceId(root)
+  return { root, id, path: workspacePath(id) }
+}
+
+export function workspaceId(root: string) {
+  return createHash('sha256').update(root).digest('hex').slice(0, 24)
+}
+
+export function workspacePath(id: string) {
+  if (!/^[a-f0-9]{24}$/.test(id)) throw Error('Invalid workspace ID')
+  return join(homedir(), '.aicode', id + '.sqlite')
 }
 
 export type Flags = ReturnType<typeof parse>['v']
@@ -216,6 +238,7 @@ function builtinNames(v: Flags) {
   if (v.tasks || v['task-notes']) names.push('plan')
   if (v.recall) names.push('recall')
   if (v.team) names.push('delegate')
+  if (v.codemode !== undefined) names.push('codemode')
   if (v.skills) names.push('skill')
   if (v.lsp) names.push('lsp')
   if (v['acp-files']) names.push('readBuffer', 'writeBuffer')

@@ -44,7 +44,19 @@ export function journal(db: DatabaseSync) {
   function pairs(id: number, revision: number): Operation[] {
     return read.all(id, revision).map((row) => JSON.parse(String(row.payload)))
   }
+  function turnUsage(id: number, revision: number): Details['usage'] {
+    const row = loadUsage.get(id, revision)
+    if (!row) return
+    return {
+      input: Number(row.input),
+      output: Number(row.output),
+      cached: Number(row.cached),
+      estimated: !!row.estimated,
+      ...(row.model && { model: String(row.model) }),
+    }
+  }
   return {
+    turnUsage,
     source(id: number): PiSource | undefined {
       const row = source.get(id)
       if (row) return { id: String(row.id), cwd: String(row.cwd) }
@@ -59,16 +71,8 @@ export function journal(db: DatabaseSync) {
       const data: Details = {}
       const operations = pairs(id, revision)
       if (operations.length) data.operations = operations
-      const row = loadUsage.get(id, revision)
-      if (row) {
-        data.usage = {
-          input: Number(row.input),
-          output: Number(row.output),
-          cached: Number(row.cached),
-          estimated: !!row.estimated,
-        }
-        if (row.model) data.usage.model = String(row.model)
-      }
+      const usage = turnUsage(id, revision)
+      if (usage) data.usage = usage
       return data
     },
     save(id: number, revision: number, data: Details) {

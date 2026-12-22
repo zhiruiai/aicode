@@ -12,10 +12,20 @@ declare module 'cordis' {
   interface Context {
     processes: {
       busy(signal?: AbortSignal): boolean
+      session?: {
+        busy(name: string): boolean
+        stop(name: string): Promise<void>
+      }
     }
   }
   interface Events {
     'process/exit'(signal: AbortSignal): void
+    'process/session'(
+      name: string,
+      id: number,
+      status: 'running' | 'completed' | 'failed' | 'stopped',
+      code?: number | null,
+    ): void
   }
 }
 
@@ -152,7 +162,29 @@ export function processes(ctx: Context, approve?: Approval<readonly string[]>, s
       }
     })
   }
+  function sessionJobs(name: string) {
+    const id = ctx.sessions.identity(name)
+    return Array.from(jobs.values()).filter(
+      ({ owner, job, keep }) =>
+        keep &&
+        !job.closed &&
+        (typeof owner === 'number' ? owner === id : turns.get(owner)?.name === name),
+    )
+  }
   ctx.provide('processes', {
+    session: sessions
+      ? {
+          busy: (name) => sessionJobs(name).length > 0,
+          async stop(name) {
+            await Promise.allSettled(
+              sessionJobs(name).map(({ job }) => {
+                job.stop()
+                return job.done
+              }),
+            )
+          },
+        }
+      : undefined,
     busy: (signal) =>
       Array.from(jobs.values()).some(
         (entry) => (!signal || entry.owner === signal) && !entry.job.closed,
@@ -172,6 +204,7 @@ export function processes(ctx: Context, approve?: Approval<readonly string[]>, s
   const id = z.int().positive()
   const logs = defineTool({
     name: 'processLog',
+    directOnly: true,
     description:
       'Read merged stdout/stderr. Reuse offset for new output. Optional wait for exit.' +
       (sessions ? ' Omit id to list jobs in this session.' : ''),
@@ -247,6 +280,23 @@ export function processes(ctx: Context, approve?: Approval<readonly string[]>, s
       const id = ++next
       const entry: Entry = { owner: signal, job, keep }
       jobs.set(id, entry)
+      const session = keep && turns.get(signal)?.name
+      if (session) {
+        ctx.emit('process/session', session, id, 'running')
+        void job.done
+          .then(
+            (code) =>
+              ctx.emit(
+                'process/session',
+                session,
+                id,
+                job.stopped ? 'stopped' : code === 0 ? 'completed' : 'failed',
+                code,
+              ),
+            () => ctx.emit('process/session', session, id, 'failed'),
+          )
+          .catch((error) => ctx.logger.warn(errorText(error)))
+      }
       void job.done
         .finally(() => {
           if (typeof entry.owner === 'number') return

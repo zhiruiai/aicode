@@ -1,5 +1,5 @@
 import type { Context } from 'cordis'
-import type { SkillEntry } from '../extensions/skills.ts'
+import { skillCommands, skillPrompt } from '../extensions/skills.ts'
 import { recalledPrompt } from './editor.ts'
 import type { Preferences, settings } from './settings.ts'
 import type { TerminalUI } from './ui.ts'
@@ -48,25 +48,17 @@ export function registerResources(
   let project: Project | undefined
   const skills = new Map<string, () => void>()
   function syncSkills() {
-    const list: SkillEntry[] = []
-    ctx.emit('skills/list', list)
+    const list = skillCommands(ctx)
     for (const dispose of skills.values()) dispose()
     skills.clear()
     const reserved = new Set(dialog.commands())
-    const enabled = list.length && ctx.tools.specs().some((tool) => tool.name === 'skill')
-    for (const { name, description, manual } of list) {
-      if (!manual && !enabled) continue
-      const key = 'skill:' + name
-      if (!/^[\w-]{1,64}$/.test(name) || reserved.has('/' + key) || skills.has(key)) continue
+    for (const entry of list) {
+      const key = 'skill:' + entry.name
+      if (reserved.has('/' + key) || skills.has(key)) continue
       skills.set(
         key,
-        dialog.add(key, '技能 · ' + description, async (arg) => {
-          const request = manual
-            ? '请参考以下技能 ' + name + '。\n' + recalledPrompt(await manual(signal()))
-            : '请使用 skill 工具读取并参考技能 ' + name + '。'
-          const text = request + (arg ? '\n' + arg : '')
-          if (text.length > 32768) throw Error('技能请求过长')
-          ui.setDraft(text)
+        dialog.add(key, '技能 · ' + entry.description, async (arg) => {
+          ui.setDraft(await skillPrompt(entry, arg, signal(), recalledPrompt))
           return '技能请求已填入草稿，请核对后发送'
         }),
       )

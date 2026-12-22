@@ -1,7 +1,7 @@
 import type { Model } from '../../contracts.ts'
 import { anthropicModel, type AnthropicOptions } from './anthropic.ts'
 import { chatModel, type ChatOptions } from './chat.ts'
-import { checkName, configuration, providersFor, suggestions, type Provider } from './config.ts'
+import { checkName, configuration, providersFor, suggestedModels } from './config.ts'
 import { levels } from './thinking.ts'
 import { llamaRouter } from './llama.ts'
 import { official } from './credentials.ts'
@@ -31,18 +31,15 @@ export function switchableModelFromEnv(
   source: NodeJS.ProcessEnv = process.env,
   fetch = globalThis.fetch,
 ) {
-  const startup = configuration(source)
+  const providers = providersFor(source)
+  const startup = configuration(source, [], providers)
   const { provider: home, options } = startup
   const initial = options.model
-  const providers = providersFor(source)
-  const env: NodeJS.ProcessEnv = {
-    AICODE_BASE_URL: source.AICODE_BASE_URL,
-    AICODE_LLAMA_URL: source.AICODE_LLAMA_URL,
-  }
-  const names = Object.keys(providers) as Provider[]
-  const owners = new Map<string, Provider>()
+  const env: NodeJS.ProcessEnv = { AICODE_LLAMA_URL: source.AICODE_LLAMA_URL }
+  const names = Object.keys(providers)
+  const owners = new Map<string, string>()
   for (const id of names) {
-    const { key } = providers[id]
+    const { key } = providers[id]!
     const value = (env[key] = source[key])
     if (value) owners.set(value, id)
   }
@@ -58,29 +55,26 @@ export function switchableModelFromEnv(
     },
   }
   const known = new Set([current])
-  let scoped: string[] = []
+  let scoped = new Map<string, string[]>()
   function snapshot() {
     const available = new Set(known)
-    const configured = names.filter((id) =>
-      id === 'custom'
-        ? env.AICODE_BASE_URL
-        : id === 'llama'
-          ? env.AICODE_LLAMA_URL
-          : env[providers[id].key],
-    )
+    const configured = names.filter((id) => {
+      const { key, baseURL } = providers[id]!
+      return official(id) ? env[key] : baseURL
+    })
     for (const provider of configured)
-      for (const name of suggestions[provider]) available.add(provider + '/' + name)
+      for (const name of suggestedModels(provider)) available.add(provider + '/' + name)
     return {
       current,
       available: [...available],
-      scope: scoped.slice(),
+      scope: [...scoped.keys()],
       providers: configured,
       thinking: preferences.get(current) ?? 'default',
       levels: current ? levels(protocol, current.slice(provider.length + 1)) : [],
     }
   }
   function change(
-    target: Provider,
+    target: string,
     name: string,
     level = preferences.get(target + '/' + name),
     credentials = env,
@@ -88,6 +82,7 @@ export function switchableModelFromEnv(
     const config = configuration(
       { ...credentials, AICODE_PROVIDER: target, AICODE_MODEL: name, AICODE_THINKING: level },
       owners.keys(),
+      providers,
     )
     active = create(config, fetch)
     protocol = config.protocol
@@ -109,7 +104,7 @@ export function switchableModelFromEnv(
     const at = id.indexOf('/')
     const prefix = id.slice(0, at)
     return at > 0 && Object.hasOwn(providers, prefix)
-      ? { target: prefix as Provider, name: id.slice(at + 1) }
+      ? { target: prefix, name: id.slice(at + 1) }
       : { target: provider, name: id }
   }
   function select(id: string) {
@@ -118,16 +113,21 @@ export function switchableModelFromEnv(
     return change(target, name)
   }
   function scope(ids: readonly string[]) {
-    const valid = ids.map((id) => {
+    const valid = new Map<string, string[]>()
+    for (const id of ids) {
       const { target, name } = parse(id)
-      configuration({ ...env, AICODE_PROVIDER: target, AICODE_MODEL: name }, owners.keys())
-      return target + '/' + name
-    })
-    scoped = [...new Set(valid)]
-    for (const id of scoped) known.add(id)
+      const config = configuration(
+        { ...env, AICODE_PROVIDER: target, AICODE_MODEL: name },
+        owners.keys(),
+        providers,
+      )
+      valid.set(target + '/' + name, levels(config.protocol, name))
+    }
+    scoped = valid
+    for (const id of scoped.keys()) known.add(id)
   }
   function cycle(direction: 1 | -1 = 1) {
-    const choices = scoped.length ? scoped : snapshot().available
+    const choices = scoped.size ? [...scoped.keys()] : snapshot().available
     if (!choices.length) throw new Error('No available model')
     const i = choices.indexOf(current)
     const next =
@@ -138,16 +138,26 @@ export function switchableModelFromEnv(
         : (i + direction + choices.length) % choices.length
     return select(choices[next]!)
   }
+  // Named destinations can accept an in-memory credential only when pinned at startup.
+  function loginTargets() {
+    const choices = new Map<string, string>()
+    for (const id of names) {
+      const { baseURL, model } = providers[id]!
+      if (!official(id) && baseURL && model) choices.set(id, new URL(baseURL).origin)
+    }
+    return choices
+  }
   function login(target: string, key: string) {
-    if (!official(target)) throw new Error('Choose an official provider')
+    if (!official(target) && !loginTargets().has(target))
+      throw new Error('Choose a configured login provider')
     if (!key || key.length > 4096 || (owners.has(key) && owners.get(key) !== target))
       throw new Error('Use a dedicated API key for this provider')
-    const id = target as Provider
-    const field = providers[id].key
+    const field = providers[target]!.key
     const next = { ...env, [field]: key }
-    const name = id === home ? initial : suggestions[id][0]!
-    change(id, name, undefined, next)
-    owners.set(key, id)
+    const name =
+      target === home ? initial : (suggestedModels(target)[0] ?? providers[target]!.model)
+    change(target, name, undefined, next)
+    owners.set(key, target)
     env[field] = key
   }
   function detach() {
@@ -156,12 +166,17 @@ export function switchableModelFromEnv(
   }
   function logout(target: string) {
     if (!Object.hasOwn(providers, target)) throw new Error('Unknown provider')
-    delete env[providers[target as Provider].key]
-    if (target === 'custom') delete env.AICODE_BASE_URL
+    const entry = providers[target]!
+    delete env[entry.key]
+    // Keep the prefix reserved so a stale route can never become a literal on another service.
+    if (!official(target)) entry.baseURL = ''
     if (target === 'llama') delete env.AICODE_LLAMA_URL
     const prefix = target + '/'
-    for (const id of known) if (id.startsWith(prefix)) known.delete(id)
-    scoped = scoped.filter((id) => !id.startsWith(prefix))
+    for (const id of known) {
+      if (!id.startsWith(prefix)) continue
+      known.delete(id)
+      scoped.delete(id)
+    }
     if (provider === target) detach()
   }
   const llama = llamaRouter(env, fetch, {
@@ -178,6 +193,13 @@ export function switchableModelFromEnv(
     model,
     initial,
     switchModel,
+    scopedModels() {
+      const state = snapshot()
+      const choices = new Map<string, string[]>()
+      if (state.current) choices.set(state.current, state.levels)
+      for (const [id, values] of scoped) choices.set(id, values.slice())
+      return choices
+    },
     models: {
       select,
       snapshot,
@@ -185,6 +207,7 @@ export function switchableModelFromEnv(
       cycle,
       think,
       login,
+      loginTargets,
       logout,
       llama,
       openRouterAuth: () => openRouterAuth(fetch, (value) => owners.has(value)),

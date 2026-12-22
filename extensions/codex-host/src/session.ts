@@ -29,7 +29,8 @@ import {
   hostInteractionIdSchema,
   type NativeSessionRef,
 } from '@codexhost/shared-contracts'
-import { approvalDetails } from './approval.js'
+import { approvalDetails, commandPreview } from './approval.js'
+import { Activity } from './activity.js'
 import { choose, configure, type Ready, type Settings } from './configuration.js'
 import { project, replay, totals, turnRef, type Update } from './transcript.js'
 
@@ -81,6 +82,7 @@ export class Session implements HarnessSession {
     return this.ready.capabilities
   }
   readonly #channel = new HarnessOutputChannel<HarnessOutput>()
+  readonly #activity = new Activity((event) => this.#emit(event))
   readonly outputs = this.#channel.outputs
   readonly #interactions = new AcpInteractions({
     emit: (output) => this.#channel.emit(output),
@@ -111,6 +113,7 @@ export class Session implements HarnessSession {
   #acp!: AcpProcess
   #ref: NativeSessionRef | undefined
   #cwd!: string
+  #workspaceId: string | undefined
   #turns: HostTurnSnapshot[] = []
   #active: Active | undefined
   #closing: Promise<void> | undefined
@@ -122,6 +125,7 @@ export class Session implements HarnessSession {
     readonly ready: Ready,
     private settings: Settings,
     readonly release: () => void,
+    private readonly processes = false,
   ) {}
 
   get initialState() {
@@ -137,6 +141,23 @@ export class Session implements HarnessSession {
   get selection() {
     return this.settings
   }
+  get cwd() {
+    return this.#cwd
+  }
+  // The Host passes the destination cwd only. Authorize a transfer only from
+  // this live process's native identity and an already confirmed checkpoint.
+  forkReference(checkpointId: string) {
+    const checkpoint = this.#turns[Number(checkpointId) - 1]?.checkpoint
+    if (
+      this.#closing ||
+      !this.#workspaceId ||
+      !checkpoint ||
+      checkpoint.checkpointId !== checkpointId ||
+      checkpoint.nativeSessionId !== this.#ref?.nativeSessionId
+    )
+      return
+    return [this.#workspaceId, checkpoint.nativeSessionId, checkpointId].join(':')
+  }
   get initialUsage() {
     return this.#initialUsage
   }
@@ -144,8 +165,10 @@ export class Session implements HarnessSession {
   async open(
     options: AcpProcessOptions & { cwd: string },
     input: OpenSessionInput,
+    transfer = false,
   ): Promise<HarnessResult<HarnessSession>> {
     this.#cwd = options.cwd
+    const team = this.capabilities.subagents?.observe === true
     let resume = input.kind === 'resume' ? input.nativeRef.nativeSessionId : undefined
     let history: Update[] | undefined
     try {
@@ -154,8 +177,14 @@ export class Session implements HarnessSession {
         stderr: 'discard',
         onSessionUpdate: (update) => {
           if (history && update.sessionId === resume) history.push(update)
-          else if (update.sessionId === this.#ref?.nativeSessionId)
+          else if (update.sessionId === this.#ref?.nativeSessionId) {
+            if (
+              (team || this.processes) &&
+              this.#activity.update(update, this.#active, this.settings)
+            )
+              return
             this.#active?.output.update(update)
+          }
         },
         transformIncoming: (message) => {
           if ('method' in message && message.method === '$/cancel_request')
@@ -168,32 +197,56 @@ export class Session implements HarnessSession {
             if (
               !active ||
               active.cancelling ||
+              this.settings.permissionModeId === 'read-only' ||
               request.sessionId !== this.#ref?.nativeSessionId ||
               !request.toolCall.rawInput ||
               request.options.some((option) => !effect(option))
             )
               return { outcome: { outcome: 'cancelled' } }
+            if (request.toolCall.title === 'run' || request.toolCall.title === 'manageProcess') {
+              if (
+                !this.processes ||
+                request.options.some((option) => option.kind === 'allow_always') ||
+                [...commandPreview(request.toolCall.rawInput)].length > 500
+              )
+                return { outcome: { outcome: 'cancelled' } }
+            }
             return this.#interactions.requestPermission(request, { turnId: active.command.turnId })
           },
         },
       }))
       const { connection } = acp
       const init = await acp.bounded(
-        connection.initialize({ protocolVersion: 1, clientCapabilities: {} }),
+        connection.initialize({
+          protocolVersion: 1,
+          clientCapabilities: {
+            ...((team || this.processes) && {
+              _meta: { 'aicode/team': team, 'aicode/sessionProcesses': this.processes },
+            }),
+          },
+        }),
       )
       if (
         init.agentInfo?.name !== 'aicode' ||
         !init.agentCapabilities?.loadSession ||
+        (team && init.agentCapabilities._meta?.['aicode/team'] !== true) ||
+        (this.processes && init.agentCapabilities._meta?.['aicode/sessionProcesses'] !== true) ||
         init.protocolVersion !== 1
       ) {
         await this.close()
         return failure('protocolError', 'AICode with ACP v1 history is required')
       }
+      const fork = init.agentCapabilities.sessionCapabilities?.fork
+      const workspace = fork?._meta?.['aicode/workspaceId']
+      if (typeof workspace === 'string' && /^[a-f0-9]{24}$/.test(workspace))
+        this.#workspaceId = workspace
       let expected: number | undefined
       if (input.kind === 'fork' || input.kind === 'rollbackLastTurn') {
-        const fork = init.agentCapabilities.sessionCapabilities?.fork
         const key = input.kind === 'fork' ? 'aicode/revision' : 'aicode/beforeLastTurn'
-        if (fork?._meta?.[key] !== true) {
+        if (
+          fork?._meta?.[key] !== true ||
+          (transfer && fork._meta['aicode/forkAcrossCwd'] !== true)
+        ) {
           await this.close()
           return failure('unsupported', 'Update AICode to fork at a saved revision')
         }
@@ -204,7 +257,7 @@ export class Session implements HarnessSession {
             sessionId: source,
             cwd: this.#cwd,
             mcpServers: [],
-            _meta: { [key]: revision ?? true },
+            _meta: { [key]: revision ?? true, ...(transfer && { 'aicode/forkAcrossCwd': true }) },
           }),
         )
         if (!derived.sessionId || derived.sessionId === source) {
@@ -263,6 +316,36 @@ export class Session implements HarnessSession {
     } as const
   }
 
+  hasBackgroundWork() {
+    return this.#activity.busy
+  }
+
+  async stopBackgroundWork(): Promise<HarnessResult<void>> {
+    if (this.#closing) return failure('invalidState', 'AICode session closed')
+    if (!this.processes) return failure('unsupported', 'Session processes are disabled')
+    if (this.#ref && this.#activity.busy) {
+      try {
+        const response = await this.#acp.bounded(
+          this.#acp.connection.request('_aicode/stopBackgroundWork', {
+            sessionId: this.#ref.nativeSessionId,
+          }),
+          10000,
+          false,
+        )
+        if (
+          !response ||
+          typeof response !== 'object' ||
+          !('stopped' in response) ||
+          response.stopped !== true
+        )
+          return failure('protocolError', 'AICode could not confirm stopping background commands')
+      } catch {
+        return failure('unavailable', 'AICode background commands could not be stopped')
+      }
+    }
+    return { ok: true, value: undefined }
+  }
+
   execute(command: TurnStartCommand): Promise<HarnessResult<TurnStartAccepted>>
   execute(command: TurnCancelCommand): Promise<HarnessResult<TurnCancelAccepted>>
   execute(command: InteractionRespondCommand): Promise<HarnessResult<InteractionRespondAccepted>>
@@ -279,6 +362,8 @@ export class Session implements HarnessSession {
           return failure('sessionBusy', 'Wait for the current turn before switching')
         const next = choose(this.ready, command, this.settings)
         if (!next) return failure('invalidRequest', 'Unsupported AICode setting')
+        if (next.permissionModeId === 'read-only' && this.#activity.busy)
+          return failure('sessionBusy', 'Stop background commands before switching to read-only')
         this.#selecting = true
         try {
           if (this.#ref) await configure(this.#acp, this.#ref.nativeSessionId, this.settings, next)
@@ -417,6 +502,7 @@ export class Session implements HarnessSession {
     this.#active = undefined
     this.#interactions.cancelAll()
     active.output.finish(outcome)
+    this.#activity.finish(active, outcome)
     const { input, turnId } = active.command
     // AICode only commits successful turns. Failed/cancelled turns consume no revision.
     if (outcome.status === 'succeeded' && this.#ref) {
@@ -444,8 +530,11 @@ export class Session implements HarnessSession {
   close() {
     if (!this.#closing) {
       this.#finish({ status: 'cancelled' })
+      this.#activity.close()
       this.#channel.end()
-      this.#closing = (this.#acp?.close() ?? Promise.resolve()).finally(this.release)
+      this.#closing = (this.#acp?.close(this.processes ? 5000 : 500) ?? Promise.resolve()).finally(
+        this.release,
+      )
     }
     return this.#closing
   }

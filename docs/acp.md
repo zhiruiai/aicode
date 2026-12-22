@@ -93,15 +93,29 @@ AICode 实现了 [Agent Client Protocol v1](https://agentclientprotocol.com/prot
 
 ## 会话设置与分支
 
-启用 `--acp-grants` 后可选择权限模式。启用 `--acp-models` 后还可选择启动服务商的模型与推理档位。设置出现在创建、加载、恢复及派生会话的 `configOptions` 中。用 [`session/set_config_option`](https://agentclientprotocol.com/protocol/v1/session-config-options) 传入会话 ID、`configId` 和 `value`。每次以返回的完整列表为准，忙碌时拒绝切换。旧客户端仍可通过 `session/set_mode` 设置模式。
+启用 `--acp-grants` 后可选择权限模式。启用 `--acp-models` 后还可选择模型与推理档位。设置出现在创建、加载、恢复及派生会话的 `configOptions` 中。用 [`session/set_config_option`](https://agentclientprotocol.com/protocol/v1/session-config-options) 传入会话 ID、`configId` 和 `value`。每次以返回的完整列表为准，忙碌时拒绝切换。旧客户端仍可通过 `session/set_mode` 设置模式。
 
 | configId | 可选范围 |
 | --- | --- |
 | `mode` | `default` 复用已授予的授权，`ask` 忽略已保存的授权并逐次确认，`read-only` 仅开放无需审批的读取工具。模式不改变启动时的权限上限 |
-| `model` | 启动模型以及 `AICODE_MODELS` 中同服务商的显式候选 |
+| `model` | 启动模型以及 `AICODE_MODELS` 中的显式候选。单个服务商使用原始模型名。涉及多个服务商时，所有选项（包括启动模型）都使用 `服务商/模型名` |
 | `thought_level` | 当前模型声明的推理档位。切换模型后若原档位不支持则回到默认值 |
 
-同一进程内各会话独立。重新连接后客户端应重新应用已保存的设置。临时审批不会写入历史。启用 `--acp-history` 后，`session/fork` 携带源会话 ID、原工作区和空的 `mcpServers`。默认复制最新已提交记录，可用 `_meta["aicode/revision"]` 指定正整数轮次，或用 `_meta["aicode/beforeLastTurn"] = true` 排除末轮。两种选项互斥。返回独立的 `sessionId` 和保留轮数，不删除原始记录，不还原文件。
+同一进程内各会话独立。重新连接后客户端应重新应用已保存的设置。切换服务商后，后续请求中的会话上下文会发给新服务商，请只配置可信的候选。临时审批不会写入历史。
+
+启用 `--acp-history` 后，`session/fork` 携带源会话 ID、原工作区和空的 `mcpServers`。默认复制最新已提交记录，可用 `_meta["aicode/revision"]` 指定正整数轮次，或用 `_meta["aicode/beforeLastTurn"] = true` 排除末轮。两种选项互斥。返回独立的 `sessionId` 和保留轮数，不删除原始记录，不还原文件。
+
+### 跨工作区分支
+
+CodexHost 默认关闭跨工作区分支。在启动 Host 前设置 `AICODE_FORK_ACROSS_CWD=1`，重新打开源会话后，可明确选择目标目录和已提交的检查点。分支会把截至该轮的问答正文以明文写入目标工作区的 ACP 历史，之后该工作区的客户端可读取这些内容，继续对话时模型也可接收上下文。正文会尝试遮蔽已配置的密钥和常见凭据，仍可能含源码和敏感信息。只在两个工作区均可信时使用。
+
+迁移会省略附件、资源链接、工具记录、摘要、用量、标题和授权。目标会话有独立 ID，使用目标工作区的权限和文件，不会执行历史工具或复制磁盘修改。原会话、同目录分支和回滚的行为保持不变。
+
+其他可信启动器可按以下步骤授权一次跨目录分支。
+
+1. 从已加载源会话的 CLI 初始化响应中读取 `agentCapabilities.sessionCapabilities.fork._meta["aicode/workspaceId"]`，并确认源会话 ID 和已提交的正整数轮次。
+2. 在目标工作区启动 `aicode --acp --acp-history --acp-fork-from WORKSPACE_ID:SESSION_ID:REVISION`。启动参数只接受工作区标识、会话 UUID 和轮次。客户端不能通过协议指定源目录或数据库路径。
+3. 确认目标进程在 `fork._meta` 中声明 `"aicode/forkAcrossCwd": true`。发送 `session/fork`，将 `cwd` 设为目标目录，`sessionId` 设为源 ID，`mcpServers` 设为 `[]`。在 `_meta` 中同时传入 `"aicode/forkAcrossCwd": true` 和匹配的 `"aicode/revision"`。匹配的请求会消耗这次授权。源记录缺失或轮次不连续时整次导入失败。
 
 ## 单次授权
 

@@ -47,6 +47,8 @@ export function createHarnessAdapter(context: HarnessPluginContext): HarnessAdap
   // AICode does not delegate to Host. Never pass a Host bearer token or override
   // the inspected gateway with the environment of an individual thread.
   const environment = { ...withNodeRuntimeOnPath(context.environment) }
+  const team = environment.AICODE_TEAM === '1'
+  const processes = environment.AICODE_SESSION_PROCESSES === '1'
   for (const key of Object.keys(environment))
     if (key.toUpperCase() === 'CODEXHOST_RUNTIME_TOKEN') delete environment[key]
   const installation = () => locate({ ...context, environment })
@@ -86,7 +88,13 @@ export function createHarnessAdapter(context: HarnessPluginContext): HarnessAdap
       }
     if (!result.ready || typeof result.model !== 'string' || !result.typescript)
       throw Error('Invalid AICode configuration')
-    return catalog(result, capabilities)
+    const forkAcrossCwd =
+      environment.AICODE_FORK_ACROSS_CWD === '1' && result.acpForkAcrossCwd === true
+    return catalog(result, {
+      ...capabilities,
+      history: { ...capabilities.history, forkAcrossCwd },
+      ...(team && { subagents: { observe: true, readTranscript: false } }),
+    })
   }
 
   async function inspect({ refresh = false } = {}): Promise<HarnessInspection> {
@@ -137,13 +145,18 @@ export function createHarnessAdapter(context: HarnessPluginContext): HarnessAdap
         return failure('unsupported', 'AICode requires an interactive thread')
       if (input.kind !== 'create') {
         const source = input.kind === 'resume' ? input.nativeRef : input.sourceRef
-        if (!nativeSessionRefSchema.safeParse(source).success || source.harnessId !== harnessId)
+        if (
+          !nativeSessionRefSchema.safeParse(source).success ||
+          source.harnessId !== harnessId ||
+          source.locator !== undefined
+        )
           return failure('invalidRequest', 'Incorrect AICode session identity')
         if (input.kind === 'fork') {
           const { checkpoint } = input
           if (
             !nativeCheckpointRefSchema.safeParse(checkpoint).success ||
             checkpoint.harnessId !== harnessId ||
+            checkpoint.locator !== undefined ||
             checkpoint.nativeSessionId !== source.nativeSessionId ||
             !/^[1-9]\d*$/.test(checkpoint.checkpointId) ||
             !Number.isSafeInteger(Number(checkpoint.checkpointId))
@@ -157,12 +170,15 @@ export function createHarnessAdapter(context: HarnessPluginContext): HarnessAdap
       if (inspection.status !== 'ready') return failure('unavailable', inspection.error.message)
       // Host omits preferences on fork. Carry only the source's confirmed settings,
       // never its temporary tool grants. ACP validates the actual workspace.
-      const source =
+      const matches =
         input.kind === 'fork'
-          ? [...sessions].find(
+          ? [...sessions].filter(
               (s) => s.initialState.nativeRef?.nativeSessionId === input.sourceRef.nativeSessionId,
             )
-          : undefined
+          : []
+      const source = matches[0]
+      if (matches.some((s) => s.cwd !== source?.cwd))
+        return failure('invalidState', 'Ambiguous AICode source workspace')
       const settings = choose(inspection, input.kind === 'fork' ? {} : input, source?.selection)
       if (!settings)
         return failure(
@@ -172,12 +188,22 @@ export function createHarnessAdapter(context: HarnessPluginContext): HarnessAdap
       const cli = installation()
       if (!cli) return failure('notInstalled', 'AICode installation missing')
       const args = [...cli.args, '--acp', ...clientFlags, '--tasks', '--write', '--snapshots']
+      if (team) args.push('--team')
+      if (processes) args.push('--exec', '--session-processes')
+      const transfer = input.kind === 'fork' && source !== undefined && input.cwd !== source.cwd
+      if (transfer) {
+        if (!inspection.capabilities.history.forkAcrossCwd)
+          return failure('unsupported', 'AICode cross-workspace forks are disabled')
+        const ref = source.forkReference(input.checkpoint.checkpointId)
+        if (!ref) return failure('checkpointNotFound', 'Reopen the AICode source thread to fork')
+        args.push('--acp-fork-from', ref)
+      }
       if (environment.AICODE_WEB_SEARCH === '1') {
         const search = searchPlugin(cli.args[0])
         if (!search) return failure('unavailable', 'AICode search plugin is missing')
         args.push('--plugin', search)
       }
-      const session = new Session(inspection, settings, () => sessions.delete(session))
+      const session = new Session(inspection, settings, () => sessions.delete(session), processes)
       sessions.add(session)
       return session.open(
         {
@@ -186,6 +212,7 @@ export function createHarnessAdapter(context: HarnessPluginContext): HarnessAdap
           cwd: input.cwd,
         },
         input,
+        transfer,
       )
     },
     async close() {

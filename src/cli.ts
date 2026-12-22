@@ -27,7 +27,9 @@ async function main() {
   if (v.resume) v.tui = true
   const persistent = !!(v.session || v.continue || v.resume)
   const selectTool = toolFilter(v)
-  const { root, path } = workspace(v.root)
+  if (v['acp-fork-from'] !== undefined && (!v.acp || !v['acp-history']))
+    throw Error('--acp-fork-from requires --acp --acp-history')
+  const { root, path, id } = workspace(v.root)
   if (v.package !== undefined)
     return console.log(
       JSON.stringify(
@@ -95,6 +97,11 @@ async function main() {
     ? (await import('./plugins/acp/index.ts')).acp({
         root,
         persistent: v['acp-history'],
+        workspaceId: v['acp-history'] ? id : undefined,
+        forkFrom:
+          v['acp-fork-from'] === undefined
+            ? undefined
+            : (await import('./cli/acp-fork.ts')).workspaceFork(v['acp-fork-from']),
         models: editorModels,
         ignoreMcp: v['acp-ignore-mcp'],
         terminal: v['acp-terminal'],
@@ -124,6 +131,13 @@ async function main() {
         })
       : undefined
   const line = chat && !ui ? (await import('./cli/plain.ts')).plain() : undefined
+  const pi = v.mode
+    ? (await import('./plugins/pi/rpc.ts')).piRpc(contextTokens, {
+        root,
+        write: v.write,
+        exec: v.exec,
+      })
+    : undefined
   const dialog =
     chat || browser ? (await import('./plugins/console.ts')).interactive(v.session) : undefined
   const approvals = local ?? ui ?? line
@@ -138,6 +152,12 @@ async function main() {
     const { approvalGrants } = await import('./plugins/grants.ts')
     plugins.push(await approvalGrants(root, dirname(path), allow))
   }
+  if (v.codemode !== undefined)
+    plugins.push((await import('./plugins/codemode.ts')).codemode(v.codemode, root))
+  if (v['pi-extension'])
+    plugins.push(
+      (await import('./plugins/pi/extensions.ts')).piExtensions(root, v['pi-extension'], pi?.ui),
+    )
   const ctx = await createHarness({
     root,
     model,
@@ -171,6 +191,7 @@ async function main() {
     approveFile: approvals?.approveFile,
     approveTool:
       bridge?.approveTool ??
+      pi?.approveTool ??
       (approvals
         ? async (call, signal) => {
             // Built-in actions have a richer prompt after version/argv validation.
@@ -217,6 +238,15 @@ async function main() {
       if (dialog) ctx.dialog.open(v.session)
     }
     for (const name of v.install ?? []) await ctx.extensions.install(name)
+    if (pi)
+      return await pi.run(
+        ctx,
+        process.stdin,
+        process.stdout,
+        cancel.signal,
+        v.session,
+        selection!.models,
+      )
     if (bridge) return await bridge.run(ctx, process.stdin, process.stdout, cancel.signal)
     if (local) {
       const url = await local.listen()

@@ -258,6 +258,7 @@ export function typeCases(ctx: Context, getProject: () => Project) {
   }
   const tool = defineTool({
     name: 'type_cases',
+    directOnly: true,
     access: 'read',
     description:
       'Define 1-8 exact TS type checks. setup: ./ imports and optional type aliases. Example case: {name:"literal",actual:"Box<1>",expected:"{value:1}"}. Fix code on failure. Only to correct mistaken tests resubmit all names with reason.',

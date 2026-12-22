@@ -62,6 +62,7 @@ export function turn(
   cwd: string,
   grants?: Grants,
   activateModel?: () => string,
+  observeTeam = false,
 ) {
   const controller = new AbortController()
   const signal = AbortSignal.any([stop, controller.signal])
@@ -308,10 +309,28 @@ export function turn(
           update(toolEnd(current.toolCallId, result.ok))
         }),
       ]
+      if (observeTeam)
+        release.push(
+          ctx.on('team/progress', (index, role, status, id) => {
+            const parent = id && calls.get(id)
+            if (!parent || parent.call.name !== 'delegate') return
+            update({
+              sessionUpdate: 'tool_call_update',
+              toolCallId: parent.toolCallId,
+              status: 'in_progress',
+              _meta: { 'aicode/worker': { index, role, status } },
+            })
+          }),
+        )
       if (grants?.mode === 'read-only')
         release.push(
           ctx.on('tool/deny', (tool) =>
-            tool.access !== 'read' || tool.requiresApproval ? true : undefined,
+            tool.access !== 'read' ||
+            tool.requiresApproval ||
+            tool.name === 'delegate' ||
+            tool.name === 'processLog'
+              ? true
+              : undefined,
           ),
         )
       try {

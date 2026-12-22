@@ -3,7 +3,7 @@
   "adapterApiVersion": 1,
   "id": "aicode",
   "name": "AICode",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "entry": "./plugin.mjs",
   "launchCommand": true,
   "iconStyle": {
@@ -18,15 +18,15 @@
   },
   "links": {
     "website": "https://github.com/zhiruiai/aicode",
-    "documentation": "https://github.com/zhiruiai/aicode/blob/main/docs/acp.md"
+    "documentation": "https://github.com/zhiruiai/aicode/blob/main/extensions/codex-host/README.md"
   },
   "installation": {
     "commands": [
       { "terminal": "Node.js 24.12+", "command": "npm ci --ignore-scripts && npm run build" }
     ],
     "before": {
-      "en": "Run in a trusted checkout of zhiruiai/aicode.",
-      "zh-CN": "在可信的 zhiruiai/aicode 源码根目录中构建。"
+      "en": "Build AICode 0.2.0-rc.30 in a trusted checkout of zhiruiai/aicode.",
+      "zh-CN": "在可信的 zhiruiai/aicode 源码根目录构建 AICode 0.2.0-rc.30。"
     },
     "after": {
       "en": "Select the installation directory or set AICODE_CLI to the absolute path of dist/cli.js. Start CodexHost with the AICode model environment.",
@@ -34,7 +34,7 @@
     }
   },
   "notice": {
-    "en": "Choose read-only, saved approvals or ask every time. Temporary approvals expire on reconnect. Shell disabled. History stored locally.",
-    "zh-CN": "可选只读、按授权执行或逐次确认。临时授权重连失效，使用 /permissions 管理。未开启 Shell，会话保存在本机。"
+    "en": "History is stored locally in plain text. Temporary approvals expire on reconnect. Subagents, cross-workspace forks and local commands are off by default. Each enabled command requires approval and runs with your account privileges.",
+    "zh-CN": "会话历史以明文保存在本机。临时授权在重连后失效，可用 /permissions 管理。子任务、跨工作区分支和本机命令默认关闭。启用后每条命令都需单独批准，以当前用户权限运行。"
   }
 }

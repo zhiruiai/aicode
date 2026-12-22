@@ -44,18 +44,27 @@ export function validate({ baseURL, model, apiKey, timeoutMs }: HttpOptions) {
   return endpoint
 }
 
-export const suggestions = {
+const suggestions = {
   deepseek: ['deepseek-flash', 'deepseek-v4-pro'],
   anthropic: ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-haiku-5-5'],
   openai: ['gpt-5.4', 'gpt-5.4-mini'],
   openrouter: ['openrouter/auto-code', 'openrouter/auto'],
-  custom: [],
-  llama: [],
 } as const
-export type Provider = keyof typeof suggestions
+
+export function suggestedModels(provider: string): readonly string[] {
+  return Object.hasOwn(suggestions, provider)
+    ? suggestions[provider as keyof typeof suggestions]
+    : []
+}
+
+interface Provider {
+  key: string
+  baseURL: string
+  model: string
+}
 
 export function providersFor(env: NodeJS.ProcessEnv) {
-  return {
+  const providers: Record<string, Provider> = {
     deepseek: {
       key: 'DEEPSEEK_API_KEY',
       baseURL: 'https://api.deepseek.com',
@@ -71,6 +80,26 @@ export function providersFor(env: NodeJS.ProcessEnv) {
     custom: { key: 'AICODE_API_KEY', baseURL: env.AICODE_BASE_URL ?? '', model: '' },
     llama: { key: 'AICODE_LLAMA_API_KEY', baseURL: llamaURL(env.AICODE_LLAMA_URL), model: '' },
   }
+  const aliases = env.AICODE_PROVIDERS?.trim()
+  if (!aliases) return providers
+  const names = aliases.split(/[,\s]+/)
+  const keys = new Set(Object.values(providers).map(({ key }) => env[key]))
+  for (const id of names) {
+    if (!/^[a-z][a-z0-9_]{0,31}$/.test(id) || id in providers || id === 'prototype')
+      throw Error('AICODE_PROVIDERS requires unique, non-reserved lowercase names')
+    const prefix = 'AICODE_' + id.toUpperCase()
+    const key = prefix + '_API_KEY'
+    const baseURL = env[prefix + '_BASE_URL']
+    if (!baseURL || !/^https?:\/\//i.test(baseURL) || /[\s?#\\]/.test(baseURL))
+      throw Error('Set a plain HTTP(S) AICODE_<NAME>_BASE_URL for each named provider')
+    const apiKey = env[key]
+    if (apiKey && keys.has(apiKey)) throw Error('Use a dedicated API key for each named provider')
+    validate({ baseURL, model: id, apiKey })
+    keys.add(apiKey)
+    providers[id] = { key, baseURL, model: env[prefix + '_MODEL'] ?? '' }
+  }
+  for (const id of names) checkName(id, keys)
+  return providers
 }
 
 export function checkName(model: string, keys: Iterable<string | undefined>) {
@@ -80,8 +109,11 @@ export function checkName(model: string, keys: Iterable<string | undefined>) {
     if (key && key.length >= 8 && model.includes(key)) throw new Error('Invalid model name')
 }
 
-export function configuration(env: NodeJS.ProcessEnv, priorKeys: Iterable<string> = []) {
-  const providers = providersFor(env)
+export function configuration(
+  env: NodeJS.ProcessEnv,
+  priorKeys: Iterable<string> = [],
+  providers = providersFor(env),
+) {
   let provider = env.AICODE_PROVIDER ?? (env.AICODE_BASE_URL ? 'custom' : undefined)
   if (!provider) {
     const candidates = Object.entries(providers).filter(
@@ -97,20 +129,22 @@ export function configuration(env: NodeJS.ProcessEnv, priorKeys: Iterable<string
     )
   if (!Object.hasOwn(providers, provider))
     throw new Error(
-      'Unknown AICODE_PROVIDER. Choose deepseek, openai, openrouter, anthropic, llama or custom.',
+      'Unknown AICODE_PROVIDER. Choose a built-in provider or a name from AICODE_PROVIDERS.',
     )
-  const entry = providers[provider as keyof typeof providers]
+  const entry = providers[provider]!
   const apiKey = env[entry.key]
   const model = env.AICODE_MODEL ?? entry.model
   if (!apiKey && official(provider)) throw new Error(`Set ${entry.key}`)
   if (provider === 'llama' && !entry.baseURL) throw new Error('Set AICODE_LLAMA_URL')
-  if (!entry.baseURL) throw new Error('Set AICODE_MODEL with AICODE_BASE_URL')
+  if (provider === 'custom' && !entry.baseURL)
+    throw new Error('Set AICODE_MODEL with AICODE_BASE_URL')
+  if (!entry.baseURL) throw new Error('Named provider is disabled')
   if (!model) throw new Error('Set AICODE_MODEL')
   checkName(model, [...priorKeys, ...Object.values(providers).map(({ key }) => env[key])])
   const options = { model, baseURL: entry.baseURL, apiKey, thinking: env.AICODE_THINKING }
   const protocol = wireProvider(validate(options), provider === 'anthropic')
   effort(protocol, model, options.thinking)
-  return { provider: provider as Provider, protocol, options }
+  return { provider, protocol, options }
 }
 
 /** Resolve the same local configuration as modelFromEnv without exposing secrets. */

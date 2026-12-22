@@ -37,12 +37,13 @@ interface Sessions {
     identity?: number,
   ): string | undefined
   usage(name: string): SessionUsage
+  turnUsage(name: string, revision: number): Details['usage']
   summary: ReturnType<typeof summaries>['summary']
   saveSummary: ReturnType<typeof summaries>['saveSummary']
   revision(name: string): number
   export(name: string, maxBytes?: number): Exchange[]
   archive(name: string, maxBytes?: number): Archive[]
-  import(name: string, turns: readonly Archive[], source?: PiSource): void
+  import(name: string, turns: Iterable<Archive>, source?: PiSource, register?: () => void): void
   source(name: string): PiSource | undefined
   list(): { name: string; turns: number }[]
   latest(): string | undefined
@@ -218,29 +219,35 @@ export function sessionStore(temporary = false, recall = false): Plugin {
           })
         },
         usage: (name) => records.usage(branches.identity(checked(name)) ?? -1),
+        turnUsage: (name, revision) =>
+          records.turnUsage(branches.identity(checked(name)) ?? -1, positive(revision, 'revision')),
         revision: (name) => Number(last.get(checked(name))?.value ?? 0),
         export: (name, maxBytes) => transcript(name, maxBytes),
         archive: (name, maxBytes) => transcript(name, maxBytes, true),
         source: (name) => records.source(branches.identity(checked(name)) ?? -1),
-        import(name, turns, source) {
+        import(name, turns, source, register) {
           idle(name)
-          if (!turns.length) throw Error('Empty session')
           branches.transaction(() => {
             if (branches.identity(name) !== undefined) throw Error('Target session already exists')
-            for (const [i, turn] of turns.entries()) {
+            let revision = 0
+            for (const turn of turns) {
+              revision++
               const parsed = archiveRecord.safeParse(turn)
-              if (!parsed.success) throw Error('Invalid exchange at ' + (i + 1))
+              if (!parsed.success) throw Error('Invalid exchange at ' + revision)
               const { prompt, answer, ...data } = parsed.data
               if (
                 [prompt, answer].some(
                   (text) => !text.trim() || text.includes('\0') || !text.isWellFormed(),
                 )
               )
-                throw Error('Invalid exchange at ' + (i + 1))
-              insert.run(name, i + 1, prompt, answer)
-              if (data.operations || data.usage) records.save(branches.identity(name)!, i + 1, data)
+                throw Error('Invalid exchange at ' + revision)
+              insert.run(name, revision, prompt, answer)
+              if (data.operations || data.usage)
+                records.save(branches.identity(name)!, revision, data)
             }
+            if (!revision) throw Error('Empty session')
             if (source) records.setSource(branches.identity(name)!, source)
+            register?.()
           })
         },
         latest() {

@@ -4,12 +4,11 @@ import type { Model } from '../contracts.ts'
 import { validate } from '../plugins/model/config.ts'
 import { switchableModelFromEnv, withStoredCredential } from '../plugins/model/index.ts'
 import { openRouterAuth } from '../plugins/model/openrouter.ts'
-import { redactor } from '../plugins/redaction.ts'
+import { redactor, secretNames } from '../plugins/redaction.ts'
 
 const providers = ['custom', 'openai', 'deepseek', 'anthropic', 'openrouter']
 const keyName = (provider: string) =>
   (provider === 'custom' ? 'AICODE' : provider.toUpperCase()) + '_API_KEY'
-const secretNames = [...providers.map(keyName), 'AICODE_LLAMA_API_KEY', 'AICODE_GIST_TOKEN']
 
 function listen(cancel: () => void, receive?: (char: string | undefined, key: Key) => void) {
   const { stdin } = process
@@ -29,6 +28,7 @@ function listen(cancel: () => void, receive?: (char: string | undefined, key: Ke
 function needsSetup(env: NodeJS.ProcessEnv) {
   return ![
     'AICODE_PROVIDER',
+    'AICODE_PROVIDERS',
     'AICODE_MODEL',
     'AICODE_BASE_URL',
     'AICODE_LLAMA_URL',
@@ -98,7 +98,7 @@ async function ask(label: string, limit: number, hidden = false) {
 
 async function authorizeOpenRouter() {
   const auth = openRouterAuth(globalThis.fetch, (code) =>
-    secretNames.some((name) => process.env[name] === code),
+    secretNames(process.env).some((name) => process.env[name] === code),
   )
   process.stdout.write('在浏览器打开以下网址，确认账户与费用限额。\r\n' + auth.url + '\r\n')
   const code = await ask('一次性授权码（不回显） > ', 2048, true)
@@ -162,7 +162,7 @@ export async function terminalModel(force = false) {
   const env =
     force || needsSetup(process.env) ? await setup() : await withStoredCredential(process.env)
   const { model: provider, models: controls, ...selection } = switchableModelFromEnv(env)
-  const pinned = Object.fromEntries(secretNames.map((name) => [name, env[name]]))
+  const pinned = Object.fromEntries(secretNames(env).map((name) => [name, env[name]]))
   const secrets = new Set<string>()
   const filter = () => redactor(pinned, secrets)
   const models = {

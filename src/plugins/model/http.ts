@@ -5,6 +5,7 @@ import {
   type Model,
   type ModelRequest,
   type ModelResponse,
+  type ModelRetry,
 } from '../../contracts.ts'
 import { validate } from './config.ts'
 import { effort, wireProvider } from './thinking.ts'
@@ -147,38 +148,71 @@ export async function jsonOnce(
   return firstFrame(response, signal, 1024 * 1024)
 }
 
-// Retrying after an SSE delta could duplicate visible output or a tool invocation.
-async function send(post: () => Promise<Response>, signal: AbortSignal) {
-  for (let attempt = 0; ; attempt++) {
-    signal.throwIfAborted()
-    let wait = 300 * 2 ** attempt
-    const response = await post().catch((error: unknown) => {
+async function backoff(response: Response, signal: AbortSignal, wait: number) {
+  const { status } = response
+  if (status === 400 || status === 422) {
+    // Keep only the typed failure. Never echo the provider's body or retry a generic 4xx.
+    try {
+      await firstFrame(response, signal, 16384)
+    } catch (error) {
       signal.throwIfAborted()
-      if (!(error instanceof TypeError)) throw error
-      if (attempt >= 2) throw new Error('Model network request failed')
-    })
-    if (response) {
-      if (response.ok) return response
-      const { status } = response
-      if (status === 400 || status === 422) {
-        // Keep only the typed failure. Never echo the provider's body or retry a generic 4xx.
-        try {
-          await firstFrame(response, signal, 16384)
-        } catch (error) {
-          signal.throwIfAborted()
-          if (error instanceof IncompleteResponse) throw error
-        }
-      } else await response.body?.cancel()
-      const after = response.headers.get('retry-after')
-      if (after) {
-        const ms = /^\d+$/.test(after) ? Number(after) * 1000 : Date.parse(after) - Date.now()
-        if (Number.isFinite(ms)) wait = Math.max(0, ms)
-      }
-      if (attempt >= 2 || wait > 30_000 || ![408, 429, 500, 502, 503, 504, 529].includes(status)) {
-        throw new Error(`Model HTTP ${status}`)
-      }
+      if (error instanceof IncompleteResponse) throw error
     }
-    await delay(wait, undefined, { signal })
+  } else await response.body?.cancel()
+  const after = response.headers.get('retry-after')
+  if (after) {
+    const ms = /^\d+$/.test(after) ? Number(after) * 1000 : Date.parse(after) - Date.now()
+    if (Number.isFinite(ms)) wait = Math.max(0, ms)
+  }
+  return [408, 429, 500, 502, 503, 504, 529].includes(status) ? wait : undefined
+}
+
+// Retrying after an SSE delta could duplicate visible output or a tool invocation.
+async function send(
+  post: () => Promise<Response>,
+  signal: AbortSignal,
+  read: (response: Response) => Promise<ModelResponse>,
+  retry?: ModelRetry,
+) {
+  const maxAttempts = 2
+  let attempt = 0
+  let success = false
+  let finalError = 'Model request failed'
+  try {
+    for (;;) {
+      signal.throwIfAborted()
+      const response = await post().catch((error: unknown) => {
+        signal.throwIfAborted()
+        if (!(error instanceof TypeError)) throw error
+      })
+      if (response?.ok) {
+        const result = await read(response)
+        success = true
+        return result
+      }
+      const wait = 300 * 2 ** attempt
+      const delayMs = response ? await backoff(response, signal, wait) : wait
+      const errorMessage = response
+        ? 'Model HTTP ' + response.status
+        : 'Model network request failed'
+      if (
+        attempt >= maxAttempts ||
+        retry?.enabled === false ||
+        delayMs === undefined ||
+        delayMs > 30000
+      ) {
+        finalError = errorMessage
+        throw Error(errorMessage)
+      }
+      attempt++
+      const cancel = new AbortController()
+      retry?.onStart?.({ attempt, maxAttempts, delayMs, errorMessage }, () => cancel.abort())
+      finalError = 'Retry cancelled'
+      await delay(delayMs, undefined, { signal: AbortSignal.any([signal, cancel.signal]) })
+      finalError = 'Model request failed'
+    }
+  } finally {
+    if (attempt) retry?.onEnd?.({ attempt, success, ...(!success && { finalError }) })
   }
 }
 
@@ -218,7 +252,7 @@ export function httpModel(options: HttpOptions, protocol: Protocol): Model {
         ...thinking,
         ...protocol.encode(request, endpoint.hostname),
       })
-      const response = await send(
+      return send(
         () =>
           fetch(endpoint, {
             method: 'POST',
@@ -228,8 +262,9 @@ export function httpModel(options: HttpOptions, protocol: Protocol): Model {
             body,
           }),
         signal,
+        (response) => protocol.read(response, request.onText, signal),
+        request.retry,
       )
-      return protocol.read(response, request.onText, signal)
     },
   }
 }
