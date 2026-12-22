@@ -161,7 +161,12 @@ function failure(cause: unknown) {
   if (cause instanceof IncompleteResponse && cause.reason === 'interrupted')
     return 'Interrupted model stream'
   const message = errorText(cause)
-  if (/^Model HTTP [45]\d{2}$/.test(message)) return message
+  if (
+    message === 'Model network request failed' ||
+    message === 'Empty model response' ||
+    /^Model HTTP [45]\d{2}$/.test(message)
+  )
+    return message
   if (message.startsWith('Verification failed:'))
     return 'Project verification failed. Review the configured check and fix the changes.'
   if (message.startsWith('TypeScript contract changed or unavailable:'))

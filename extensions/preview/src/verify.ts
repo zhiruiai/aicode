@@ -1,5 +1,6 @@
 import { extname } from 'node:path'
-import { chromium, type Browser } from 'playwright-core'
+import type { Browser } from 'playwright-core'
+import { inspectPage } from '../../../dist/plugins/code/html.js'
 import { readBytes, resolvePath } from '../../../dist/plugins/workspace/files.js'
 
 const origin = 'https://aicode.invalid'
@@ -240,7 +241,13 @@ async function check(browser: Browser, url: string, width: number) {
 async function main([entry, channel = 'chrome', ...extra]: string[]) {
   if (!entry?.endsWith('.html') || !['chrome', 'msedge'].includes(channel) || extra.length)
     throw Error('Usage: node verify.ts index.html [chrome|msedge]')
-  await resolvePath(process.cwd(), entry, AbortSignal.timeout(2000))
+  const page = await inspectPage(process.cwd(), entry, AbortSignal.timeout(2000))
+  if (page?.missing.length) {
+    console.log('Missing local files · ' + page.missing.join(', ') + ' · browser not started')
+    process.exitCode = 1
+    return
+  }
+  const { chromium } = await import('playwright-core')
   const url = origin + '/' + entry.split(/[\\/]/).map(encodeURIComponent).join('/')
   const browser = await chromium.launch({
     channel,

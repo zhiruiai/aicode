@@ -89,7 +89,7 @@ $env:AICODE_SESSION_PROCESSES = '0'
 
 只检查该绝对目录下的 `index.html`。会话目录必须与指定目录完全一致，子目录、其他项目和线程传入的环境变量不会启用检查。浏览器可选 `chrome`（默认）或 `msedge`。同一站点不能同时开启跨轮次进程。请使用真实目录和站点之外的可信 Node、AICode 源码安装及预览依赖，避开符号链接与目录重定向。验证脚本固定在所选 AICode 安装的 `extensions/preview/src/verify.ts`。
 
-删除 `AICODE_PREVIEW_ROOT` 即可关闭。配置变更在重新启动 Host 后生效。
+验证超过 2.5 秒时，客户端会显示“正在验证项目”，完成后显示结果和耗时。短检查不额外提示。删除 `AICODE_PREVIEW_ROOT` 即可关闭。配置变更在重新启动 Host 后生效。
 
 ## 审批与权限
 

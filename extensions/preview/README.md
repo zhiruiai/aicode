@@ -9,6 +9,8 @@ node D:/aicode-client/extensions/preview/src/verify.ts index.html
 aicode --write --verify "node D:/aicode-client/extensions/preview/src/verify.ts index.html msedge" "修复页面横向溢出"
 ```
 
+启动前先检查小型 HTML 文件直接引用的本地脚本和样式。确认缺少文件时，列出缺项并返回退出码 1，省去本次浏览器启动。带有 `<base>`、媒体条件、备用样式或不确定路径的引用交给浏览器判断。这一步只用于静态预览，其他 `--verify` 命令仍照常执行。
+
 默认使用 Chrome。两个页面并行加载，字体就绪后检查首帧。报告固定先给 320 像素触屏视口，再给 1280 像素桌面视口。触屏检查保留窄屏布局宽度，不模拟完整手机系统。接入 `--verify` 后，失败报告会反馈给模型，下一批修改保存后重新检查。退出码 0 表示本次未发现问题，1 表示页面检查失败，2 表示入口、环境或浏览器启动错误。
 
 有可用的 JavaScript 异常栈时，报告优先定位到本次加载的同源页面或脚本，例如 `index.html:254:13`。只取首个匹配位置，省略查询参数、完整堆栈和源码。浏览器未提供位置时只报告错误摘要。

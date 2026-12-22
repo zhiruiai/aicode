@@ -627,7 +627,16 @@ export class Session implements HarnessSession {
       else if (code === -32800) message = '本轮请求超时。'
       else if (reason === 'Interrupted model stream')
         message = '模型连接中断，未执行不完整的工具调用。'
-      else if (http)
+      else if (reason === 'Model network request failed')
+        message = '未能连接到模型服务，请检查网络、代理和模型地址。'
+      else if (reason === 'Empty model response') message = '模型没有返回正文或工具调用。'
+      else if (reason.startsWith('Project verification failed.'))
+        message = '项目验证未通过，请检查验证命令和本次改动。'
+      else if (reason.startsWith('TypeScript checks failed')) {
+        const codes = reason.match(/\bTS\d{3,5}\b/g)?.slice(0, 3)
+        message =
+          'TypeScript 检查未通过' + (codes?.length ? '（' + codes.join('、') + '）' : '') + '。'
+      } else if (http)
         message = `模型请求失败（HTTP ${http}）。` + (denied ? '请核对密钥和模型访问权限。' : '')
       this.#finish({
         status: 'failed',

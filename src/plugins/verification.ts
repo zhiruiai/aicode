@@ -6,6 +6,7 @@ import { CommandExitError, commandTool } from './command.ts'
 declare module 'cordis' {
   interface Events {
     'verification/current'(): string | undefined
+    'verification/start'(signal: AbortSignal): void
     'verification/matches'(candidate: readonly string[]): boolean
     'verification/end'(
       ok: boolean,
@@ -93,6 +94,7 @@ export function verification(root: string, argv: readonly string[], sandbox?: st
         } else {
           try {
             if (ctx.bail('tool/deny', check)) throw Error('Project check disabled in this mode')
+            ctx.emit('verification/start', signal)
             await check.execute({ program, args }, { signal })
           } catch (cause) {
             signal.throwIfAborted()

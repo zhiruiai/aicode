@@ -65,6 +65,7 @@ function previewScript(root: string, cwd: string, node: string, cli?: string) {
       node,
       cli,
       script,
+      join(base, 'dist', 'plugins', 'code', 'html.js'),
       join(base, 'dist', 'plugins', 'workspace', 'files.js'),
       join(base, 'dist', 'plugins', 'workspace', 'approval.js'),
       join(base, 'dist', 'plugins', 'approval.js'),

@@ -88,7 +88,7 @@ declare module 'cordis' {
     ): void
     'agent/steer'(signal: AbortSignal, update: string): void
     'agent/calls'(signal: AbortSignal, reply: Readonly<Reply>): void
-    'agent/hints'(signal: AbortSignal, hints: string[]): void
+    'agent/hints'(signal: AbortSignal, hints: string[], stepsLeft: number): void
     'agent/start'(
       signal: AbortSignal,
       notes: string[],
@@ -217,7 +217,7 @@ async function loop(
       hints.push(instruction)
       if (retry.evidence) hints.push(retry.evidence)
     }
-    ctx.emit('agent/hints', signal, hints)
+    ctx.emit('agent/hints', signal, hints, left)
     const {
       messages,
       tokens,

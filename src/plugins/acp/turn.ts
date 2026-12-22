@@ -416,6 +416,29 @@ export function turn(
           update(toolEnd(current.toolCallId, result.ok, current.summary))
         }),
       ]
+      if (progress) {
+        let check: { signal: AbortSignal; timer?: NodeJS.Timeout; start: number } | undefined
+        release.push(
+          ctx.on('verification/start', (signal) => {
+            clearTimeout(check?.timer)
+            check = { signal, start: performance.now() }
+            check.timer = setTimeout(() => {
+              if (check?.signal !== signal || signal.aborted) return
+              delete check.timer
+              progress.status('正在验证项目')
+            }, 2500)
+          }),
+          ctx.on('verification/end', (ok, _, signal) => {
+            if (!check || signal !== check.signal) return
+            clearTimeout(check.timer)
+            const elapsed = performance.now() - check.start
+            if (!check.timer)
+              progress.status(` · ${ok ? '通过' : '未通过'} · ${(elapsed / 1000).toFixed(1)} 秒\n`)
+            check = undefined
+          }),
+          () => clearTimeout(check?.timer),
+        )
+      }
       if (observeTeam)
         release.push(
           ctx.on('team/progress', (index, role, status, id) => {

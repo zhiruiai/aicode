@@ -254,17 +254,21 @@ export function verifyEdits(
   // A plan leaves the workspace empty. Keep the entry hint for that next step
   // only, and drop it as soon as another tool runs.
   const empty = new WeakMap<AbortSignal, 'plan' | 'entry'>()
-  ctx.on('agent/hints', (signal, hints) => {
+  ctx.on('agent/hints', (signal, hints, stepsLeft) => {
     const stage = empty.get(signal)
-    if (stage === 'plan') {
+    if (!stage || stepsLeft === 1) return
+    // Reserve room for the entry file, follow-up work and a final answer.
+    if (stage === 'plan' && stepsLeft >= 4) {
       empty.set(signal, 'entry')
       hints.push(
         '\n[Harness: Empty workspace. For a new UI, call plan alone now with two concise steps: small complete entry file first, then styling and behavior. Name a distinctive visual motif, layout and palette suited to the brief. One focal action, legible type, fit 320px.]',
       )
-    } else if (empty.delete(signal))
+    } else {
+      empty.delete(signal)
       hints.push(
-        '\n[Harness: Empty workspace. When building, write only the first small complete file now. Defer other files to the next call. For UI, prioritize one clear action and fit 320px.]',
+        '\n[Harness: Empty workspace. When building, start with a small complete entry file. For UI, make secondary text readable, fit 320px and wire every control to visible feedback.]',
       )
+    }
   })
   ctx.on('agent/start', async (signal, notes, data) => {
     const resumed: readonly string[] = (await ctx.get('tasks')?.resuming(signal)) ?? []
