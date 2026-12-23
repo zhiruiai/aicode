@@ -4,6 +4,38 @@ import { z } from 'zod'
 import { environment, nodeScript, terminate } from './command.ts'
 
 export const maxBytes = 1024 * 1024
+
+// Complete lines borrow the input. Only fragmented lines need scratch space.
+// RPC skips an oversized line through LF or EOF. MCP fails on the first excess byte.
+export function lineFrames(onOverflow?: () => never) {
+  let scratch: Buffer | undefined
+  let size = 0
+  const buffered = () => (size > maxBytes ? undefined : scratch?.subarray(0, size))
+  return function* (chunk?: Buffer) {
+    if (!chunk) {
+      if (size) yield buffered()
+      return
+    }
+    for (let start = 0; start < chunk.length;) {
+      const lf = chunk.indexOf(10, start)
+      const end = lf < 0 ? chunk.length : lf
+      if (!size && lf >= 0 && end - start <= maxBytes) yield chunk.subarray(start, lf)
+      else {
+        if (size + end - start > maxBytes) onOverflow?.()
+        else {
+          scratch ??= Buffer.allocUnsafe(maxBytes)
+          chunk.copy(scratch, size, start, end)
+        }
+        size += end - start
+        if (lf < 0) return
+        yield buffered()
+        size = 0
+      }
+      start = lf + 1
+    }
+  }
+}
+
 export const stdioConfig = z.strictObject({
   program: z.string().min(1),
   args: z.array(z.string()).optional(),

@@ -20,6 +20,7 @@ export interface Outcome {
 
 interface Toolkit {
   add(tool: Tool): () => void
+  has(name: string): boolean
   specs(): readonly ToolSpec[]
   reads(parent: ToolContext): {
     specs: readonly ToolSpec[]
@@ -161,6 +162,10 @@ export function toolkit(
             active = false
             registry.delete(name)
           }
+        },
+        has(name) {
+          const tool = registry.get(name)
+          return !!tool && allowed(tool)
         },
         specs() {
           return Array.from(registry.values()).filter(allowed).map(spec)

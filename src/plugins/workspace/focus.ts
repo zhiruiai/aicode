@@ -33,7 +33,7 @@ export function focusFiles(
     const task = pending.get(signal)
     pending.delete(signal)
     if (!task || !initial) return
-    if (!ctx.tools.specs().some((t) => t.name === 'read')) return
+    if (!ctx.tools.has('read')) return
     let bytes = 0
     const sources = await Promise.all(
       Array.from(task.paths, async (path) => {

@@ -354,7 +354,7 @@ export function examples(ctx: Context, getProject: () => Project, verify: boolea
     const alternate = result.alternative
     result.alternative = undefined
     const entry =
-      alternate && verify && ctx.tools.specs().some((tool) => tool.name === 'edit')
+      alternate && verify && ctx.tools.has('edit')
         ? { candidate: alternate, sampled: false }
         : candidates.get(signal)
     if (!entry) return ''

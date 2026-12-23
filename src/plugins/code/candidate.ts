@@ -64,7 +64,7 @@ export function candidateChecks(ctx: Context, getProject: () => Project) {
     masks.set(signal, mask)
   })
   function visible(signal: AbortSignal, ...texts: string[]) {
-    const tools = new Set(ctx.tools.specs().map((t) => t.name))
+    const tools = ctx.tools
     if (!tools.has('edit') || !tools.has('read') || !tools.has('code')) return false
     const mask = masks.get(signal)
     return !mask || texts.every((text) => mask(text) === text)

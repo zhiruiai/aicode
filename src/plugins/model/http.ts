@@ -101,16 +101,19 @@ export async function* frames(
   )) {
     pending += chunk
     if (pending.length > limit) throw new Error('Model frame too large')
-    if (!sse) continue
+    if (!sse || !chunk.includes('\n')) continue
     const blocks = pending.split(/\r?\n\r?\n/)
     pending = blocks.pop() ?? ''
     for (const block of blocks) {
       signal.throwIfAborted()
-      const data = block
-        .split(/\r?\n/)
-        .filter((line) => line.startsWith('data:'))
-        .map((line) => line.slice(5).trimStart())
-        .join('\n')
+      const data =
+        block.startsWith('data:') && !block.includes('\n')
+          ? block.slice(5).trimStart()
+          : block
+              .split(/\r?\n/)
+              .filter((line) => line.startsWith('data:'))
+              .map((line) => line.slice(5).trimStart())
+              .join('\n')
       if (!data) continue
       if (data.trim() === '[DONE]') return
       yield frame(data)

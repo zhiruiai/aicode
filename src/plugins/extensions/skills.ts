@@ -16,7 +16,7 @@ export interface SkillEntry {
 export function skillCommands(ctx: Context) {
   const entries: SkillEntry[] = []
   ctx.emit('skills/list', entries)
-  const enabled = entries.length && ctx.tools.specs().some((tool) => tool.name === 'skill')
+  const enabled = entries.length && ctx.tools.has('skill')
   return entries.filter(({ name, manual }) => (manual || enabled) && /^[\w-]{1,64}$/.test(name))
 }
 

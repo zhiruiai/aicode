@@ -3,11 +3,16 @@ import type { Readable, Writable } from 'node:stream'
 import type { Context } from 'cordis'
 import { z } from 'zod'
 import type { ModelSelection } from './model/index.ts'
-import { maxBytes } from './stdio.ts'
+import { lineFrames, maxBytes } from './stdio.ts'
 import { redactor } from './redaction.ts'
 export { redactor }
 
 const id = z.union([z.string().max(256), z.int(), z.null()]).optional()
+export const rpcImage = z.object({
+  type: z.literal('image'),
+  mimeType: z.enum(['image/png', 'image/jpeg', 'image/webp']),
+  data: z.string().refine((value) => value.isWellFormed()),
+})
 type Id = z.output<typeof id>
 const envelope = z.object({
   jsonrpc: z.literal('2.0'),
@@ -48,25 +53,10 @@ function error(id: Id, code: number, message: string, data?: object) {
 }
 export { error as rpcError, id as rpcId }
 
-// The limit applies to bytes before decoding. Discard oversized frames
-// through their next LF, then resume with a clean decoder.
 async function* frames(input: Readable) {
-  const line = Buffer.allocUnsafe(maxBytes)
-  let size = 0
-  for await (const part of input) {
-    const chunk = Buffer.isBuffer(part) ? part : Buffer.from(part)
-    for (let start = 0; start < chunk.length;) {
-      const lf = chunk.indexOf(10, start)
-      const end = lf < 0 ? chunk.length : lf
-      if (size + end - start <= maxBytes) chunk.copy(line, size, start, end)
-      size += end - start
-      if (lf < 0) break
-      yield size > maxBytes ? undefined : line.subarray(0, size)
-      size = 0
-      start = end + 1
-    }
-  }
-  if (size) yield size > maxBytes ? undefined : line.subarray(0, size)
+  const lines = lineFrames()
+  for await (const part of input) yield* lines(Buffer.isBuffer(part) ? part : Buffer.from(part))
+  yield* lines()
 }
 
 // Both RPC transports confirm input only on the step that consumes it. A

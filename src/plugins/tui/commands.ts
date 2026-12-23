@@ -96,7 +96,7 @@ export function commands({
         const guard = signal()
         if (arg === 'reset' || arg === 'session') return grants.manage(arg, guard)
         if (arg) throw Error('请使用 /permissions、/permissions session 或 /permissions reset')
-        const tools = new Set(ctx.tools.specs().map((tool) => tool.name))
+        const tools = ctx.tools
         const choices = [
           ...(tools.has('web_search') && ctx.get('exaQuery') ? grants.choices('search') : []),
           ...(tools.has('write') || tools.has('edit') ? grants.choices('files') : []),

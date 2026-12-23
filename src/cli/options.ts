@@ -203,7 +203,6 @@ export function parse() {
     if (v.mode !== 'rpc' || v.rpc) throw Error('Choose --mode rpc or --rpc')
     v.rpc = true
   }
-  v['max-output'] ??= process.env.AICODE_MAX_OUTPUT
   return { v, positionals }
 }
 

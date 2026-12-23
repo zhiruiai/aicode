@@ -286,7 +286,7 @@ export function verifyEdits(
   })
   ctx.on('agent/start', async (signal, notes, data) => {
     const resumed: readonly string[] = (await ctx.get('tasks')?.resuming(signal)) ?? []
-    const tools = new Set(ctx.tools.specs().map((tool) => tool.name))
+    const tools = ctx.tools
     if (
       !resumed.length &&
       !pinned.size &&
@@ -361,7 +361,7 @@ export function verifyEdits(
   ctx.on('tools/complete', async (results, signal) => {
     const entries = pages.get(signal)
     const lastWrite = entries?.size && results.findLast((r) => r.ok && r.access === 'write')
-    if (entries && lastWrite && ctx.tools.specs().some((t) => t.name === 'read')) {
+    if (entries && lastWrite && ctx.tools.has('read')) {
       for (const [path, previous] of entries) {
         const { text, pending } = await pageDiagnostics(workspace, path, signal)
         const target = typeof previous === 'string' ? lastWrite : previous

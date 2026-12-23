@@ -45,6 +45,7 @@ async function main() {
         await (await import('./cli/packages.ts')).managePackages(v, positionals, root),
       ),
     )
+  v['max-output'] ??= process.env.AICODE_MAX_OUTPUT
   if (await manage(v, root, path, positionals)) return
   const protocol = v.acp || v.rpc
   const browser = v.web || v.desktop
@@ -247,15 +248,6 @@ async function main() {
       if (dialog) ctx.dialog.open(v.session)
     }
     for (const name of v.install ?? []) await ctx.extensions.install(name)
-    if (pi)
-      return await pi.run(
-        ctx,
-        process.stdin,
-        process.stdout,
-        cancel.signal,
-        v.session,
-        selection!.models,
-      )
     if (bridge) return await bridge.run(ctx, process.stdin, process.stdout, cancel.signal)
     if (local) {
       const url = await local.listen()
@@ -265,14 +257,14 @@ async function main() {
       return
     }
     if (v.rpc) {
-      const { serveRpc } = await import('./plugins/rpc.ts')
-      return await serveRpc(
+      const serve = pi?.run ?? (await import('./plugins/rpc.ts')).serveRpc
+      return await serve(
         ctx,
         process.stdin,
         process.stdout,
         cancel.signal,
         v.session,
-        selection?.models,
+        selection!.models,
       )
     }
     if (ui) return await ui.run(cancel.signal)

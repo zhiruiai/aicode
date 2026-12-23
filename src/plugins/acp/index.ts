@@ -11,7 +11,7 @@ import { errorText } from '../../shared.ts'
 import { version } from '../../version.ts'
 import type { CommandOptions } from '../command.ts'
 import type { Exchange } from '../context.ts'
-import { rpcError, rpcId, serveJsonRpc } from '../rpc.ts'
+import { rpcError, rpcId, rpcImage, serveJsonRpc } from '../rpc.ts'
 import type { ToolApproval } from '../tools.ts'
 import { permissionModes, type Grants } from '../grants.ts'
 import { history } from './history.ts'
@@ -107,11 +107,7 @@ const prompt = session.extend({
           type: z.literal('resource'),
           resource: z.object({ uri: text, mimeType: text.optional(), text }),
         }),
-        z.object({
-          type: z.literal('image'),
-          mimeType: z.enum(['image/png', 'image/jpeg', 'image/webp']),
-          data: text,
-        }),
+        rpcImage,
         z.object({
           type: z.literal('audio'),
           mimeType: z.enum(['audio/wav', 'audio/mpeg', 'audio/mp3']),
@@ -297,8 +293,7 @@ export function acp({
           }
           // Negotiate observation only. The launcher must already have enabled these tools.
           const meta = init.data.clientCapabilities?._meta
-          team =
-            !!meta?.['aicode/team'] && ctx.tools.specs().some((tool) => tool.name === 'delegate')
+          team = !!meta?.['aicode/team'] && ctx.tools.has('delegate')
           observeJobs = !!meta?.['aicode/sessionProcesses'] && !!jobs
           observeProgress = !!meta?.['aicode/progress']
           allowSteer = !!meta?.['aicode/steer']

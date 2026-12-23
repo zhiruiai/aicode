@@ -13,7 +13,7 @@ import type { ToolApproval } from '../tools.ts'
 import { validateImages } from '../images.ts'
 import { printable, redactor } from '../redaction.ts'
 import { skillCommands, skillPrompt, skillReference } from '../extensions/skills.ts'
-import { serveJsonRpc } from '../rpc.ts'
+import { rpcImage, serveJsonRpc } from '../rpc.ts'
 import { events, modelInfo } from './events.ts'
 import { history, HistoryError } from './history.ts'
 import { piUi } from './ui.ts'
@@ -27,16 +27,7 @@ const name = z
   .refine((s) => s.isWellFormed() && !s.includes('\0'))
 const mode = z.enum(['one-at-a-time', 'all'])
 const text = z.string().refine((s) => !!s.trim() && s.isWellFormed())
-const images = z
-  .array(
-    z.object({
-      type: z.literal('image'),
-      mimeType: z.enum(['image/png', 'image/jpeg', 'image/webp']),
-      data: z.string(),
-    }),
-  )
-  .max(3)
-  .optional()
+const images = z.array(rpcImage).max(3).optional()
 const failure = (error: string, command = 'error', id?: string) => ({
   id,
   type: 'response',
@@ -407,7 +398,7 @@ export function piRpc(
                 return reply(command === 'set_thinking_level' ? undefined : { level })
               }
               case 'export_html': {
-                if (!workspace?.write || !ctx.tools.specs().some((tool) => tool.name === 'write'))
+                if (!workspace?.write || !ctx.tools.has('write'))
                   return fail('Export requires write access')
                 const file = z
                   .string()
@@ -422,7 +413,7 @@ export function piRpc(
                 return reply({ path: resolve(workspace.root, path) })
               }
               case 'bash': {
-                if (!workspace?.exec || !ctx.tools.specs().some((tool) => tool.name === 'run'))
+                if (!workspace?.exec || !ctx.tools.has('run'))
                   return fail('Bash requires --exec and run')
                 const line = text.parse(cmd.command)
                 const exclude = z.boolean().optional().parse(cmd.excludeFromContext)

@@ -295,7 +295,7 @@ export function registerMap(ctx: Context, p: Project) {
   const pending = new WeakMap<AbortSignal, { query: string; mask: (text: string) => string }>()
   ctx.on('agent/open', (signal, { prompt, mask, attachments }) => {
     if (attachments || namedSources(prompt).size || ctx.window.limit < 6000) return
-    if (!ctx.tools.specs().some((t) => t.name === 'code')) return
+    if (!ctx.tools.has('code')) return
     pending.set(signal, {
       query: identifiers(mask(prompt)),
       mask,
