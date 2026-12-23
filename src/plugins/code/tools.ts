@@ -176,13 +176,14 @@ export async function registerTools(
     access: 'read',
     schema,
     description:
-      'TS/JS, 1-based. diagnostics also checks HTML scripts and local assets. probe(source) checks ./ imports in memory, even after edit in the same batch. Assert with type T=AICodeExpect<AICodeEqual<A,B>>. query expands an alias. map(query/path), retrieve(query), impact(path), rename(query=new name) preview.',
+      'TS/JS. diagnostics(path) also checks HTML scripts and assets. probe(source) checks ./ imports in memory after edits. Assert type T=AICodeExpect<AICodeEqual<A,B>>. query expands an alias. map(query/path), retrieve(query), impact(path). Symbols use path,line,column (1-based). rename preview: query=new name.',
     async run(args, { signal }) {
       if (args.op === 'probe') {
         if (!args.source || args.path || args.line || args.column)
           throw new Error('Probe expects source with optional query and limit')
         return checks.run(signal, args.source, args.limit, args.query)
-      } else if (args.source !== undefined) throw new Error('Source is only valid for probe')
+      } else if (args.source !== undefined)
+        throw new Error('Use op="probe" for source or diagnostics(path) for a file.')
       if (args.op === 'diagnostics' && args.path && isPage(args.path))
         return (await pageDiagnostics(workspace, args.path, signal, args.limit)).text
       if (args.op === 'map' && (args.line || args.column || (args.path && args.query)))

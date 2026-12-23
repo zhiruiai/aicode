@@ -1,4 +1,5 @@
-export * from './contracts.ts'
+export type * from './contracts.ts'
+export { defineTool, IncompleteResponse, toolParameters } from './contracts.ts'
 export * from './core/index.ts'
 export * from './meter.ts'
 export * from './preset.ts'

@@ -1,14 +1,31 @@
 import { z } from 'zod'
 import type { Replacement } from './approval.ts'
 import { identity, type Snapshot } from './files.ts'
+import { path } from './schema.ts'
 import type { Version } from './versions.ts'
 
 const hunk = z.strictObject({ old: z.string().min(1), new: z.string() })
-export const edit = hunk.partial().extend({
-  edits: z.array(hunk).min(1).max(32).optional(),
-  whole: z.boolean().optional(),
-  version: z.string().optional(),
-})
+export const edit = z
+  .strictObject({
+    path,
+    ...hunk.partial().shape,
+    edits: z.array(hunk).min(1).max(32).optional(),
+    whole: z.boolean().optional(),
+    version: z.string().optional(),
+  })
+  .superRefine(({ edits, old, new: text, whole }, ctx) => {
+    const reject = (message: string) => ctx.addIssue({ code: 'custom', message })
+    if (edits) {
+      if (old !== undefined || text !== undefined || whole)
+        reject('Use {path,edits:[{old,new}]}. Omit top-level old, new and whole.')
+    } else if (whole) {
+      if (old !== undefined || text === undefined)
+        reject(
+          'Use {path,whole:true,new} without old for a complete file. For a partial edit remove whole.',
+        )
+    } else if (old === undefined || text === undefined)
+      reject('Use {path,old,new} for a unique match, or {path,whole:true,new} for a complete file.')
+  })
 
 function mismatch(reason: string, { content, version }: Snapshot, visible = false) {
   if (visible) {
@@ -34,8 +51,6 @@ function mismatch(reason: string, { content, version }: Snapshot, visible = fals
 
 export function plan(before: Snapshot, args: z.output<typeof edit>, evidence?: Version) {
   const { old, new: replacement, edits, whole, version } = args
-  if (edits && (old !== undefined || replacement !== undefined || whole))
-    throw Error('Use edits alone. Omit top-level old, new and whole.')
   const pinned = version === 'read' || (whole && version === undefined)
   const wrongHash = version !== undefined && version !== 'read' && version !== before.version
   const current =
@@ -46,10 +61,13 @@ export function plan(before: Snapshot, args: z.output<typeof edit>, evidence?: V
         ? 'Whole edit needs version or a visible complete file. Read it first.'
         : 'version:"read" needs a visible complete file. Read it first.',
     )
-  if ((pinned || wrongHash) && evidence && !current)
-    throw Error(
-      'Stale version. File changed since the visible revision. Read again and preserve external changes.',
-    )
+  function checkRevision() {
+    if (evidence && !current)
+      throw Error(
+        'Stale version. File changed since the visible revision. Read again and preserve external changes.',
+      )
+  }
+  if (pinned || wrongHash) checkRevision()
   if (wrongHash) {
     if (current)
       throw Error('Stale version. File matches the visible revision. Retry with version:"read".')
@@ -61,25 +79,37 @@ export function plan(before: Snapshot, args: z.output<typeof edit>, evidence?: V
   const mixed = crlf && /(?<!\r)\n/.test(content)
   const normalize = (text: string) => (mixed ? text : text.replace(/\r?\n/g, crlf ? '\r\n' : '\n'))
   if (whole) {
-    if (old !== undefined || replacement === undefined)
-      throw Error('Use whole=true with complete new text and omit old.')
-    let text = normalize(replacement)
+    let text = normalize(replacement!)
     if (content.startsWith('\uFEFF') && !text.startsWith('\uFEFF')) text = '\uFEFF' + text
     return { text, ranges: undefined }
   }
 
-  const changes =
-    edits ?? (old && replacement !== undefined ? [{ old, new: replacement }] : undefined)
-  if (!changes) throw Error('Provide old and new, edits, or whole=true with complete new text.')
+  const changes = edits ?? [{ old: old!, new: replacement! }]
   // Resolve every literal against the same input, including overlapping matches.
   const ranges = changes.map((change, index) => {
     const original = normalize(change.old)
     const text = normalize(change.new)
     const start = content.indexOf(original)
     const label = edits ? 'Edit ' + (index + 1) : 'Hunk'
-    if (start < 0) throw mismatch(label + ' not found.', before, current)
-    if (content.indexOf(original, start + 1) >= 0)
-      throw mismatch(label + ' must be unique. Include more surrounding lines.', before, current)
+    const second = start < 0 ? -1 : content.indexOf(original, start + 1)
+    if (start < 0 || second >= 0) {
+      checkRevision()
+      if (start < 0) throw mismatch(label + ' not found.', before, current)
+      let line = 1
+      let firstLine = 1
+      for (let i = 0; i < second; i++) {
+        if (content[i] !== '\n') continue
+        line++
+        if (i < start) firstLine = line
+      }
+      const where =
+        firstLine === line ? `twice on line ${line}` : `on lines ${firstLine} and ${line}`
+      throw mismatch(
+        `${label} must be unique. Matches ${where}. Include more surrounding text.`,
+        before,
+        current,
+      )
+    }
     if (original === text) throw Error(label + ' would leave the file unchanged.')
     return { start, end: start + original.length, text, index: index + 1 }
   })

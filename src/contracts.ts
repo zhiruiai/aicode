@@ -33,7 +33,17 @@ export function toolParameters(schema: z.ZodObject) {
   return parameters
 }
 
-// The model schema and runtime validator always come from the same definition.
+// Validate once, before approval and mutation tracking. A wrapper replacing
+// execute must always run its own code, even if it copied the tool metadata.
+type Prepared = (context: ToolContext) => Promise<string> | string
+const prepare = new WeakMap<Tool['execute'], (raw: unknown) => Prepared>()
+
+export function prepareTool(tool: Tool, raw: unknown): Prepared {
+  const { execute } = tool
+  return prepare.get(execute)?.(raw) ?? ((context) => execute.call(tool, raw, context))
+}
+
+/** Keep schema checks pure. They run before approval. Put side effects in run. */
 export function defineTool<S extends z.ZodObject>(
   input: Pick<Tool, 'name' | 'description' | 'access' | 'requiresApproval' | 'directOnly'> & {
     schema: S
@@ -41,16 +51,20 @@ export function defineTool<S extends z.ZodObject>(
   },
 ): Tool {
   const { schema, run, ...spec } = input
-  return {
-    ...spec,
-    parameters: toolParameters(schema),
-    async execute(raw, context) {
+  function parse(raw: unknown): Prepared {
+    const parsed = schema.safeParse(raw)
+    if (!parsed.success) throw new Error(z.prettifyError(parsed.error))
+    return (context) => {
       context.signal.throwIfAborted()
-      const parsed = schema.safeParse(raw)
-      if (!parsed.success) throw new Error(z.prettifyError(parsed.error))
       return run(parsed.data, context)
-    },
+    }
   }
+  const execute: Tool['execute'] = async (raw, context) => {
+    context.signal.throwIfAborted()
+    return parse(raw)(context)
+  }
+  prepare.set(execute, parse)
+  return { ...spec, parameters: toolParameters(schema), execute }
 }
 
 export interface Usage {

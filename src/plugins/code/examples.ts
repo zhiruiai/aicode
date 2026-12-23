@@ -3,7 +3,14 @@ import type TS from 'typescript'
 import { clip } from '../../shared.ts'
 import { candidateChecks, type Candidate } from './candidate.ts'
 import { optionalGroup } from './optional.ts'
-import { diagnosticText, display, expandAlias, referencedAlias, type Project } from './project.ts'
+import {
+  diagnosticText,
+  display,
+  expandAlias,
+  referencedAlias,
+  syntaxExcerpt,
+  type Project,
+} from './project.ts'
 
 // Follow only concrete aliases in the example. A generic wrapper would
 // require substitution, and a union or conditional can change the result.
@@ -237,9 +244,7 @@ function inspect(
       `${display(file)}:${at.line + 1}:${at.character + 1} ` +
       describeIssue(p.ts, program, issue, source.length, undefined, locate)
     if (!syntax.length) return report + negativeExample(p.ts, unit, issue, issues, source.length)
-    const left = source.slice(Math.max(0, pos - 60), pos)
-    const right = source.slice(pos, pos + 32)
-    return report + ' | ' + JSON.stringify(left + '▏' + right)
+    return report + syntaxExcerpt(source, pos)
   })
   if (issues.length > rows.length) rows.push('[truncated]')
   if (!issues.length && query) rows.push(query + ' = ' + expandAlias(p.ts, program, file, query))

@@ -88,10 +88,11 @@ export function workspaceTools(
     defineTool({
       name: 'edit',
       description:
-        'Unique exact old/new. Batch disjoint edits per file. whole:true + new needs a full read, attachment or version hash.',
+        'Unique exact {path,old,new}. Batch disjoint changes as {path,edits:[{old,new}]}. whole:true + new needs a full read, attachment or version hash.',
       access: 'write',
-      schema: edit.extend({ path }),
-      async run({ path, ...args }, { signal }) {
+      schema: edit,
+      async run(args, { signal }) {
+        const { path } = args
         const file = await resolvePath(base, path, signal)
         const before = await snapshot(file, signal)
         const { text, ranges } = plan(before, args, versions?.get(signal, file))

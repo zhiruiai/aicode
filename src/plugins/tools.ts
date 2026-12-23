@@ -1,6 +1,12 @@
 import { confirm, type Approval } from './approval.ts'
 import type { Context } from 'cordis'
-import type { Tool, ToolCall, ToolContext, ToolSpec } from '../contracts.ts'
+import {
+  prepareTool,
+  type Tool,
+  type ToolCall,
+  type ToolContext,
+  type ToolSpec,
+} from '../contracts.ts'
 import type { RunMeter } from '../meter.ts'
 import { type Plugin, provide } from '../core/index.ts'
 import { clip, errorText, positive } from '../shared.ts'
@@ -99,12 +105,13 @@ export function toolkit(
           !allowed(tool)
         )
           return { id, ok: false, content: 'Error: tool unavailable or denied' }
+        const { execute: implementation, access, requiresApproval } = tool
         ctx.emit('tool/start', call)
         const context = { signal, meter, id }
         let result: Outcome
         let dispatched = false
         try {
-          const args: unknown = JSON.parse(call.arguments)
+          const invoke = prepareTool(tool, JSON.parse(call.arguments))
           if (needsApproval(tool) && approveTool)
             await confirm(
               approveTool,
@@ -114,12 +121,19 @@ export function toolkit(
             )
           await ctx.parallel('tool/before', call, signal)
           signal.throwIfAborted()
+          if (
+            registry.get(name) !== tool ||
+            tool.execute !== implementation ||
+            tool.access !== access ||
+            tool.requiresApproval !== requiresApproval
+          )
+            throw Error('Tool changed before execution. Retry with the current tool.')
           if (tool.access !== 'read') {
             ctx.emit('tool/dispatch', call, tool.access, signal)
             dispatched = true
           }
           if (!nested && !needsApproval(tool)) outer.set(context, name)
-          const content = await tool.execute(args, context)
+          const content = await invoke(context)
           result = { id, ok: true, content: clip(content, 24000), access: tool.access }
         } catch (error) {
           result = { id, ok: false, content: 'Error: ' + clip(errorText(error), 6000) }

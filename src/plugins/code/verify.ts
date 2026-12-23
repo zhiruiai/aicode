@@ -16,6 +16,7 @@ import {
   display,
   isSource,
   newDiagnostics,
+  syntaxExcerpt,
   virtual,
   type CodeWorkspace,
   type Project,
@@ -119,6 +120,7 @@ async function compare(
   state: Pending,
   signal: AbortSignal,
   roots: ReadonlySet<string>,
+  visible: ReturnType<typeof examples>['visible'],
 ) {
   state.diagnostics = 0
   state.contractFailure = false
@@ -144,11 +146,15 @@ async function compare(
     if (!source && (contract || state.files.has(file)))
       throw new Error('File unavailable in bounded TypeScript index: ' + display(file))
     if (!source || !current) continue
+    let showSyntax = false
     function diagnostics(program?: TS.Program) {
       const src = program?.getSourceFile(file)
       if (!program || !src) return []
       const syntax = program.getSyntacticDiagnostics(src, cancellation)
-      if (syntax.length) return syntax
+      if (syntax.length) {
+        if (program === current) showSyntax = !contract && state.files.has(file)
+        return syntax
+      }
       const issues = program.getSemanticDiagnostics(src, cancellation)
       if (contract) return issues.filter(contractIssue)
       const missing = issues.some((d) => d.code === 2307 || d.code === 2688)
@@ -185,9 +191,14 @@ async function compare(
       if (contract) state.contractFailure = true
       const at = source.getLineAndCharacterOfPosition(error.start ?? 0)
       const starts = source.getLineStarts()
-      const line = contract
+      let line = contract
         ? ' | ' + clip(source.text.slice(starts[at.line], starts[at.line + 1]).trim(), 180)
         : ''
+      if (showSyntax) {
+        showSyntax = false
+        if (error.start !== undefined && visible(signal, source.text))
+          line = syntaxExcerpt(source.text, error.start)
+      }
       rows.push(`${display(file)}:${at.line + 1}:${at.character + 1} ${clip(key, 240)}${line}`)
       if (
         !explainedIndex &&
@@ -234,11 +245,13 @@ export function verifyEdits(
       ...(cases?.roots(signal) ?? []),
       ...checks.roots(signal),
     ])
-    const errors = await compare(getProject(), state, signal, roots).catch((error: unknown) => {
-      // The agent and toolkit rethrow the original abort after listeners settle.
-      if (signal.aborted) return undefined
-      throw error
-    })
+    const errors = await compare(getProject(), state, signal, roots, checks.visible).catch(
+      (error: unknown) => {
+        // The agent and toolkit rethrow the original abort after listeners settle.
+        if (signal.aborted) return undefined
+        throw error
+      },
+    )
     if (!errors || signal.aborted) return undefined
     ctx.emit('code/check', errors, signal)
     if (!errors.length) {

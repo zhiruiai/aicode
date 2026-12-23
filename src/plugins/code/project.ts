@@ -28,6 +28,11 @@ export const isSource = (name: string) =>
 export const diagnosticText = (ts: typeof TS, issue: TS.Diagnostic) =>
   `TS${issue.code} ${ts.flattenDiagnosticMessageText(issue.messageText, ' ')}`
 
+export function syntaxExcerpt(text: string, pos: number) {
+  const left = text.slice(Math.max(0, pos - 60), pos)
+  return ' | ' + JSON.stringify(left + '▏' + text.slice(pos, pos + 32))
+}
+
 // Edits can move existing errors. In unchanged consumers the same message
 // at a different location is a new failure. Each call compares a single file.
 export function* newDiagnostics(

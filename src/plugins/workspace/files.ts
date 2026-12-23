@@ -165,6 +165,13 @@ export function workspaceEdits(root: string, journal?: Journal, approve?: FileAp
   }
 }
 
+function failCreate(error?: unknown): never {
+  if (error !== undefined && (error as NodeJS.ErrnoException)?.code !== 'EEXIST') throw error
+  throw Object.assign(Error('File already exists. Use edit to change it or choose a new path.'), {
+    code: 'EEXIST',
+  })
+}
+
 export async function commit(
   root: string,
   path: string,
@@ -184,7 +191,7 @@ export async function commit(
       // Validate existing parents without mkdir, opening a stage or reserving a snapshot.
       try {
         await resolvePath(root, normalized, signal)
-        throw new Error('File already exists')
+        failCreate()
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
       }
@@ -279,10 +286,10 @@ async function publish(
           code !== 'ENOSYS' &&
           !(process.platform === 'win32' && (code === 'EISDIR' || code === 'EPERM'))
         )
-          throw error
+          failCreate(error)
         await resolvePath(root, path, signal, true)
         signal.throwIfAborted()
-        const target = await open(file, 'wx', 0o600)
+        const target = await open(file, 'wx', 0o600).catch(failCreate)
         // Never remove an unverified destination on a partial write.
         status = 'pending'
         created = await completeCreate(file, target, content, hash, !!journal)
