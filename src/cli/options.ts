@@ -74,7 +74,7 @@ export const help = `aicode [options] [task]    Omit task for interactive use or
   --steps N           Model calls per task (24)
   --context N         Estimated input tokens per request (32000)
   --budget N          Total input + output token budget (250000)
-  --max-output N      Maximum output tokens per request (AICODE_MAX_OUTPUT, default 8192)
+  --max-output N      Hard output cap (AICODE_MAX_OUTPUT). Default 8192, split retry up to 16384
   --timeout N         Task timeout in seconds (600)
   --plugin PATH       Load a trusted ESM plugin (repeatable, full host access)
   --package ACTION    list | install/update NAME --catalog FILE | remove NAME

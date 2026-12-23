@@ -50,7 +50,7 @@ function recoveryHint(data: unknown) {
 function stopMessage(reason: string, meta?: Record<string, unknown> | null) {
   if (reason === 'max_tokens') {
     const limit = meta?.['aicode/limit']
-    if (limit === 'context') return '模型上下文已满。请减少附件或缩短输入后重试。'
+    if (limit === 'context') return '上下文容量不足。请减少附件或缩短输入后重试。'
     if (limit === 'budget') {
       const b = meta?.['aicode/budget']
       const count =
@@ -70,7 +70,7 @@ function stopMessage(reason: string, meta?: Record<string, unknown> | null) {
         typeof count === 'number' && Number.isSafeInteger(count) && count > 0
           ? `（本次输出 ${count} Token）`
           : ''
-      return `模型输出被截断${size}。未执行截断的工具调用，请分步继续。`
+      return `单次输出被截断${size}。该次调用未执行，之前已保存的改动仍保留。建议分文件继续。`
     }
     return '已达到模型或任务的 Token 限制。请缩小任务范围后重试。'
   }

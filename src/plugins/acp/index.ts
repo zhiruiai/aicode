@@ -133,6 +133,7 @@ function stopped(error: unknown): { stopReason: string; _meta?: object } | undef
     },
   })
   if (error instanceof RangeError) {
+    if (error.message.endsWith('context capacity')) return limit('context')
     if (error.message.startsWith('Step limit')) return { stopReason: 'max_turn_requests' }
     if (error.message.startsWith('Token budget')) return limit('budget')
   }

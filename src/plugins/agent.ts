@@ -15,7 +15,7 @@ import { clip, positive } from '../shared.ts'
 import { checkReferences } from './context-reads.ts'
 import type { ContextSource, Exchange } from './context.ts'
 import type { Outcome } from './tools.ts'
-import { RunMeter, type ObserveRequest } from '../meter.ts'
+import { RunMeter, TokenBudgetError, type ObserveRequest } from '../meter.ts'
 import { redactor } from './redaction.ts'
 import { validateImages, validateAudio } from './images.ts'
 import { recording } from './sessions/records.ts'
@@ -129,7 +129,7 @@ function validate(reply: Reply) {
 
 async function loop(
   ctx: Context,
-  limits: Required<Limits>,
+  limits: Required<Limits> & { splitOutput: number },
   task: RunOptions & {
     prompt: string
     signal: AbortSignal
@@ -188,10 +188,10 @@ async function loop(
   let previousReads: readonly Outcome[] | undefined
   let repeats = 0
   let emptyAt = 0
-  const split =
-    '\n[Harness: Output limit reached. No calls from that response ran. Keep the original scope. Skip the preamble. If editing, make one small complete change per call.]'
+  const splitHint =
+    '\n[Harness: Output limit reached. No calls from that response ran. Keep the original scope. Skip the preamble. Send just one small complete change this response. Split large files into working modules.]'
   let recovery:
-    { before?: number; hint?: string; error: IncompleteResponse; step: number } | undefined
+    { before?: number; split?: boolean; error: IncompleteResponse; step: number } | undefined
   function correction() {
     const update = task.steer?.()
     signal.throwIfAborted()
@@ -211,7 +211,8 @@ async function loop(
     const finalAnswerOnly = left === 1
     if (finalAnswerOnly) await ctx.parallel('agent/settle', signal, 'answer')
     const hints: string[] = []
-    if (recovery?.step === step && recovery.hint) hints.push(recovery.hint)
+    const splitting = recovery?.step === step && recovery.split
+    if (splitting) hints.push(splitHint)
     if (previous && repeats === 2 && !finalAnswerOnly)
       hints.push('\n[Harness: Repeated request. A third identical request stops the task.]')
     if (emptyAt === step - 1 && emptyAt)
@@ -234,7 +235,7 @@ async function loop(
     if (blocked && finalAnswerOnly) throw Error(blocked)
     if (recovery?.step === step) {
       if (tokens >= meter.remaining) throw recovery.error
-      if (recovery.hint && !messages.at(-1)?.content.includes(recovery.hint)) throw recovery.error
+      if (splitting && !messages.at(-1)?.content.includes(splitHint)) throw recovery.error
       if (recovery.before !== undefined) {
         if (tokens >= recovery.before) throw recovery.error
         ctx.emit('agent/recover', session, recovery.before, tokens)
@@ -246,11 +247,17 @@ async function loop(
         step: meter.steps + 1,
         contextTokens: tokens,
         remaining: meter.remaining,
-        ...(recovery?.step === step && recovery.hint ? { split: true as const } : {}),
+        ...(splitting && { split: true as const }),
       })
     let streamed = false
     let reply: Reply
-    const maxTokens = Math.min(limits.maxOutput, meter.remaining - tokens)
+    // Only the existing split retry can expand. Leave room to replay its
+    // tool arguments and obtain a final answer under the same run budget.
+    const cap =
+      splitting && meter.remaining >= 2 * (tokens + limits.splitOutput) + 512
+        ? limits.splitOutput
+        : limits.maxOutput
+    const maxTokens = Math.min(cap, meter.remaining - tokens)
     try {
       reply = await meter.complete(
         ctx.model,
@@ -271,15 +278,11 @@ async function loop(
       )
     } catch (error) {
       signal.throwIfAborted()
-      if (
-        recovery ||
-        finalAnswerOnly ||
-        (blocked && left === 2) ||
-        !(error instanceof IncompleteResponse)
-      )
-        throw error
+      if (!(error instanceof IncompleteResponse)) throw error
       const length = error.reason === 'length' || error.reason === 'max_tokens'
       const capped = length && error.usage && error.usage.output >= maxTokens
+      if (capped && maxTokens < cap) throw new TokenBudgetError('limited model output', meter)
+      if (recovery || finalAnswerOnly || (blocked && left === 2)) throw error
       // A preamble can precede a truncated tool batch. Never retry a visible
       // answer or a dropped stream, or execute any part of the aborted batch.
       if (streamed && !(capped && error.endedInTool)) throw error
@@ -288,7 +291,7 @@ async function loop(
         // Only the uncommitted model step may be retried. Neither a disconnect
         // nor a full completion budget warrants deleting confirmed tool history.
         if (left < 3 || meter.remaining < tokens + maxTokens) throw error
-        recovery = { error, step: step + 1, hint: interrupted ? undefined : split }
+        recovery = { error, step: step + 1, split: !interrupted }
       } else {
         if ((!length || !error.usage) && error.reason !== 'model_context_window_exceeded')
           throw error
@@ -374,7 +377,7 @@ async function loop(
     // Only a confirmed write earns another split. Reads and denials cannot
     // keep a failed generation alive, and the run meter never resets.
     const wrote = results.some((r) => r.ok && r.access === 'write')
-    if (wrote && recovery?.hint) recovery = undefined
+    if (wrote && recovery?.split) recovery = undefined
     changed ||= wrote || results.some((r) => r.access === 'exec')
     // Polling a changing read (e.g. a build log) is progress.
     if (repeats === 2 && previousReads?.some((r, i) => r.content !== results[i]?.content))
@@ -394,6 +397,7 @@ export function agent(options: Limits = {}, defaultModel?: string): Plugin {
   const limits = {
     steps: positive(options.steps ?? 24, 'steps'),
     maxOutput: positive(options.maxOutput ?? 8192, 'maxOutput'),
+    splitOutput: options.maxOutput ?? 16384,
     budget: positive(options.budget ?? 250000, 'budget'),
     timeoutMs: positive(options.timeoutMs ?? 600000, 'timeoutMs'),
   }
