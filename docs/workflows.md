@@ -10,6 +10,10 @@
 
 上述选项只控制模型工具。显式启用的项目说明、文件聚焦、验证命令和宿主插件依然可以运行。处理外部文本时应按需启用这些选项。
 
+`list` 和 `search` 都可以用 `glob` 在读取前筛选文件，无需开启命令执行。`*.ts` 匹配各层目录下的文件名，`src/**/*.{ts,tsx}` 从指定的 `path` 目录开始匹配。模式最多 128 个字符，可用一组花括号列举选项，不支持范围展开和扩展通配符。返回的路径始终相对工作区根目录。路径保护、遍历上限和读取预算仍然生效。
+
+`search` 默认逐行查找区分大小写的字面量。例如 `{"path":"src","glob":"*.ts","query":"subtotal","ignoreCase":true,"context":2}` 也会找到 `subTotal`，并显示前后各两行。可选的 `context` 范围为 0 到 3 行，重叠部分只显示一次。行号后的 `:` 表示命中，`-` 表示相邻行。`limit` 只计算命中行。
+
 ```powershell
 node dist/cli.js --root D:\project --code --team --session issue-17 "定位计价异常，分别让两个子任务检查实现和测试，并列出证据"
 node dist/cli.js --root D:\project --code --session issue-17 --write --snapshots --verify "npm test" "按调查结果修复，补回归测试"

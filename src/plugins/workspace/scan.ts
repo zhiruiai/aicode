@@ -1,11 +1,18 @@
 import { lstat, opendir } from 'node:fs/promises'
-import { join, relative, sep } from 'node:path'
+import { basename, join, posix, relative, sep } from 'node:path'
 import { blocked, readText, resolvePath } from './files.ts'
+import type { Scan } from './schema.ts'
 
 // Avoid a full split for dense files. Only requested lines survive this pass.
-export function numberedLines(text: string, limit: number, start = 1, query?: string) {
+export function numberedLines(text: string, limit: number, start = 1, search?: Scan, prefix = '') {
   const rows: string[] = []
+  const query = search?.ignoreCase ? search.query?.toLowerCase() : search?.query
+  const context = search?.context ?? 0
+  const before: string[] = []
+  let after = 0
   let count = 0
+  if (query && !(search?.ignoreCase ? text.toLowerCase() : text).includes(query))
+    return { rows, count }
   for (let offset = 0; offset < text.length;) {
     const begin = offset
     const nl = text.indexOf('\n', offset)
@@ -15,13 +22,30 @@ export function numberedLines(text: string, limit: number, start = 1, query?: st
     if (count < start || rows.length >= limit) continue
     let line = text.slice(begin, nl >= 0 && text[end - 1] === '\r' ? end - 1 : end)
     if (query) {
-      const at = line.indexOf(query)
-      if (at < 0) continue
+      const at = (search?.ignoreCase ? line.toLowerCase() : line).indexOf(query)
+      if (at < 0) {
+        if (!context) continue
+        // Keep each match and its context together when the caller slices by match count.
+        const row = `${prefix}${count}- ${line.length > 200 ? line.slice(0, 200) + '…' : line}`
+        if (after) {
+          rows[rows.length - 1] += '\n' + row
+          after--
+        } else {
+          if (before.length === context) before.shift()
+          before.push(row)
+        }
+        continue
+      }
+      after = context
       const from = Math.max(0, at - 120)
       const to = at + query.length + 160
       line = (from ? '…' : '') + line.slice(from, to) + (to < line.length ? '…' : '')
     }
-    rows.push(`${count}: ${line}`)
+    const row = `${prefix}${count}: ${line}`
+    if (before.length) {
+      rows.push(before.join('\n') + '\n' + row)
+      before.length = 0
+    } else rows.push(row)
     if (query && rows.length === limit) break
   }
   return { rows, count }
@@ -79,10 +103,15 @@ export async function* walk(
 export async function scan(
   root: string,
   signal: AbortSignal,
-  { path = '.', limit = 80, query }: { path?: string; limit?: number; query?: string },
+  options: Scan,
   report?: (count: number, truncated: boolean) => void,
 ) {
+  const { path = '.', limit = 80, glob, query } = options
   const start = await resolvePath(root, path, signal)
+  const pattern = glob?.replaceAll('\\', '/').replace(/^(\.\/)+/, '')
+  // Avoid expanding ranges or products of alternatives for every visited file.
+  if (pattern && /\{.*(?:\{|\.\.)|[?*+@!]\(/.test(pattern))
+    throw Error('Use a simple file glob, e.g. src/**/*.{js,ts}')
   const budget = { remaining: 32 * 1024 * 1024 }
   const rows: string[] = []
   const batch: string[] = []
@@ -101,8 +130,7 @@ export async function scan(
       skipped++
       return []
     }
-    if (!content.includes(query)) return []
-    return numberedLines(content, limit + 1, 1, query).rows.map((row) => `${name}:${row}`)
+    return numberedLines(content, limit + 1, 1, options, name + ':').rows
   }
 
   async function flush() {
@@ -114,6 +142,13 @@ export async function scan(
     if (file === null) {
       truncated = true
       break
+    }
+    if (pattern !== undefined) {
+      const target =
+        pattern.includes('/') && file !== start
+          ? relative(start, file).split(sep).join('/')
+          : basename(file)
+      if (!posix.matchesGlob(target, pattern)) continue
     }
     batch.push(file)
     if (batch.length >= 8) await flush()

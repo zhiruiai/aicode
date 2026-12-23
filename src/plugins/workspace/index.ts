@@ -8,7 +8,7 @@ import { visibleVersions } from './versions.ts'
 import { focusFiles } from './focus.ts'
 import { commit, type Journal, resolvePath, snapshot, workspaceEdits } from './files.ts'
 import { numberedLines, scan } from './scan.ts'
-import { limit, path, readRange } from './schema.ts'
+import { listing, path, readRange, search } from './schema.ts'
 
 export type { FileApproval, FileChange } from './approval.ts'
 
@@ -46,7 +46,7 @@ export function workspaceTools(
       name: 'list',
       description: 'List files recursively.',
       access: 'read',
-      schema: z.strictObject({ path: path.optional(), limit }),
+      schema: listing,
       run: (args, { signal, id }) =>
         scan(base, signal, args, (count, truncated) => {
           if (id) ctx?.emit('workspace/list', id, count, truncated)
@@ -54,9 +54,9 @@ export function workspaceTools(
     }),
     defineTool({
       name: 'search',
-      description: 'Case-sensitive literal line search.',
+      description: 'Literal line search. Limit counts matches.',
       access: 'read',
-      schema: z.strictObject({ path: path.optional(), query: z.string().min(1).max(512), limit }),
+      schema: search,
       run: (args, { signal }) => scan(base, signal, args),
     }),
     defineTool({

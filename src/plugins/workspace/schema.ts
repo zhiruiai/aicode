@@ -4,5 +4,16 @@ import { z } from 'zod'
 const line = z.int().min(1).meta({ maximum: undefined })
 export const path = z.string().min(1).max(2048)
 export const limit = z.int().min(1).max(300).optional()
+export const listing = z.strictObject({
+  path: path.optional(),
+  glob: z.string().min(1).max(128).optional(),
+  limit,
+})
+export const search = listing.extend({
+  query: z.string().min(1).max(512),
+  ignoreCase: z.boolean().optional(),
+  context: z.int().min(0).max(3).optional(),
+})
+export type Scan = Partial<z.infer<typeof search>>
 export const filePosition = z.strictObject({ path, line, column: line })
 export const readRange = z.strictObject({ path, start: line.default(1), limit: limit.default(120) })
