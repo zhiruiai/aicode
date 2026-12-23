@@ -8,14 +8,21 @@ interface Source {
   readonly text: string
 }
 
-export function importSpecifiers(ts: typeof TS, text: string) {
-  return ts.preProcessFile(text, true, true).importedFiles
-}
-
 const perFile = 512
 // Only cache specifiers of immutable snapshots. A new sibling may change
 // resolution even when the importing file itself was not edited.
-const specifiers = new WeakMap<Source, string[]>()
+const specifiers = new WeakMap<Source, readonly string[]>()
+
+export function importSpecifiers(ts: typeof TS, source: Source, bounded = false) {
+  const cached = specifiers.get(source)
+  // A discovery scan keeps one extra entry to signal overflow. Verification
+  // needs every import, so never use an overflowing prefix as the full list.
+  if (cached && (bounded || cached.length <= perFile)) return cached
+  const refs = ts.preProcessFile(source.text, true, true).importedFiles
+  const names = (bounded ? refs.slice(0, perFile + 1) : refs).map((ref) => ref.fileName)
+  if (bounded || names.length <= perFile) specifiers.set(source, names)
+  return names
+}
 
 // Only resolve local specifiers through the supplied in-memory host. The
 // bounded discovery pass and the wider navigation catalog use the same rules.
@@ -28,13 +35,7 @@ export function relativeImports(
   remaining = perFile,
 ) {
   const limit = Math.min(remaining, perFile)
-  let specs = specifiers.get(source)
-  if (!specs) {
-    specs = importSpecifiers(ts, source.text)
-      .slice(0, perFile + 1)
-      .map((ref) => ref.fileName)
-    specifiers.set(source, specs)
-  }
+  const specs = importSpecifiers(ts, source, true)
   const targets = new Set<string>()
   const names = new Set(specs.slice(0, limit))
   for (const fileName of names) {

@@ -276,9 +276,6 @@ export function project(
     }
     return { ...trial, file }
   }
-  function specifiers(text: string) {
-    return new Set(importSpecifiers(ts, text).map((ref) => ref.fileName))
-  }
   // Ask the same TS resolver for candidate paths. Real reads still go through
   // resolvePath/readText and share the index's count and byte limits.
   function addImports(names: Set<string>, name: string, text: string) {
@@ -289,7 +286,7 @@ export function project(
       },
       readFile: () => undefined,
     }
-    for (const fileName of specifiers(text)) {
+    for (const fileName of new Set(importSpecifiers(ts, { text }))) {
       if (names.size >= maxFiles) break
       if (fileName.startsWith('.')) ts.resolveModuleName(fileName, name, options, candidates)
     }
@@ -304,7 +301,7 @@ export function project(
     const targets = new Map<string, string | undefined>()
     const entry = files.get(name)
     if (entry) {
-      for (const fileName of specifiers(entry.text)) {
+      for (const fileName of new Set(importSpecifiers(ts, entry))) {
         const target = ts.resolveModuleName(fileName, name, options, host).resolvedModule
           ?.resolvedFileName
         targets.set(fileName, target && files.has(target) ? target : undefined)
