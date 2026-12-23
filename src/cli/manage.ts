@@ -61,13 +61,14 @@ async function operation(
     }
     try {
       const model = (await import('../plugins/model/config.ts')).modelInfo()
+      const maxOutput = number(v['max-output'], 'max-output')
       if ((v.code || v.contract || v['test-first'] || v['check-code']) && !details.typescript)
         throw Error('Install typescript to use code tools')
       const client = v['acp-models'] && {
         ...(await import('../plugins/acp/models.ts')).acpModels().catalog,
         modes: (await import('../plugins/grants.ts')).permissionModes,
       }
-      return { ...details, ready: true, ...model, ...client }
+      return { ...details, ready: true, ...model, ...client, maxOutput }
     } catch (error) {
       process.exitCode = 1
       return { ...details, ready: false, error: errorText(error) }

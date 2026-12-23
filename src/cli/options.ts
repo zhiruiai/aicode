@@ -74,7 +74,7 @@ export const help = `aicode [options] [task]    Omit task for interactive use or
   --steps N           Model calls per task (24)
   --context N         Estimated input tokens per request (32000)
   --budget N          Total input + output token budget (250000)
-  --max-output N      Maximum output tokens per request (8192)
+  --max-output N      Maximum output tokens per request (AICODE_MAX_OUTPUT, default 8192)
   --timeout N         Task timeout in seconds (600)
   --plugin PATH       Load a trusted ESM plugin (repeatable, full host access)
   --package ACTION    list | install/update NAME --catalog FILE | remove NAME
@@ -203,6 +203,7 @@ export function parse() {
     if (v.mode !== 'rpc' || v.rpc) throw Error('Choose --mode rpc or --rpc')
     v.rpc = true
   }
+  v['max-output'] ??= process.env.AICODE_MAX_OUTPUT
   return { v, positionals }
 }
 
