@@ -186,7 +186,10 @@ async function compare(
     if (!after.length) continue
     const before = contract ? [] : diagnostics(state.before)
     state.diagnostics += after.length
-    for (const error of newDiagnostics(p.ts, before, after)) {
+    // A single parse error can cascade. Locate the first *new* error per edited
+    // file, leaving space for problems in other files in the same batch.
+    const added = newDiagnostics(p.ts, before, after)
+    for (const error of added) {
       const key = diagnosticText(p.ts, error)
       if (contract) state.contractFailure = true
       const at = source.getLineAndCharacterOfPosition(error.start ?? 0)
@@ -195,9 +198,9 @@ async function compare(
         ? ' | ' + clip(source.text.slice(starts[at.line], starts[at.line + 1]).trim(), 180)
         : ''
       if (showSyntax) {
-        showSyntax = false
         if (error.start !== undefined && visible(signal, source.text))
           line = syntaxExcerpt(source.text, error.start)
+        if (!added.next().done) line += ' [truncated]'
       }
       rows.push(`${display(file)}:${at.line + 1}:${at.character + 1} ${clip(key, 240)}${line}`)
       if (
@@ -210,6 +213,7 @@ async function compare(
           '\nIf only declared keys must have values of type V, use T extends Record<keyof T, V>. This accepts interfaces without a broad index signature and rejects optional keys.'
       }
       if (rows.length >= 8) return rows
+      if (showSyntax) break
     }
   }
   return rows
