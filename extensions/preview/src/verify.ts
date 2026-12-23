@@ -88,7 +88,10 @@ async function layout(listeners?: (target: EventTarget) => object) {
     const el = elements[i]!
     if (content > viewport && outside.size < 4 && el.getBoundingClientRect().right > viewport)
       outside.add(label(el))
-    if (!el.matches('[hidden],img,button,input[type=submit],input[type=button],[role=button]'))
+    const hidden =
+      el.hasAttribute('hidden') ||
+      (el instanceof SVGElement && Object.getOwnPropertyDescriptor(el, 'hidden')?.value === true)
+    if (!hidden && !el.matches('img,button,input[type=submit],input[type=button],[role=button]'))
       continue
     if (!el.checkVisibility({ visibilityProperty: true, opacityProperty: true })) continue
     const rect = el.getBoundingClientRect()
@@ -96,7 +99,7 @@ async function layout(listeners?: (target: EventTarget) => object) {
     const box = `${label(el)} ${size(rect)} at ${Math.round(left)},${Math.round(top)}`
     // CSS may override the HTML hidden state. SVG elements do not implement
     // HTMLElement.hidden, so assigning it may also leave an icon visible.
-    if (el.hasAttribute('hidden')) {
+    if (hidden) {
       if (
         !el.matches('[hidden="until-found" i]') &&
         width > 0 &&
@@ -107,7 +110,7 @@ async function layout(listeners?: (target: EventTarget) => object) {
         rect.bottom > 0
       )
         issues.add(
-          'Visible despite hidden attribute · ' +
+          'Visible despite hidden · ' +
             box +
             (el instanceof SVGElement
               ? ' · SVG needs CSS for [hidden] and toggleAttribute("hidden", value) for state changes.'
@@ -237,7 +240,7 @@ function pageError(error: Error, sources: Map<string, string>) {
   return message
 }
 
-async function check(browser: Browser, url: string, width: number) {
+async function check(browser: Browser, url: string, width: number, clicks: string[]) {
   const context = await browser.newContext({
     viewport: { width, height: 800 },
     hasTouch: width === 320,
@@ -245,12 +248,13 @@ async function check(browser: Browser, url: string, width: number) {
     acceptDownloads: false,
   })
   const errors = new Set<string>()
-  let colors: string[] = []
+  const colors = new Set<string>()
+  let phase = ''
   const sources = new Map<string, string>()
   function report(message: string) {
     if (errors.size >= 8) return
     const line = message.slice(0, 300).replace(/[\p{C}\p{Zl}\p{Zp}]/gu, ' ')
-    errors.add(line.replace(/^\s*AICODE_CONTRAST\b/, 'Page · AICODE_CONTRAST'))
+    errors.add(phase + line.replace(/^\s*AICODE_CONTRAST\b/, 'Page · AICODE_CONTRAST'))
   }
   const signal = AbortSignal.timeout(10000)
   const budget = { remaining: 16 * 1024 * 1024 }
@@ -291,34 +295,79 @@ async function check(browser: Browser, url: string, width: number) {
     const page = await context.newPage()
     page.on('pageerror', (error) => report(pageError(error, sources)))
     page.on('console', (msg) => {
-      if (msg.type() === 'error' && /(?:script|style).*Content Security Policy/i.test(msg.text()))
-        report(msg.text())
+      if (msg.type() !== 'error') return
+      const text = msg.text()
+      if (/Content Security Policy.*form-action/i.test(text))
+        report('Form submission blocked by preview policy')
+      else if (/(?:script|style).*Content Security Policy/i.test(text)) report(text)
     })
-    await page.goto(url, { timeout: 8000 })
     const session = await context.newCDPSession(page)
-    const { result, exceptionDetails } = await session.send('Runtime.evaluate', {
-      expression: `(${layout.toString()})(${errors.size ? '' : 'getEventListeners'})`,
-      includeCommandLineAPI: true,
-      awaitPromise: true,
-      returnByValue: true,
-    })
-    if (exceptionDetails || !Array.isArray(result.value?.issues))
-      throw Error('Page inspection failed')
-    for (const issue of result.value.issues) report(issue)
-    if (Array.isArray(result.value.colors)) colors = result.value.colors.slice(0, 32)
+    if (clicks.length) {
+      // Unlike URL comparisons this catches reloads and permits same-document hash changes.
+      await session.send('Page.enable')
+      let initial = true
+      session.on('Page.frameNavigated', ({ frame }) => {
+        if (frame.parentId) return
+        if (!initial || frame.url !== url) report('Main document changed during preview')
+        initial = false
+      })
+    }
+    await page.goto(url, { timeout: 8000 })
+    for (let step = 0; step <= clicks.length; step++) {
+      if (step) {
+        if (errors.size) break
+        const id = clicks[step - 1]!
+        phase = `Step ${step} #${id} · `
+        const button = page.locator(
+          `:is(button,input[type=button],input[type=submit],[role=button])[id="${id}"]`,
+        )
+        try {
+          if (width === 320) await button.tap({ timeout: 2000 })
+          else await button.click({ timeout: 2000 })
+        } catch (error) {
+          // Playwright call logs can include DOM excerpts and form values.
+          if (!errors.size)
+            report(
+              error instanceof Error && error.name === 'TimeoutError'
+                ? 'Button not actionable within 2s'
+                : 'Expected a unique, actionable button',
+            )
+          break
+        }
+        if (errors.size) break
+      }
+      const { result, exceptionDetails } = await session.send('Runtime.evaluate', {
+        expression: `(${layout.toString()})(${errors.size ? '' : 'getEventListeners'})`,
+        includeCommandLineAPI: true,
+        awaitPromise: true,
+        returnByValue: true,
+      })
+      if (exceptionDetails || !Array.isArray(result.value?.issues))
+        throw Error('Page inspection failed')
+      for (const issue of result.value.issues) report(issue)
+      if (Array.isArray(result.value.colors))
+        for (const pair of result.value.colors.slice(0, 32)) colors.add(pair)
+    }
   } catch (error) {
     report(error instanceof Error ? error.message : 'Preview failed')
   } finally {
     await context.close()
   }
   if (errors.size) process.exitCode = 1
-  const reportText = width + 'px · ' + (errors.size ? [...errors].join('\n').slice(0, 1200) : 'OK')
-  return { reportText, colors }
+  const ok = clicks.length ? `OK · ${clicks.length} steps` : 'OK'
+  const reportText = width + 'px · ' + (errors.size ? [...errors].join('\n').slice(0, 1200) : ok)
+  return { reportText, colors: [...colors] }
 }
 
-async function main([entry, channel = 'chrome', ...extra]: string[]) {
-  if (!entry?.endsWith('.html') || !['chrome', 'msedge'].includes(channel) || extra.length)
-    throw Error('Usage: node verify.ts index.html [chrome|msedge]')
+async function main([entry, channel = 'chrome', option, ...clicks]: string[]) {
+  if (
+    !entry?.endsWith('.html') ||
+    !['chrome', 'msedge'].includes(channel) ||
+    (option !== undefined && (option !== '--click' || !clicks.length)) ||
+    clicks.length > 4 ||
+    clicks.some((id) => !/^[\p{L}\p{N}_:.-]{1,80}$/u.test(id))
+  )
+    throw Error('Usage: node verify.ts index.html [chrome|msedge [--click buttonId ...]]')
   const page = await inspectPage(process.cwd(), entry, AbortSignal.timeout(2000))
   if (page?.missing.length) {
     console.log('Missing local files · ' + page.missing.join(', ') + ' · browser not started')
@@ -339,7 +388,9 @@ async function main([entry, channel = 'chrome', ...extra]: string[]) {
   })
   const timer = setTimeout(() => void browser.close(), 18000)
   try {
-    const reports = await Promise.all([320, 1280].map((width) => check(browser, url, width)))
+    const reports = await Promise.all(
+      [320, 1280].map((width) => check(browser, url, width, clicks)),
+    )
     console.log(reports.map((r) => r.reportText).join('\n'))
     const hints = new Set<string>()
     for (const pair of reports.flatMap((r) => r.colors)) {

@@ -93,6 +93,7 @@ export function createHarnessAdapter(context: HarnessPluginContext): HarnessAdap
   const {
     AICODE_PREVIEW_ROOT: previewRoot,
     AICODE_PREVIEW_BROWSER: browser = 'chrome',
+    AICODE_PREVIEW_CLICKS: clicks,
     ...environment
   } = withNodeRuntimeOnPath(context.environment)
   const team = environment.AICODE_TEAM === '1'
@@ -228,11 +229,9 @@ export function createHarnessAdapter(context: HarnessPluginContext): HarnessAdap
             'configurationRequired',
             'Use a real preview directory and a separate, unlinked Node and AICode installation with dist/cli.js and extensions/preview dependencies.',
           )
-        args.push(
-          '--no-learn',
-          '--verify',
-          JSON.stringify([cli.command, script, 'index.html', browser]),
-        )
+        const verify = [cli.command, script, 'index.html', browser]
+        if (clicks?.trim()) verify.push('--click', ...clicks.trim().split(/\s+/))
+        args.push('--no-learn', '--verify', JSON.stringify(verify))
       }
       const inspection = await inspect()
       if (closed) return failure('invalidState', 'AICode adapter closed')
