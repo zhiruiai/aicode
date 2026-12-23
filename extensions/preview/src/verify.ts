@@ -22,7 +22,7 @@ const types: Record<string, string> = {
   '.ttf': 'font/ttf',
 }
 
-// Runs in the page. Only return short element identifiers and geometry.
+// Runs in the page. Only return short identifiers, geometry and solid colors.
 async function layout(listeners?: (target: EventTarget) => object) {
   await document.fonts.ready
   await new Promise(requestAnimationFrame)
@@ -31,6 +31,40 @@ async function layout(listeners?: (target: EventTarget) => object) {
   const content = root.scrollWidth
   const outside = new Set<string>()
   const issues = new Set<string>()
+  const colors = new Set<string>()
+  function sampleButton(el: HTMLButtonElement, style: CSSStyleDeclaration) {
+    const pair = style.color + '|' + style.backgroundColor
+    if (
+      colors.size >= 32 ||
+      colors.has(pair) ||
+      !style.color.startsWith('rgb(') ||
+      !style.backgroundColor.startsWith('rgb(') ||
+      el.childNodes.length !== 1 ||
+      el.firstChild?.nodeType !== Node.TEXT_NODE ||
+      parseFloat(style.fontSize) > 18 ||
+      style.backgroundImage !== 'none' ||
+      style.backgroundClip === 'text' ||
+      style.color !== style.webkitTextFillColor ||
+      style.webkitTextStrokeWidth !== '0px' ||
+      style.textShadow !== 'none' ||
+      style.boxShadow.includes('inset') ||
+      ['::before', '::after'].some((p) => getComputedStyle(el, p).content !== 'none')
+    )
+      return
+    for (let node: Element | null = el; node; node = node.parentElement) {
+      const s = getComputedStyle(node)
+      if (
+        s.opacity !== '1' ||
+        s.mixBlendMode !== 'normal' ||
+        s.filter !== 'none' ||
+        s.transform !== 'none'
+      )
+        return
+    }
+    const range = document.createRange()
+    range.selectNodeContents(el)
+    if (range.getBoundingClientRect().width > 0) colors.add(pair)
+  }
   const label = (el: Element) => {
     const suffix = el.id ? '#' + el.id : el.classList.length ? '.' + el.classList[0] : ''
     return (el.localName + suffix).slice(0, 64)
@@ -54,15 +88,34 @@ async function layout(listeners?: (target: EventTarget) => object) {
     const el = elements[i]!
     if (content > viewport && outside.size < 4 && el.getBoundingClientRect().right > viewport)
       outside.add(label(el))
-    if (!el.matches('img,button,input[type=submit],input[type=button],[role=button]')) continue
-    if (
-      !el.checkVisibility({ visibilityProperty: true, opacityProperty: true }) ||
-      el.closest('[hidden],[inert],[aria-hidden=true]')
-    )
+    if (!el.matches('[hidden],img,button,input[type=submit],input[type=button],[role=button]'))
       continue
+    if (!el.checkVisibility({ visibilityProperty: true, opacityProperty: true })) continue
     const rect = el.getBoundingClientRect()
     const { left, top, width, height } = rect
     const box = `${label(el)} ${size(rect)} at ${Math.round(left)},${Math.round(top)}`
+    // CSS may override the HTML hidden state. SVG elements do not implement
+    // HTMLElement.hidden, so assigning it may also leave an icon visible.
+    if (el.hasAttribute('hidden')) {
+      if (
+        !el.matches('[hidden="until-found" i]') &&
+        width > 0 &&
+        height > 0 &&
+        left < viewport &&
+        top < root.clientHeight &&
+        rect.right > 0 &&
+        rect.bottom > 0
+      )
+        issues.add(
+          'Visible despite hidden attribute · ' +
+            box +
+            (el instanceof SVGElement
+              ? ' · SVG needs CSS for [hidden] and toggleAttribute("hidden", value) for state changes.'
+              : ''),
+        )
+      continue
+    }
+    if (el.closest('[hidden],[inert],[aria-hidden=true]')) continue
     if (el instanceof HTMLImageElement) {
       if (el.loading !== 'lazy' && el.currentSrc && el.complete && !el.naturalWidth)
         issues.add('Broken image · ' + box)
@@ -81,6 +134,11 @@ async function layout(listeners?: (target: EventTarget) => object) {
     const hit = document.elementFromPoint(x, y)
     if (hit && el.contains(hit)) {
       if (!(el instanceof HTMLButtonElement)) continue
+      try {
+        sampleButton(el, style)
+      } catch {
+        // An unavailable color sample must never fail layout verification.
+      }
       if (
         !el.labels?.length &&
         Math.min(width, height) < 8 &&
@@ -146,7 +204,21 @@ async function layout(listeners?: (target: EventTarget) => object) {
       `Horizontal overflow · content ${content}px exceeds viewport ${viewport}px` +
         (outside.size ? ' · inspect ' + [...outside].join(', ') : ''),
     )
-  return result
+  return { issues: result, colors: [...colors] }
+}
+
+// Compute the ratio outside the page. Only opaque, byte-valued sRGB is accepted.
+function color(css: string) {
+  const match = /^rgb\((\d{1,3}), (\d{1,3}), (\d{1,3})\)$/.exec(css)
+  if (!match) return
+  const rgb = match.slice(1).map(Number)
+  if (rgb.some((channel) => channel > 255)) return
+  const linear = rgb.map((channel) => {
+    const v = channel / 255
+    return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4
+  })
+  const luminance = 0.2126 * linear[0]! + 0.7152 * linear[1]! + 0.0722 * linear[2]!
+  return { hex: '#' + Buffer.from(rgb).toString('hex'), luminance }
 }
 
 // Only use the first stack frame matching a document or script we served.
@@ -173,9 +245,12 @@ async function check(browser: Browser, url: string, width: number) {
     acceptDownloads: false,
   })
   const errors = new Set<string>()
+  let colors: string[] = []
   const sources = new Map<string, string>()
   function report(message: string) {
-    if (errors.size < 8) errors.add(message.slice(0, 300).replace(/\p{C}/gu, ' '))
+    if (errors.size >= 8) return
+    const line = message.slice(0, 300).replace(/[\p{C}\p{Zl}\p{Zp}]/gu, ' ')
+    errors.add(line.replace(/^\s*AICODE_CONTRAST\b/, 'Page · AICODE_CONTRAST'))
   }
   const signal = AbortSignal.timeout(10000)
   const budget = { remaining: 16 * 1024 * 1024 }
@@ -227,15 +302,18 @@ async function check(browser: Browser, url: string, width: number) {
       awaitPromise: true,
       returnByValue: true,
     })
-    if (exceptionDetails || !Array.isArray(result.value)) throw Error('Page inspection failed')
-    for (const issue of result.value) report(issue)
+    if (exceptionDetails || !Array.isArray(result.value?.issues))
+      throw Error('Page inspection failed')
+    for (const issue of result.value.issues) report(issue)
+    if (Array.isArray(result.value.colors)) colors = result.value.colors.slice(0, 32)
   } catch (error) {
     report(error instanceof Error ? error.message : 'Preview failed')
   } finally {
     await context.close()
   }
   if (errors.size) process.exitCode = 1
-  return width + 'px · ' + (errors.size ? [...errors].join('\n').slice(0, 1200) : 'OK')
+  const reportText = width + 'px · ' + (errors.size ? [...errors].join('\n').slice(0, 1200) : 'OK')
+  return { reportText, colors }
 }
 
 async function main([entry, channel = 'chrome', ...extra]: string[]) {
@@ -262,7 +340,18 @@ async function main([entry, channel = 'chrome', ...extra]: string[]) {
   const timer = setTimeout(() => void browser.close(), 18000)
   try {
     const reports = await Promise.all([320, 1280].map((width) => check(browser, url, width)))
-    console.log(reports.join('\n'))
+    console.log(reports.map((r) => r.reportText).join('\n'))
+    const hints = new Set<string>()
+    for (const pair of reports.flatMap((r) => r.colors)) {
+      if (typeof pair !== 'string' || pair.length > 40) continue
+      const [fg, bg] = pair.split('|').map(color)
+      if (!fg || !bg) continue
+      const ratio = (fg.luminance + 0.05) / (bg.luminance + 0.05)
+      const contrast = Math.max(ratio, 1 / ratio).toFixed(2)
+      if (Number(contrast) < 4.5) hints.add(`AICODE_CONTRAST ${fg.hex} ${bg.hex} ${contrast}`)
+      if (hints.size === 2) break
+    }
+    for (const hint of hints) console.log(hint)
   } finally {
     clearTimeout(timer)
     await browser.close()

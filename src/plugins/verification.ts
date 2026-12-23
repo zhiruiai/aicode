@@ -8,6 +8,9 @@ declare module 'cordis' {
     'verification/current'(): string | undefined
     'verification/start'(signal: AbortSignal): void
     'verification/matches'(candidate: readonly string[]): boolean
+    'verification/advice'(
+      argv: readonly string[],
+    ): ((output: string) => string | undefined) | undefined
     'verification/end'(
       ok: boolean,
       argv: readonly string[],
@@ -89,13 +92,14 @@ export function verification(root: string, argv: readonly string[], sandbox?: st
         const manual = last && last !== true && last.generation === verifier ? last : undefined
         let executed = true
         let error: string | undefined
+        let output: string | undefined
         if (manual) {
           if (!manual.ok) error = manual.report
         } else {
           try {
             if (ctx.bail('tool/deny', check)) throw Error('Project check disabled in this mode')
             ctx.emit('verification/start', signal)
-            await check.execute({ program, args }, { signal })
+            output = await check.execute({ program, args }, { signal })
           } catch (cause) {
             signal.throwIfAborted()
             executed = cause instanceof CommandExitError
@@ -120,7 +124,9 @@ export function verification(root: string, argv: readonly string[], sandbox?: st
             verifier,
             failures.get(signal),
           )
-        return manual ? '' : (failures.get(signal) ?? 'Verification passed.')
+        if (manual) return ''
+        const advice = output && ctx.bail('verification/advice', argv)?.(output)
+        return failures.get(signal) ?? 'Verification passed.' + (advice ? '\n' + advice : '')
       }
       ctx.on('agent/start', async (signal, _notes, data) => {
         const tasks = ctx.get('tasks')

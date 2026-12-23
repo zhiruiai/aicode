@@ -1,8 +1,36 @@
+import { relative } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { clip } from '../../shared.ts'
 import { inspectPage } from './html.ts'
 import { diagnosticText, type CodeWorkspace } from './project.ts'
 
 export const isPage = (path: string) => /\.html?$/i.test(path)
+
+// Forward numeric findings from the bundled verifier, never free-form stdout.
+export function previewAdvice([program, script]: readonly string[]) {
+  const preview = fileURLToPath(
+    new URL('../../../extensions/preview/src/verify.ts', import.meta.url),
+  )
+  if (
+    !program ||
+    (program !== 'node' && relative(process.execPath, program)) ||
+    !script ||
+    relative(preview, script)
+  )
+    return
+  return (output: string) => {
+    const pairs: string[] = []
+    for (const [, fg, bg, ratio] of output.matchAll(
+      /^AICODE_CONTRAST (#[a-f0-9]{6}) (#[a-f0-9]{6}) ([1-4]\.\d\d)$/gm,
+    )) {
+      if (Number(ratio) < 4.5) pairs.push(fg + ' on ' + bg + ' (' + ratio + ':1)')
+      if (pairs.length === 2) break
+    }
+    return pairs.length
+      ? 'Button text contrast below 4.5:1 (advisory): ' + pairs.join(', ')
+      : undefined
+  }
+}
 
 export async function pageDiagnostics(
   { root, getProject }: CodeWorkspace,

@@ -6,7 +6,7 @@ import type { ToolCall } from '../../contracts.ts'
 import { clip } from '../../shared.ts'
 import { emptyRoot } from '../workspace/scan.ts'
 import type { Outcome } from '../tools.ts'
-import { isPage, pageDiagnostics } from './page.ts'
+import { isPage, pageDiagnostics, previewAdvice } from './page.ts'
 import type { typeCases } from './cases.ts'
 import { entryReview } from './exports.ts'
 import type { examples } from './examples.ts'
@@ -211,6 +211,7 @@ export function verifyEdits(
   cases?: ReturnType<typeof typeCases>,
 ) {
   const { root, getProject, contracts: pinned } = workspace
+  ctx.on('verification/advice', previewAdvice)
   const advised = new WeakMap<AbortSignal, string[]>()
   const paths = new WeakMap<ToolCall, string>()
   // Keep only the final write per page, then only outstanding asset reports.
