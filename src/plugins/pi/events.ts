@@ -1,5 +1,6 @@
 import type { Context } from 'cordis'
 import type { ImageAttachment, ToolCall, Usage } from '../../contracts.ts'
+import type { ObserveRequest } from '../../meter.ts'
 import type { Result } from '../agent.ts'
 import { redactor } from '../redaction.ts'
 import type { Send } from './ui.ts'
@@ -53,6 +54,8 @@ export function events(
   let current = assistant(route, '')
   let started = false
   let text = ''
+  let textIndex = 0
+  const previews: { type: 'toolCall'; id: string; name: string; arguments: object }[] = []
   const pending = new Map<string, string>()
   function args(call: ToolCall) {
     try {
@@ -63,9 +66,9 @@ export function events(
       return {}
     }
   }
-  function message(message: object, open = false) {
+  function message(message: object, open = false, transient = false) {
     if (!open) send({ type: 'message_start', message })
-    messages.push(message)
+    if (!transient) messages.push(message)
     send({ type: 'message_end', message })
   }
   function start() {
@@ -76,6 +79,19 @@ export function events(
   }
   let queued = ''
   let timer: NodeJS.Timeout | undefined
+  function blocks(value: string, calls: object[]) {
+    if (value) calls.splice(textIndex, 0, textBlock(value))
+    return calls
+  }
+  function update(event: object) {
+    start()
+    const partial = { ...current, content: blocks(text, [...previews]) }
+    send({
+      type: 'message_update',
+      message: partial,
+      assistantMessageEvent: { ...event, partial },
+    })
+  }
   function delta(value: string, flush = false) {
     queued += value
     if (!queued) return
@@ -88,16 +104,27 @@ export function events(
     timer = undefined
     value = queued
     queued = ''
-    start()
     text += value
-    const partial = { ...current, content: [textBlock(text)] }
-    send({
-      type: 'message_update',
-      message: partial,
-      assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: value, partial },
-    })
+    update({ type: 'text_delta', contentIndex: textIndex, delta: value })
   }
-  function finish(answer?: string, usage?: Usage, extra: object = {}) {
+  const observeRequest: ObserveRequest = (worker) => {
+    let active = !worker
+    return {
+      onToolStart({ id, name, index }) {
+        if (!active || index !== previews.length || !/^[\w.:-]{1,256}$/.test(id)) return
+        if (mask(id) !== id || mask(name) !== name || previews.some((p) => p.id === id)) return
+        delta('', true)
+        const contentIndex = index + Number(!!text)
+        previews.push({ type: 'toolCall', id, name, arguments: {} })
+        if (!text) textIndex = previews.length
+        update({ type: 'toolcall_start', contentIndex, id, toolName: name })
+      },
+      finish() {
+        active = false
+      },
+    }
+  }
+  function finish(answer?: string, usage?: Usage, extra: object = {}, transient = false) {
     delta(chunk(), true)
     start()
     if (!text && answer) delta(mask(answer))
@@ -106,7 +133,8 @@ export function events(
       timestamp: current.timestamp,
       ...extra,
     }
-    message(result, true)
+    message(result, true, transient)
+    previews.length = textIndex = 0
     started = false
     text = ''
     return result
@@ -114,7 +142,7 @@ export function events(
   function nextTurn(extra?: object) {
     delta(chunk(), true)
     if (!started) return
-    const result = finish(undefined, undefined, extra)
+    const result = finish(undefined, undefined, extra, !text)
     send({ type: 'turn_end', message: result, toolResults: [] })
     send({ type: 'turn_start' })
   }
@@ -125,19 +153,20 @@ export function events(
   const release = [
     ctx.on('agent/event', (event) => {
       if (event.type === 'text') delta(chunk(event.text))
-      if (event.type === 'step' && event.split) nextTurn({ stopReason: 'length' })
+      if (event.type === 'step' && (event.split || previews.length))
+        nextTurn({ stopReason: event.split ? 'length' : 'error' })
     }),
     ctx.on('agent/calls', (_signal, reply) => {
-      const content: object[] = reply.content ? [textBlock(mask(reply.content))] : []
-      for (const call of reply.calls) {
-        content.push({
-          type: 'toolCall',
-          id: mask(call.id),
-          name: mask(call.name),
-          arguments: args(call),
-        })
-      }
-      last = finish(reply.content, undefined, { stopReason: 'toolUse', content })
+      const calls = reply.calls.map((call) => ({
+        type: 'toolCall',
+        id: mask(call.id),
+        name: mask(call.name),
+        arguments: args(call),
+      }))
+      last = finish(reply.content, undefined, {
+        stopReason: 'toolUse',
+        content: blocks(mask(reply.content), calls),
+      })
     }),
     ctx.on('agent/steer', (_signal, update) => {
       nextTurn()
@@ -176,7 +205,7 @@ export function events(
       send({ type: 'turn_start' })
     }),
   ]
-  return (result?: Result, aborted = false) => {
+  function done(result?: Result, aborted = false) {
     for (const off of release) off()
     for (const [id, name] of pending)
       send({
@@ -195,4 +224,5 @@ export function events(
     send({ type: 'turn_end', message: final, toolResults: [] })
     send({ type: 'agent_end', messages, willRetry: false })
   }
+  return { done, observeRequest }
 }

@@ -154,7 +154,7 @@ $env:AICODE_PRICES = '{"custom/example":{"input":2,"output":8,"cached":1}}'
 
 - `/trust` 保存当前项目的信任决定，可随时撤销。启用时，根目录的 `AGENTS.md` 会作为指南发给模型，并注册 `.aicode/prompts/*.md`。该决定绑定目录路径与文件系统身份。显式提供的 `--instructions`、`--skills`、`--plugin` 仍按启动参数加载。信任不授予额外的写入、命令或审批权限。
 - 模板文件 `.aicode/prompts/review.md` 中可写“检查 $1 的边界情况，重点关注 $2”。输入 `/review src/index.ts 空值` 将展开为草稿。参数按空白分隔，`$ARGUMENTS` 或 `$@` 引用整串参数。名称以小写英文字母开头，最多 48 个 ASCII 字母、数字、下划线或连字符。最多 64 个模板，每个 32 KiB，总计 256 KiB。模板不可覆盖内置命令。
-- 用 `--skills 目录` 加载后，名称由字母、数字、下划线或连字符组成的技能可输入 `/skill:名称 任务`。普通技能由模型按需读取。标有 `disable-model-invocation: true` 的技能会把正文与任务一同填入草稿，最多 32768 个 UTF-16 单元。核对后再发送。
+- 用 `--skills 目录` 加载后，名称由字母、数字、下划线或连字符组成的技能可输入 `/skill:名称 任务`。普通技能只填入简短请求。保留首行并发送时，AICode 会通过 `skill` 读取技能，空间允许时直接附在首个模型请求中。正文不写入草稿和用户消息。`/detach` 可取消预加载，模型仍可按需读取可用技能。标有 `disable-model-invocation: true` 的技能会把正文与任务一同填入草稿，最多 32768 个 UTF-16 单元。核对后再发送。
 - `/reload` 重读设置、项目模板、显式指南和技能索引。已加载的 ESM 插件需要另行确认，重载失败会尝试恢复旧注册。模块顶层产生的外部副作用不能自动撤销。插件目录中的校验摘要继续使用启动时的值。依赖模块受 Node 模块缓存限制。
 - `/learn` 查看验证策略、检查通过率与失败记录。可看到失败后定位、修改、复查的[纠错策略](workflows.md#策略演进)。在后续两个独立任务中验证过的策略可通过 `/learn export` 导出为 `aicode-skills/verified-checks/SKILL.md`，不会覆盖已有文件。`/learn rollback` 尝试恢复备用策略。`/learn forget` 清空本项目的学习数据。这些操作都需要确认。使用 `--allow`、`--sandbox`、`--verify` 或 `--exec` 且未传 `--no-learn` 时启用学习。
 

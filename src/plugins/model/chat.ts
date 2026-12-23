@@ -97,12 +97,13 @@ const frame = z.object({
 
 async function readReply(
   response: Response,
-  { onText, onToolInput, maxTokens }: ModelRequest,
+  { onText, onToolInput, onToolStart, tools, maxTokens }: ModelRequest,
   signal: AbortSignal,
 ) {
   const result: ModelResponse = { content: '', calls: [] }
   let finished: string | null | undefined
   let endedInTool = false
+  let nextTool = 0
   for await (const raw of frames(response, signal)) {
     const { choices, usage } = frame.parse(raw)
     if (usage) {
@@ -132,6 +133,16 @@ async function readReply(
       call.id += part.id ?? ''
       call.name += part.function.name ?? ''
       call.arguments += part.function.arguments ?? ''
+      // Names can arrive in pieces and parallel calls can arrive out of order.
+      // Leave ambiguous prefixes for the complete, validated response.
+      if (onToolStart && choice.delta && (part.id || part.function.name)) {
+        while (nextTool < result.calls.length) {
+          const head = result.calls[nextTool]
+          if (!head?.id || !head.name || !tools.some((t) => t.name === head.name)) break
+          if (tools.some((t) => t.name !== head.name && t.name.startsWith(head.name))) break
+          onToolStart({ id: head.id, name: head.name, index: nextTool++ })
+        }
+      }
       if (choice.delta && part.function.arguments)
         onToolInput?.(Buffer.byteLength(part.function.arguments))
     }

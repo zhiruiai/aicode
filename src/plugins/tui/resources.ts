@@ -43,6 +43,7 @@ export function registerResources(
   prefs: ReturnType<typeof settings>,
   resources: TerminalResources | undefined,
   signal: () => AbortSignal,
+  selectSkill?: (name?: string) => void,
 ) {
   const { dialog } = ctx
   let project: Project | undefined
@@ -59,6 +60,7 @@ export function registerResources(
         key,
         dialog.add(key, '技能 · ' + entry.description, async (arg) => {
           ui.setDraft(await skillPrompt(entry, arg, signal(), recalledPrompt))
+          selectSkill?.(entry.manual ? undefined : entry.name)
           return '技能请求已填入草稿，请核对后发送'
         }),
       )

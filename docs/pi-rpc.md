@@ -11,7 +11,13 @@
 {"id":"task","type":"prompt","message":"列出工作区顶层文件。"}
 ```
 
-`prompt` 返回 `started` 表示已接收。显示流式内容时拼接 `message_update.assistantMessageEvent.delta`，收到 `message_end` 时用最终内容校准。工具状态通过 `tool_execution_start`、`tool_execution_update`、`tool_execution_end` 发送。一次请求可能有多轮工具调用和排队消息。等到 `agent_settled` 再切换模型、切换会话或关闭客户端。先检查最后一条助手消息的 `stopReason` 是否为 `error` 或 `aborted`。
+`prompt` 返回 `started` 表示已接收。按 `message_update.assistantMessageEvent.type` 区分流式事件。
+
+- `text_delta` 的 `delta` 是新增正文。
+- `toolcall_start` 表示模型正在生成工具调用。按 `contentIndex` 显示工具名 `toolName`，用 `id` 关联调用。OpenAI 兼容和 Anthropic 流式响应可提前显示已识别的工具名。预览不发送参数片段，也不触发审批或执行。
+- 收到 `message_end` 时，用完整 `content` 替换预览。以其中的 `toolCall` 为准。工具名无法提前确认时可以直接收到完整调用。被截断或中断的预览应清除。
+
+实际工具状态通过 `tool_execution_start`、`tool_execution_update`、`tool_execution_end` 发送。一次请求可能有多轮工具调用和排队消息。等到 `agent_settled` 再切换模型、切换会话或关闭客户端。先检查最后一条助手消息的 `stopReason` 是否为 `error` 或 `aborted`。
 
 | 操作 | 约定 |
 | --- | --- |
@@ -38,7 +44,7 @@ aicode --mode rpc --pi-extension $extension
 
 - `registerTool` 接收可转换的 JSON Schema 对象及文本结果。工具按执行权限注册，需 `--exec`，仍受 `--tools` 限制。验证用的 `hello.ts` 可配合 `--tools hello`。
 - `registerCommand` 在 TUI 注册斜杠命令，在 RPC 通过 `get_commands` 列出。客户端通过 `prompt` 提交命令并等待 `handled`。
-- `--skills` 指定的可见技能也会列在 `get_commands` 中。空闲时用 `prompt` 发送 `/skill:名称 任务`。仅手动调用的技能会把正文加入本次模型请求。
+- `--skills` 指定的可见技能也会列在 `get_commands` 中。空闲时用 `prompt` 发送 `/skill:名称 任务`。普通技能经工具权限检查后作为本轮参考文件加载，空间不足时可用 `skill` 按需读取。参考文件不写入用户消息，也不传给排队的下一轮。仅手动调用的技能仍直接展开到用户消息中。
 - 适配了启动、关闭、运行前、运行开始和工具调用钩子。RPC 另支持切换和分支前的取消钩子。未接入自定义组件渲染、快捷键、完整的 SessionManager 或第三方模型注册。无法识别的事件注册会在启动时报告。
 - RPC 的选择、确认、输入和编辑器请求使用对应的 `extension_ui_response` 回答，值为 `value`、`confirmed` 或 `cancelled`。通知、标题、状态、文本组件和编辑器文本更新无需回复。
 

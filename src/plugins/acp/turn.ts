@@ -35,9 +35,9 @@ export function tokenUsage({ input, output, cached }: Usage) {
   }
 }
 
-// Only send local counters on the status channel. Never forward provider reasoning,
-// raw tool arguments, or progress as part of the answer or future model context.
-function requestProgress(update: (event: object) => void) {
+// Keep tool names and counters out of the answer and future model context.
+// Never forward provider reasoning or partial tool arguments.
+function requestProgress(update: (event: object) => void, mask: (value: string) => string) {
   const status = (text: string) =>
     update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text } })
   const charge = (usage?: Usage) =>
@@ -52,8 +52,9 @@ function requestProgress(update: (event: object) => void) {
       shown = 0,
       nextAt = 0
     let waiting = false
+    let preview = false
     const showBytes = () => {
-      const label = shown ? ' → ' : (waiting ? ' · ' : '') + '接收工具参数 · '
+      const label = shown ? ' → ' : (waiting || preview ? ' · ' : '') + '接收工具参数 · '
       status(label + bytes + ' B')
       waiting = false
       shown = bytes
@@ -61,7 +62,7 @@ function requestProgress(update: (event: object) => void) {
     }
     const timer = setTimeout(() => {
       if (bytes && !shown) showBytes()
-      else if (!bytes) {
+      else if (!bytes && !preview) {
         waiting = true
         status('等待模型响应')
       }
@@ -72,6 +73,13 @@ function requestProgress(update: (event: object) => void) {
       waiting = false
     }
     return {
+      onToolStart({ index, name }) {
+        if (index || shown || preview || !/^[\w.-]{1,128}$/.test(name) || mask(name) !== name)
+          return
+        status((waiting ? ' · ' : '') + '正在生成工具调用 · ' + name)
+        waiting = false
+        preview = true
+      },
       onToolInput(size) {
         bytes += size
         // Logarithmic updates even if a model emits many tiny frames.
@@ -81,11 +89,12 @@ function requestProgress(update: (event: object) => void) {
       finish(usage, outcome) {
         clearTimeout(timer)
         onText = undefined
-        if (waiting || shown || outcome === 'empty') {
+        const active = waiting || shown || preview
+        if (active || outcome === 'empty') {
           const total = bytes && shown !== bytes ? ' → ' + bytes + ' B' : ''
           const label = { ok: '接收完成', failed: '请求未完成', empty: '模型未返回正文或工具' }
           const count = usage ? ` · 输入 ${usage.input} / 输出 ${usage.output} Token` : ''
-          status(total + (waiting || shown ? ' · ' : '') + label[outcome] + count + '\n')
+          status(total + (active ? ' · ' : '') + label[outcome] + count + '\n')
         }
         charge(usage)
       },
@@ -365,7 +374,7 @@ export function turn(
         return { stopReason: 'end_turn', usage: tokenUsage(usage) }
       }
       let streamed = false
-      const progress = observeProgress ? requestProgress(update) : undefined
+      const progress = observeProgress ? requestProgress(update, filter.mask) : undefined
       const release = [
         ctx.on('task/plan', (plan, session) => {
           if (session === sessionId)

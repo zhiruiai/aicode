@@ -21,7 +21,8 @@ export interface ContextSource {
   /** A transient source is included on the first request only. */
   transient?: true
   text: string
-  current(): boolean
+  /** Only workspace snapshots carry a live version check. */
+  current?(): boolean
 }
 interface Window {
   readonly limit: number
@@ -286,11 +287,15 @@ export function contextWindow(capacity = 32000): Plugin {
             sources = items
           }
           if (initial.length) {
-            let room = Math.min(Math.floor(limit / 5), Math.floor((limit - used) / 2)) - 32
-            const fitting = initial.filter(({ text }) => {
+            // Explicit references come first. Automatic file discovery may
+            // use at most a fifth of the window, including any references.
+            let room = Math.floor((limit - used) / 2) - 32
+            let auto = Math.floor(limit / 5) - 32
+            const fitting = initial.filter(({ text, transient, current }) => {
               const cost = estimate(JSON.stringify(text)) + 2
-              if (cost > room) return false
+              if (cost > room || ((transient || current) && cost > auto)) return false
               room -= cost
+              auto -= cost
               return true
             })
             if (fitting.length) attach(fitting)
@@ -301,8 +306,16 @@ export function contextWindow(capacity = 32000): Plugin {
           const render = () => (projected ??= visible(rounds))
           let corrections = 0
           let evicted: string[] = []
+          // Prefer this task's evidence over older conversations. Leave the
+          // cached prefix alone until the projected request actually overflows.
+          function reclaim(shortfall: number) {
+            if (!past || shortfall <= 0) return
+            past = earlier(history, estimate(past) - shortfall - 1, summary)
+            attach(sources)
+          }
           function available(required: number) {
             const remaining = () => limit - schemaTokens - pinned.tokens - corrections
+            reclaim(required - remaining())
             if (sources.length && remaining() < required) {
               attach([])
             }
@@ -317,7 +330,9 @@ export function contextWindow(capacity = 32000): Plugin {
           function trim(target: number) {
             // Raw size is a cheap upper bound. Charge repeated data only once
             // before deciding which evidence actually needs to leave the window.
-            while (used > target && schemaTokens + pinned.tokens + render().tokens > target) {
+            const excess = () => schemaTokens + pinned.tokens + render().tokens - target
+            if (used > target) reclaim(excess())
+            while (used > target && excess() > 0) {
               const index = rounds.findIndex((item) => !item.correction)
               if (index < 0) throw new RangeError('Insufficient context capacity')
               const oldest = rounds.splice(index, 1)[0]!
@@ -412,7 +427,7 @@ export function contextWindow(capacity = 32000): Plugin {
               if (budget && !finalAnswerOnly && budget.remaining > tokens + 128) {
                 if (
                   !body.messages.length &&
-                  sources.some((s) => !s.transient) &&
+                  sources.some((s) => !s.transient && s.current) &&
                   tools.some((tool) => tool.name === 'edit')
                 )
                   hint(
@@ -477,7 +492,7 @@ export function contextWindow(capacity = 32000): Plugin {
                 return
               }
               if (sources.length) {
-                const live = sources.filter((s) => !s.transient && s.current())
+                const live = sources.filter((s) => !s.transient && s.current?.() !== false)
                 if (live.length !== sources.length) attach(live)
               }
               const reserved = pendingUpdate

@@ -43,6 +43,8 @@ export interface RunOptions {
   autoCompact?: boolean
   /** User-authored request without transient terminal output or other attachments. */
   recoveryPrompt?: string
+  /** Optional reference files for this turn only. Excluded from saved prompts. */
+  references?: readonly string[]
   /** Model identity at dispatch, used only for local session accounting. */
   modelName?: string
   signal?: AbortSignal
@@ -144,7 +146,7 @@ async function loop(
   const tools = steps === 1 ? [] : ctx.tools.specs()
   const notes: string[] = []
   const data: string[] = []
-  const initial: ContextSource[] = []
+  const initial: ContextSource[] = task.references?.map((text) => ({ text })) ?? []
   const request = {
     archived: undefined as string | undefined,
     session,
@@ -153,6 +155,7 @@ async function loop(
     prompt: task.recoveryPrompt ?? task.prompt,
     mask: task.mask,
     attachments:
+      !!task.references?.length ||
       !!task.images?.length ||
       !!task.audio ||
       (task.recoveryPrompt !== undefined && task.recoveryPrompt !== task.prompt),

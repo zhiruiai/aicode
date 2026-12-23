@@ -4,6 +4,7 @@ import type { ImageAttachment } from '../../contracts.ts'
 import { validateImages, imageType } from '../images.ts'
 import { readBytes, resolvePath } from '../workspace/files.ts'
 import { clipboardImage } from './clipboard.ts'
+import { skillHeading, skillReference } from '../extensions/skills.ts'
 
 function argv(text: string): string[] {
   const invalid = () => Error('请使用 !程序 参数 或 !["程序","参数"]')
@@ -32,17 +33,23 @@ function argv(text: string): string[] {
 // Both command prefixes use the registered run tool. Never turn rejected commands into prompts.
 export function pendingInput(ctx: Context, mask: (s: string) => string) {
   let note = ''
+  let skill: string | undefined
   let images: ImageAttachment[] = []
   return {
     get images(): readonly ImageAttachment[] {
       return images
     },
     get status() {
-      return [note ? '待发送命令结果' : '', images.length ? '图片 ×' + images.length : '']
+      return [
+        skill && '技能 · ' + skill,
+        note ? '待发送命令结果' : '',
+        images.length ? '图片 ×' + images.length : '',
+      ]
         .filter(Boolean)
         .join(' · ')
     },
     clear() {
+      skill = undefined
       note = ''
       images = []
     },
@@ -76,11 +83,16 @@ export function pendingInput(ctx: Context, mask: (s: string) => string) {
       }
       return output
     },
-    take(text: string) {
+    selectSkill(name?: string) {
+      skill = name
+    },
+    async take(text: string, signal: AbortSignal) {
       const prompt = terminalContext(note, text)
+      const selected = skill && text.split('\n', 1)[0] === skillHeading(skill) ? skill : undefined
       const packet = { prompt, images: images.length ? images : undefined }
       this.clear()
-      return packet
+      const references = selected ? await skillReference(ctx, selected, signal) : undefined
+      return { ...packet, references }
     },
   }
 }

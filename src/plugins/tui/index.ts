@@ -346,13 +346,15 @@ export function tui(options: TuiOptions) {
           return
         }
         feed.add('› ' + line, 'accent')
-        const { prompt, images } = pending.take(line)
+        const turn = AbortSignal.any([signal, task.signal])
+        const { prompt, images, references } = await pending.take(line, turn)
         const result = await agent.run(prompt, {
           images,
+          references,
           recoveryPrompt: line,
           modelName: options.models?.snapshot().current ?? actions.model,
           session: dialog.name,
-          signal: AbortSignal.any([signal, task.signal]),
+          signal: turn,
           mask: filter.mask,
           steer() {
             const text = queue.take(dialog.name, true)

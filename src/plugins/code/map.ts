@@ -317,11 +317,7 @@ export function registerMap(ctx: Context, p: Project) {
       if (!text || /^\[(?:partial index|truncated)\]/.test(text)) return
       const note = mapNote(text)
       if (task.mask(text) !== text || task.mask(note) !== note) return
-      initial.push({
-        text: note,
-        transient: true,
-        current: () => false,
-      })
+      initial.push({ text: note, transient: true })
     } catch {
       // Optional navigation must not prevent an otherwise valid request.
       signal.throwIfAborted()

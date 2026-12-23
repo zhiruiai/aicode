@@ -12,7 +12,7 @@ import type { ModelSelection } from '../model/index.ts'
 import type { ToolApproval } from '../tools.ts'
 import { validateImages } from '../images.ts'
 import { printable, redactor } from '../redaction.ts'
-import { skillCommands, skillPrompt } from '../extensions/skills.ts'
+import { skillCommands, skillPrompt, skillReference } from '../extensions/skills.ts'
 import { serveJsonRpc } from '../rpc.ts'
 import { events, modelInfo } from './events.ts'
 import { history, HistoryError } from './history.ts'
@@ -182,24 +182,27 @@ export function piRpc(
           prompt: string,
           controller: AbortController,
           attachments?: ImageAttachment[],
+          references?: string[],
         ) {
           const cancel = AbortSignal.any([stop, controller.signal])
           using _listener = addAbortListener(cancel, ui.cancel)
           try {
             while (prompt && !cancel.aborted) {
               const route = models.snapshot().current
-              const done = events(ctx, send, route, prompt, attachments)
+              const { done, observeRequest } = events(ctx, send, route, prompt, attachments)
               try {
                 const context = shellOutput
                 shellOutput = ''
                 const result = await ctx.agent.run(terminalContext(context, prompt), {
                   retry,
+                  observeRequest,
                   autoCompact,
                   recoveryPrompt: context ? prompt : undefined,
                   session,
                   signal: cancel,
                   modelName: route,
                   images: attachments,
+                  references,
                   mask,
                   steer() {
                     if (!steering.length || cancel.aborted) return
@@ -222,6 +225,7 @@ export function piRpc(
                 ui.controls.notify('Turn saved. Could not publish the history update.', 'warning')
               }
               attachments = undefined
+              references = undefined
               if (cancel.aborted || !(steering.length || followUp.length)) break
               prompt = steering.length ? take(steering, steeringMode) : take(followUp, followUpMode)
               update()
@@ -325,6 +329,7 @@ export function piRpc(
               case 'prompt': {
                 if (compacting) return fail('Compaction in progress')
                 let prompt = text.parse(cmd.message)
+                let references: string[] | undefined
                 const files = images.parse(cmd.images)
                 if (files) validateImages(files)
                 const skill = /^\/skill:([\w-]+)(?:\s+([\s\S]*))?$/.exec(prompt)
@@ -332,9 +337,11 @@ export function piRpc(
                   const entry = skillCommands(ctx).find((item) => item.name === skill[1])
                   if (!entry || active || command !== 'prompt')
                     return fail('Skill unavailable or busy')
-                  prompt = await exclusive((signal) =>
-                    skillPrompt(entry, skill[2] ?? '', signal, printable),
-                  )
+                  prompt = await exclusive(async (signal) => {
+                    const text = await skillPrompt(entry, skill[2] ?? '', signal, printable)
+                    if (!entry.manual) references = await skillReference(ctx, entry.name, signal)
+                    return text
+                  })
                 }
                 if (command !== 'prompt' || active) {
                   const behavior =
@@ -363,7 +370,7 @@ export function piRpc(
                 }
                 const controller = (active = new AbortController())
                 send(reply({ disposition: 'started' }))
-                work = drive(prompt, controller, files)
+                work = drive(prompt, controller, files, references)
                 await work
                 return
               }

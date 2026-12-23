@@ -20,6 +20,19 @@ export function skillCommands(ctx: Context) {
   return entries.filter(({ name, manual }) => (manual || enabled) && /^[\w-]{1,64}$/.test(name))
 }
 
+export const skillHeading = (name: string) => '请参考技能 ' + name + '。'
+
+// Only explicit, user-selected skills take this path. Go through the normal
+// dispatcher so denials, reloads and manual-only flags still apply at send time.
+export async function skillReference(ctx: Context, name: string, signal: AbortSignal) {
+  const [result] = await ctx.tools.batch(
+    [{ id: crypto.randomUUID(), name: 'skill', arguments: JSON.stringify({ name }) }],
+    signal,
+  )
+  if (!result?.ok) throw Error('技能不可用，请重新选择')
+  return ['Skill ' + name + '\n' + result.content]
+}
+
 export async function skillPrompt(
   { name, manual }: SkillEntry,
   arg: string,
@@ -28,7 +41,7 @@ export async function skillPrompt(
 ) {
   const request = manual
     ? '请参考以下技能 ' + name + '。\n' + format(await manual(signal))
-    : '请使用 skill 工具读取并参考技能 ' + name + '。'
+    : skillHeading(name)
   const text = request + (arg ? '\n' + arg : '')
   if (text.length > 32768) throw Error('技能请求过长')
   return text
@@ -93,13 +106,20 @@ async function metadata(path: string) {
   const { header, manual } = frontmatter(text)
   if (bytesRead === 4096 && /^---\r?\n/.test(text) && header === undefined)
     throw Error('Skill frontmatter must fit in 4 KiB')
-  const field = (key: string) =>
-    header
-      ?.split(/\r?\n/)
-      .find((line) => line.startsWith(key + ':'))
-      ?.slice(key.length + 1)
-      .trim()
-      .replace(/^(['"])(.*)\1$/, '$2')
+  const lines = header?.split(/\r?\n/) ?? []
+  function field(key: string) {
+    const index = lines.findIndex((line) => line.startsWith(key + ':'))
+    if (index < 0) return
+    const value = lines[index]!.slice(key.length + 1).trim()
+    if (key !== 'description' || !/^[>|][-+]?$/.test(value))
+      return value.replace(/^(['"])(.*)\1$/, '$2')
+    const parts: string[] = []
+    for (const line of lines.slice(index + 1)) {
+      if (/^\S/.test(line)) break
+      if (line.trim()) parts.push(line.trim())
+    }
+    return parts.join(' ')
+  }
   const name = field('name') || basename(dirname(path))
   if (name.trim() !== name || !name || name.length > 64 || /\p{Cc}/u.test(name))
     throw new Error('Invalid skill name')

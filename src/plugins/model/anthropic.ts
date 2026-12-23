@@ -151,7 +151,7 @@ const event = z.object({
 
 async function read(
   response: Response,
-  { onText, onToolInput }: ModelRequest,
+  { onText, onToolInput, onToolStart, tools }: ModelRequest,
   signal: AbortSignal,
 ) {
   const result: ModelResponse = { content: '', calls: [] }
@@ -227,6 +227,8 @@ async function read(
       if (!part || current) throw invalid()
       current = part
       if (part.type === 'text' && part.text) onText(part.text)
+      if (onToolStart && part.type === 'tool_use' && tools.some((t) => t.name === part.name))
+        onToolStart({ id: part.id, name: part.name, index: result.calls.length })
     } else if (type === 'content_block_stop') {
       if (!current) throw invalid()
       accept(current, partial)

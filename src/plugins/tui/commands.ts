@@ -290,7 +290,9 @@ export function commands({
         token: process.env.AICODE_GIST_TOKEN,
       }),
     )
-    cleanups.push(registerResources(ctx, ctx.ui, prefs, options.resources, signal))
+    cleanups.push(
+      registerResources(ctx, ctx.ui, prefs, options.resources, signal, pending.selectSkill),
+    )
   }
 
   return {

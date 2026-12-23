@@ -119,6 +119,8 @@ export interface ModelRequest {
   retry?: ModelRetry
   signal: AbortSignal
   onText(chunk: string): void
+  /** Provisional stream metadata only. Never authorize or execute from this event. */
+  onToolStart?(call: Pick<ToolCall, 'id' | 'name'> & { index: number }): void
   /** UTF-8 bytes of streamed tool arguments, never the partial JSON. */
   onToolInput?(bytes: number): void
   maxTokens: number
