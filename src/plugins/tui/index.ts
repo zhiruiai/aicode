@@ -145,6 +145,7 @@ export function tui(options: TuiOptions) {
   ) {
     if (!host || active) throw Error('TUI must be mounted and idle')
     const { dialog, agent, sessions } = host
+    const extensions = host.get('piExtensions')
     grants = host.get('grants')?.()
     const tasks = host.get('tasks')
     const stop = new AbortController()
@@ -304,6 +305,7 @@ export function tui(options: TuiOptions) {
     }
     async function submit(line: string) {
       const task = new AbortController()
+      let turn: AbortSignal | undefined
       const applied = [line]
       current = task
       runningPrompt = !/^[!/]/.test(line)
@@ -322,7 +324,14 @@ export function tui(options: TuiOptions) {
             throw Error('队列尚有任务，请先 /continue 或 /drop all')
           const before = dialog.name
           const oldModel = actions.model
+          const previous = extensions?.selection && options.models?.snapshot()
           const info = await dialog.command(line)
+          if (previous && options.models)
+            await extensions?.selection?.(
+              previous,
+              options.models.snapshot(),
+              /^\/model\s+(next|previous)$/.test(line),
+            )
           if (
             pending.status &&
             (oldModel !== actions.model || /^\/(?:login|logout)\b/.test(line))
@@ -345,28 +354,45 @@ export function tui(options: TuiOptions) {
           }
           return
         }
+        const cancel = AbortSignal.any([signal, task.signal])
+        const transformed =
+          extensions?.input && (await extensions.input(line, pending.images, cancel))
+        if (extensions?.input && !transformed) {
+          pending.clear()
+          return
+        }
+        line = transformed?.text ?? line
         feed.add('› ' + line, 'accent')
-        const turn = AbortSignal.any([signal, task.signal])
-        const { prompt, images, references } = await pending.take(line, turn)
-        const result = await agent.run(prompt, {
-          images,
-          references,
-          recoveryPrompt: line,
-          modelName: options.models?.snapshot().current ?? actions.model,
-          session: dialog.name,
-          signal: turn,
-          mask: filter.mask,
-          steer() {
-            const text = queue.take(dialog.name, true)
-            if (text) {
-              applied.push(text)
-              feed.finish()
-              feed.add('› 纠偏 · ' + text, 'accent')
-              redraw()
-            }
-            return text
-          },
-        })
+        const packet = await pending.take(line, cancel)
+        const images = transformed?.images ?? packet.images
+        const modelName = options.models?.snapshot().current ?? actions.model
+        turn = cancel
+        const stream = extensions?.stream?.(modelName, line, images, turn)
+        let result
+        try {
+          result = await agent.run(packet.prompt, {
+            observeRequest: stream?.observeRequest,
+            images,
+            references: packet.references,
+            recoveryPrompt: line,
+            modelName,
+            session: dialog.name,
+            signal: turn,
+            mask: filter.mask,
+            steer() {
+              const text = queue.take(dialog.name, true)
+              if (text) {
+                applied.push(text)
+                feed.finish()
+                feed.add('› 纠偏 · ' + text, 'accent')
+                redraw()
+              }
+              return text
+            },
+          })
+        } finally {
+          await stream?.done(result, turn.aborted)
+        }
         retry = ''
         feed.finish(result.answer)
         usage = actions.record(result, started)
@@ -390,13 +416,17 @@ export function tui(options: TuiOptions) {
         runningPrompt = false
         redraw()
       }
+      return turn
     }
     async function runBatch(line: string) {
       let next: string | undefined = line
+      let turn: AbortSignal | undefined
       while (next && !signal.aborted) {
-        await submit(next)
+        turn = (await submit(next)) ?? turn
         next = queue.take(dialog.name)
       }
+      if (turn && extensions)
+        await extensions.notify({ type: 'agent_settled', aborted: turn.aborted }, turn)
     }
     function send(follow = false) {
       const text = composer.editor.text.trim()

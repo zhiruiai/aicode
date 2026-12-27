@@ -30,6 +30,7 @@ function changed(task: Active) {
 declare module 'cordis' {
   interface Context {
     tasks: {
+      firstTurnDrafts(): ReadonlyMap<string, () => boolean>
       draft(session: string): string | undefined
       resuming(signal: AbortSignal): Promise<readonly string[]>
       needsVerification(signal: AbortSignal, verifier?: string): boolean
@@ -85,6 +86,7 @@ export function taskJournal(root: string, temporary = false, taskNotes = false):
         }))
       }
       ctx.provide('tasks', {
+        firstTurnDrafts: journal.firstTurnDrafts,
         draft: journal.draft,
         needsStageCheck(signal, verifier) {
           const task = active.get(signal)

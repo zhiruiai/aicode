@@ -16,6 +16,7 @@ export interface Outcome {
   content: string
   ok: boolean
   access?: Tool['access']
+  transformed?: true
 }
 
 interface Toolkit {
@@ -39,6 +40,11 @@ declare module 'cordis' {
     'tool/start'(call: ToolCall): void
     'tool/dispatch'(call: ToolCall, access: 'write' | 'exec', signal: AbortSignal): void
     'tool/before'(call: ToolCall, signal: AbortSignal): Promise<void>
+    'tool/result'(
+      call: ToolCall,
+      result: Readonly<Outcome>,
+      signal: AbortSignal,
+    ): Promise<string | undefined>
     'tool/end'(call: ToolCall, result: Outcome, signal?: AbortSignal): void
     'tools/complete'(results: Outcome[], signal: AbortSignal): Promise<void>
   }
@@ -143,6 +149,18 @@ export function toolkit(
           outer.delete(context)
         }
         signal.throwIfAborted()
+        const text = await ctx.serial('tool/result', call, result, signal)
+        signal.throwIfAborted()
+        // Keep denial, mutation and execution receipts authoritative.
+        if (
+          text !== undefined &&
+          text !== result.content &&
+          result.ok &&
+          result.access === 'read'
+        ) {
+          result.content = clip(text, 24000)
+          result.transformed = true
+        }
         ctx.emit('tool/end', call, result, signal)
         return result
       }

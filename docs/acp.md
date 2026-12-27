@@ -74,6 +74,7 @@ AICode 实现了 [Agent Client Protocol v1](https://agentclientprotocol.com/prot
 客户端在 `initialize` 的 `clientCapabilities._meta` 中按需设置下列布尔字段。仅使用 `agentCapabilities._meta` 明确返回 `true` 的功能。
 
 - `aicode/progress` 通过 `agent_thought_chunk` 发送等待、接收工具参数的字节数等公开状态。不要将这些状态拼到回答里。每次模型请求结束时，`session_info_update` 的 `_meta["aicode/request"]` 提供单次用量，未报告时为 `null`。最终轮次用量已包含这些请求，不能再次累加。
+- `aicode/commands` 需同时启用 `--acp-grants`。单段纯文本 `/permissions`（可选 `session` 或 `reset`）和 `/compact`（可追加压缩要求）成功时返回 `_meta["aicode/ephemeral"] = true`。这类结果不写入问答历史，客户端须保留原修订号和中断草稿。`/compact` 可请求当前模型并产生费用，其用量单独计量。未协商此功能的客户端仍使用旧的权限查询逻辑。
 - `aicode/steer` 允许给正在运行的 `session/prompt` 添加要求。发起该轮时在 `_meta["aicode/turnId"]` 中提供唯一标识（1 至 256 个 UTF-16 单元）。随后请求 `_aicode/steer`，参数为 `{ sessionId, turnId, prompt }`。每条最多 32768 个 UTF-16 单元，最多同时等待 8 条。客户端等回执时仍须处理审批、取消等消息。
 
 补充要求按顺序合并到原轮次，下一步模型请求开始时才返回 `{ accepted: true }`。已执行的工具不会撤销。明确返回 `false` 时可改为下一轮发送。连接丢失时送达情况未知，先核对历史。独立的后续任务由客户端排队，等本轮结束后再发 `session/prompt`。
@@ -150,7 +151,7 @@ CodexHost 默认关闭跨工作区分支。在启动 Host 前设置 `AICODE_FORK
 }
 ```
 
-拒绝时选择 `reject-once`。客户端取消整轮任务时，对尚未决定的授权回复 `{"outcome":{"outcome":"cancelled"}}` 作为 `result`。未知选项、错误响应和超过 120 秒的等待均按拒绝处理，迟到的确认无效。同一轮内完全相同的操作被拒绝后，重复请求不会再次弹窗。默认每次操作都需要新的授权。即使确认通过，工具仍受路径、文件版本、命令白名单和沙箱校验约束。显式配置的自动验证命令、外部服务和本地插件拥有各自的启动权限，工具确认无法隔离它们。
+拒绝时选择 `reject-once`。客户端取消整轮任务时，对尚未决定的授权回复 `{"outcome":{"outcome":"cancelled"}}` 作为 `result`。审批请求通过 `_meta["aicode/expiresAt"]` 给出 ISO 8601 截止时间。未知选项、错误响应和超过默认 120 秒的等待均按拒绝处理，迟到的确认无效。启用进度时，工具完成事件会给出简短状态，区分拒绝、超时和执行失败。同一轮内完全相同的操作被拒绝后，重复请求不会再次弹窗。默认每次操作都需要新的授权。即使确认通过，工具仍受路径、文件版本、命令白名单和沙箱校验约束。显式配置的自动验证命令、外部服务和本地插件拥有各自的启动权限，工具确认无法隔离它们。
 
 ## 可选的授权范围
 

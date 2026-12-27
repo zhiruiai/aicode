@@ -31,6 +31,8 @@ export type { CompactOptions, CompactResult }
 export interface Limits {
   steps?: number
   maxOutput?: number
+  /** Spend a remaining step on an automatic summary only under history pressure. */
+  modelSummary?: boolean
   /** Per-run token ceiling. Providers may bill above the local estimate before reporting usage. */
   budget?: number
   timeoutMs?: number
@@ -135,13 +137,13 @@ async function loop(
     signal: AbortSignal
     mask: (text: string) => string
     record?: ReturnType<typeof recording>
+    meter: RunMeter
   },
   history: Exchange[],
   summary?: string,
 ): Promise<Result> {
-  const { signal, session, parentMeter } = task
+  const { signal, session, meter } = task
   const emit = (event: AgentEvent) => ctx.emit('agent/event', event, session)
-  const meter = parentMeter ?? new RunMeter(limits.budget, limits.steps, task.observeRequest)
   const steps = Math.min(limits.steps, meter.stepsLeft)
   const tools = steps === 1 ? [] : ctx.tools.specs()
   const notes: string[] = []
@@ -176,7 +178,8 @@ async function loop(
     initial.map((source) => ({ ...source, text: task.mask(source.text) })),
     task.audio,
   )
-  if (request.archived !== undefined) task.prompt = request.archived
+  // Terminal output and explicitly attached branch context belong only to this run.
+  task.prompt = request.archived ?? request.prompt
   const repairs = new Set<string>()
   let changed = false
   const instruction =
@@ -208,8 +211,7 @@ async function loop(
     signal.throwIfAborted()
     if (meter.stepsLeft <= 0) break
     const left = Math.min(limits.steps - step + 1, meter.stepsLeft)
-    const finalAnswerOnly = left === 1
-    if (finalAnswerOnly) await ctx.parallel('agent/settle', signal, 'answer')
+    let finalAnswerOnly = left === 1
     const hints: string[] = []
     const splitting = recovery?.step === step && recovery.split
     if (splitting) hints.push(splitHint)
@@ -222,11 +224,21 @@ async function loop(
       if (retry.evidence) hints.push(retry.evidence)
     }
     ctx.emit('agent/hints', signal, hints, left)
-    const {
-      messages,
-      tokens,
-      tools: available = tools,
-    } = view.snapshot(hints, finalAnswerOnly, { steps: left, remaining: meter.remaining })
+    let request = view.snapshot(hints, finalAnswerOnly, { steps: left, remaining: meter.remaining })
+    // A further tool call would spend the reserve for reporting its result.
+    // Use the normal last-step path, including all verification gates.
+    if (
+      previous &&
+      !finalAnswerOnly &&
+      !retry &&
+      recovery?.step !== step &&
+      meter.remaining <= request.tokens + 512
+    ) {
+      finalAnswerOnly = true
+      request = view.snapshot([], true)
+    }
+    if (finalAnswerOnly) await ctx.parallel('agent/settle', signal, 'answer')
+    const { messages, tokens, tools: available = tools } = request
     if (retry && !messages.at(-1)?.content.includes(instruction)) throw Error(retry.reason)
     ctx.emit('agent/context', messages, signal, tokens)
     checkReferences(messages)
@@ -396,6 +408,7 @@ async function loop(
 export function agent(options: Limits = {}, defaultModel?: string): Plugin {
   const limits = {
     steps: positive(options.steps ?? 24, 'steps'),
+    modelSummary: options.modelSummary ?? false,
     maxOutput: positive(options.maxOutput ?? 8192, 'maxOutput'),
     splitOutput: options.maxOutput ?? 16384,
     budget: positive(options.budget ?? 250000, 'budget'),
@@ -418,15 +431,17 @@ export function agent(options: Limits = {}, defaultModel?: string): Plugin {
         combined.throwIfAborted()
         return combined
       }
+      async function track<T>(task: Promise<T>) {
+        active.add(task)
+        try {
+          return await task
+        } finally {
+          active.delete(task)
+        }
+      }
       const service: Context['agent'] = {
         async compact(name, options = {}) {
-          const task = compact(ctx, name, options, limits, taskSignal(options.signal))
-          active.add(task)
-          try {
-            return await task
-          } finally {
-            active.delete(task)
-          }
+          return track(compact(ctx, name, options, limits, taskSignal(options.signal)))
         },
         async run(prompt, options = {}) {
           const {
@@ -455,6 +470,8 @@ export function agent(options: Limits = {}, defaultModel?: string): Plugin {
                 )
             : hide
           const record = session ? recording(mask, modelName) : undefined
+          const meter =
+            options.parentMeter ?? new RunMeter(limits.budget, limits.steps, options.observeRequest)
           const input = {
             ...options,
             modelName,
@@ -464,6 +481,7 @@ export function agent(options: Limits = {}, defaultModel?: string): Plugin {
             images,
             audio,
             record,
+            meter,
           }
           let state: ReturnType<typeof continuation> | undefined
           const task = ctx.sessions.turn<Result>(
@@ -493,17 +511,24 @@ export function agent(options: Limits = {}, defaultModel?: string): Plugin {
           try {
             const result = await task
             success = true
-            if (session && state && options.autoCompact !== false) {
+            if (state && options.autoCompact !== false) {
               try {
-                afterTurn(
-                  ctx,
-                  session,
-                  state,
-                  { prompt: input.prompt, answer: result.answer },
-                  mask,
+                await track(
+                  afterTurn(
+                    ctx,
+                    state,
+                    { prompt: input.prompt, answer: result.answer },
+                    input,
+                    limits,
+                  ),
                 )
               } catch {
                 ctx.logger.warn('Skipped automatic compaction after the completed turn')
+              }
+              if (meter.steps !== result.steps) {
+                result.usage = { ...meter.usage }
+                result.estimated = meter.estimated
+                result.steps = meter.steps
               }
             }
             return result

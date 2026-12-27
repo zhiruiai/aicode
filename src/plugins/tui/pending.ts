@@ -33,6 +33,7 @@ function argv(text: string): string[] {
 // Both command prefixes use the registered run tool. Never turn rejected commands into prompts.
 export function pendingInput(ctx: Context, mask: (s: string) => string) {
   let note = ''
+  let summary: string | undefined
   let skill: string | undefined
   let images: ImageAttachment[] = []
   return {
@@ -42,6 +43,7 @@ export function pendingInput(ctx: Context, mask: (s: string) => string) {
     get status() {
       return [
         skill && '技能 · ' + skill,
+        summary && '待发送分支摘要',
         note ? '待发送命令结果' : '',
         images.length ? '图片 ×' + images.length : '',
       ]
@@ -50,6 +52,7 @@ export function pendingInput(ctx: Context, mask: (s: string) => string) {
     },
     clear() {
       skill = undefined
+      summary = undefined
       note = ''
       images = []
     },
@@ -86,8 +89,11 @@ export function pendingInput(ctx: Context, mask: (s: string) => string) {
     selectSkill(name?: string) {
       skill = name
     },
+    attachSummary(text: string) {
+      summary = text
+    },
     async take(text: string, signal: AbortSignal) {
-      const prompt = terminalContext(note, text)
+      const prompt = terminalContext(note, summary ? summary + '\nCurrent request:\n' + text : text)
       const selected = skill && text.split('\n', 1)[0] === skillHeading(skill) ? skill : undefined
       const packet = { prompt, images: images.length ? images : undefined }
       this.clear()

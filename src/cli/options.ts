@@ -73,6 +73,7 @@ export const help = `aicode [options] [task]    Omit task for interactive use or
   --forget            Reset learned checks and strategies for this workspace
   --steps N           Model calls per task (24)
   --context N         Estimated input tokens per request (32000)
+  --model-summary     Use a spare step for automatic session summaries under context pressure
   --budget N          Total input + output token budget (250000)
   --max-output N      Hard output cap (AICODE_MAX_OUTPUT). Default 8192, split retry up to 16384
   --timeout N         Task timeout in seconds (600)
@@ -191,6 +192,7 @@ export function parse() {
       budget: value,
       'max-output': value,
       context: value,
+      'model-summary': flag,
       timeout: value,
       plugin: repeated,
       catalog: value,

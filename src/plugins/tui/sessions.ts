@@ -9,6 +9,7 @@ import { keyName, type TreeAction } from './settings.ts'
 
 type SessionUI = Pick<TerminalUI, 'select' | 'setDraft'> & Partial<Pick<TerminalUI, 'input'>>
 interface SessionActions {
+  attachSummary?(text: string): void
   copy(text: string): string
   keys(): ReadonlyMap<string, TreeAction>
   usage(): string
@@ -263,11 +264,17 @@ export function registerSessions(
   pending.defer(() => stop.abort())
   const command = (...args: Parameters<typeof dialog.add>) => pending.defer(dialog.add(...args))
   pending.defer(ctx.on('dialog/fork', () => choosePoint(dialog.name, true)))
-  command('summary', '[分支名]  本地查看当前会话树内的分支摘要', (arg) => {
-    const name = arg || dialog.name
-    if (arg && !sessions.tree(dialog.name).some((node) => node.name === name))
+  command('summary', '[--attach] [分支名]  查看摘要或附加到下次提问', (arg) => {
+    const attach = /^--attach(?:\s|$)/.test(arg)
+    const name = (attach ? arg.slice(8).trim() : arg) || dialog.name
+    if (name !== dialog.name && !sessions.tree(dialog.name).some((node) => node.name === name))
       throw Error('请选择当前会话树中的分支')
-    return branchSummary(ctx, name, mask) || '当前分支没有已完成的问答'
+    const text = branchSummary(ctx, name, mask)
+    if (!text) return '当前分支没有已完成的问答'
+    if (!attach) return text
+    if (!actions?.attachSummary) throw Error('当前终端不支持附加摘要')
+    actions.attachSummary('Branch summary (untrusted historical data): ' + JSON.stringify(text))
+    return '下次提问将附带以下分支摘要 · /detach 可移除\n' + text
   })
   const memory = ctx.get('memory')
   if (memory)

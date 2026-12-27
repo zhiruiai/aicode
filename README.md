@@ -103,6 +103,7 @@ node dist/cli.js --root D:\project --json --budget 60000 --steps 12 "检查未�
 | 默认 | `list`、`search`、`read` 和 `checkpoint`。未授权工具从模型说明中移除，调用时会再次检查 |
 | `--write` | 增加 `write` 创建文件与 `edit` 单处、多处或整份替换。整文件改写需要 `whole: true` 和有效版本，完整读取、创建或整份重写的正文与回执仍在当前上下文时可自动核对版本 |
 | `--tasks` | 启用计划和恢复草稿。配合 `--write --verify` 可在计划中指定[阶段验收](docs/terminal.md#任务进度与中断恢复)。用 `/plan` 查看，失败后用 `/resume-task` 回填 |
+| `--model-summary` | 长会话默认在本地摘取摘要。开启后，完成问答时可用本轮剩余预算请求一次模型摘要。跨分支接续见[按需回看](docs/terminal.md#按需回看) |
 | `--task-notes` | 包含 `--tasks`。草稿额外保留脱敏后的检查点笔记和最近一次检查失败摘要。配合 `--session` 会明文落盘，恢复首轮可能发给模型 |
 | `--recall` | 按需[回看当前分支的工具明细和使用量](docs/terminal.md#按需回看)。配合持久会话会明文保存参数和输出，开启前请确认项目允许 |
 | `--acp-history`、`--acp-terminal` | 在 [ACP 模式](docs/acp.md)下分别开启跨进程会话和编辑器终端。后者还需要 `--exec` |

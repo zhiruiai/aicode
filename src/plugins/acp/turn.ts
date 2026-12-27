@@ -132,8 +132,7 @@ export function toolEnd(toolCallId: string, ok: boolean, summary?: string) {
     sessionUpdate: 'tool_call_update',
     toolCallId,
     status: ok ? 'completed' : 'failed',
-    ...(ok &&
-      summary && { content: [{ type: 'content', content: { type: 'text', text: summary } }] }),
+    ...(summary && { content: [{ type: 'content', content: { type: 'text', text: summary } }] }),
   }
 }
 
@@ -254,6 +253,7 @@ export function turn(
       )
         return false
       const { toolCallId } = current
+      if (observeProgress) current.summary = '未获得授权，未执行'
       const rawInput: unknown = JSON.parse(call.arguments)
       const text = JSON.stringify(rawInput)
       // A redacted or truncated command is not an accurate description of what would run.
@@ -287,12 +287,23 @@ export function turn(
           ...choices.map(({ id: optionId, name }) => ({ optionId, name, kind: 'allow_always' })),
         ]
         const timeout = AbortSignal.any([guard, signal, AbortSignal.timeout(permissionTimeoutMs)])
-        const choice = await request('session/request_permission', { toolCall, options }, timeout)
+        const expiresAt = new Date(Date.now() + permissionTimeoutMs).toISOString()
+        const choice = await request(
+          'session/request_permission',
+          { toolCall, options, _meta: { 'aicode/expiresAt': expiresAt } },
+          timeout,
+        )
         const selected = selection.safeParse(choice).data?.outcome.optionId
         if (timeout.aborted || selected !== 'allow-once') {
           refused.add(action)
-          if (timeout.aborted) throw Error('Approval timed out or cancelled. Do not retry.')
-          if (selected === 'reject-once') return false
+          if (timeout.aborted) {
+            if (observeProgress) current.summary = '审批超时或已取消，未执行'
+            throw Error('Approval timed out or cancelled. Do not retry.')
+          }
+          if (selected === 'reject-once') {
+            if (observeProgress) current.summary = '已拒绝，未执行'
+            return false
+          }
           const grant = choices.find((option) => option.id === selected)
           if (!grants || !grant) throw Error('No valid client approval. Do not retry.')
           await grants.grant(grant, timeout)
@@ -300,6 +311,7 @@ export function turn(
         }
       }
       if (signal.aborted || guard.aborted) return false
+      delete current.summary
       if (argv) {
         ticket = { toolCallId, guard, name: 'run', args: JSON.stringify(argv) }
       } else if (call.name === 'writeBuffer') {
@@ -354,17 +366,44 @@ export function turn(
         )
       }
     },
-    async run(prompt: string, images?: readonly ImageAttachment[], audio?: AudioAttachment) {
+    async run(
+      prompt: string,
+      images?: readonly ImageAttachment[],
+      audio?: AudioAttachment,
+      commands = false,
+    ) {
+      // A command must never advance the revision that owns an interrupted task.
+      function ephemeral(message: string, usage?: Usage) {
+        output(message)
+        output()
+        return {
+          stopReason: 'end_turn',
+          _meta: { 'aicode/ephemeral': true },
+          usage: usage && tokenUsage(usage),
+        }
+      }
+      if (commands && /^\/compact(?:\s|$)/.test(prompt)) {
+        activateModel?.()
+        const result = await ctx.agent.compact(sessionId, {
+          instructions: prompt.slice('/compact'.length).trim(),
+          mask: filter.mask,
+          signal,
+        })
+        return ephemeral(
+          result.method === 'model' ? '已压缩上下文。' : '已使用本地摘要压缩上下文。',
+          result.estimated ? undefined : result.usage,
+        )
+      }
       const manage =
         grants && !images && !audio && /^\/permissions(?: (reset|session))?$/.exec(prompt.trim())
       if (grants && manage) {
+        const action = (guard: AbortSignal) => grants.manage(manage[1] ?? '', guard)
+        if (commands) return ephemeral(await action(signal))
         const usage = { input: 0, output: 0, cached: 0, estimated: false }
         const result = await ctx.sessions.turn(
           sessionId,
           prompt,
-          async (_, guard) => ({
-            answer: await grants.manage(manage[1] ?? '', guard),
-          }),
+          async (_, guard) => ({ answer: await action(guard) }),
           signal,
           undefined,
           () => ({ usage }),
@@ -413,16 +452,19 @@ export function turn(
         ctx.on('workspace/list', (id, count, truncated) => {
           const current = calls.get(id)
           if (current?.call.name !== 'list') return
-          const elapsed = Math.ceil(performance.now() - current.started)
           const label = count || truncated ? `列出 ${count} 个文件` : '未找到可列出的文件'
-          current.summary = `${label}${truncated ? '，结果已截断' : ''} · ${elapsed} ms`
+          current.summary = label + (truncated ? '，结果已截断' : '')
         }),
         ctx.on('tool/end', (call, result) => {
           const current = calls.get(call.id)
           if (current?.call !== call) return
           calls.delete(call.id)
           if (ticket?.toolCallId === current.toolCallId) ticket = undefined
-          update(toolEnd(current.toolCallId, result.ok, current.summary))
+          let summary = current.summary
+          if (result.ok && (summary || progress))
+            summary = `${summary ?? '已完成'} · ${Math.ceil(performance.now() - current.started)} ms`
+          else if (!result.ok && progress) summary ??= '执行失败'
+          update(toolEnd(current.toolCallId, result.ok, summary))
         }),
       ]
       if (progress) {
@@ -489,9 +531,6 @@ export function turn(
           stopReason: 'end_turn',
           usage: result.estimated ? undefined : tokenUsage(result.usage),
         }
-      } catch (cause) {
-        if (signal.aborted) return { stopReason: 'cancelled' }
-        throw cause
       } finally {
         queue?.clear(true)
         queue = undefined

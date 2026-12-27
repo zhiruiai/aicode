@@ -158,6 +158,10 @@ export function commands({
     selection.register()
     cleanups.push(
       registerSessions(ctx, ctx.ui, options.root, mask, {
+        attachSummary(text) {
+          if (queue.count) throw Error('请先处理队列中的任务')
+          pending.attachSummary(text)
+        },
         copy,
         keys: prefs.treeKeys,
         usage() {
@@ -207,7 +211,7 @@ export function commands({
       return ''
     })
     command('queue', '列出等待中的任务', () => queue.list())
-    command('detach', '清空下次提问的附件与命令结果', () => {
+    command('detach', '清空下次提问的附件、摘要与命令结果', () => {
       pending.clear()
       return '已清空待发送内容'
     })

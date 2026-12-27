@@ -269,24 +269,12 @@ export function verifyEdits(
     states.set(signal, state)
     return state.failure
   }
-  // A plan leaves the workspace empty. Keep the entry hint for that next step
-  // only, and drop it as soon as another tool runs.
-  const empty = new WeakMap<AbortSignal, 'plan' | 'entry'>()
+  const empty = new WeakSet<AbortSignal>()
   ctx.on('agent/hints', (signal, hints, stepsLeft) => {
-    const stage = empty.get(signal)
-    if (!stage || stepsLeft === 1) return
-    // Reserve room for the entry file, follow-up work and a final answer.
-    if (stage === 'plan' && stepsLeft >= 4) {
-      empty.set(signal, 'entry')
+    if (empty.delete(signal) && stepsLeft > 1)
       hints.push(
-        '\n[Harness: Empty workspace. For a new UI, call plan alone now with two concise steps: small complete entry file first, then styling and behavior. Name a distinctive visual motif, layout and palette suited to the brief. One focal action, legible type, fit 320px.]',
+        '\n[Harness: Empty workspace. For a new UI, build a small working page first. Give the primary action a clear visual hierarchy. Fit 320px. Wire controls before adding polish.]',
       )
-    } else {
-      empty.delete(signal)
-      hints.push(
-        '\n[Harness: Empty workspace. When building, start with a small complete entry file. For UI, make secondary text readable, fit 320px and wire every control to visible feedback.]',
-      )
-    }
   })
   ctx.on('agent/start', async (signal, notes, data) => {
     const resumed: readonly string[] = (await ctx.get('tasks')?.resuming(signal)) ?? []
@@ -298,7 +286,7 @@ export function verifyEdits(
       tools.has('write') &&
       (await emptyRoot(root, signal))
     )
-      empty.set(signal, tools.has('plan') ? 'plan' : 'entry')
+      empty.add(signal)
     if (tools.has('read')) {
       for (const path of resumed.filter(isPage).slice(0, 4)) {
         const report = await pageDiagnostics(workspace, path, signal)
@@ -341,7 +329,6 @@ export function verifyEdits(
   })
   ctx.on('tool/end', (call, result, signal) => {
     if (!signal) return
-    if (call.name !== 'plan' || !result.ok) empty.delete(signal)
     const name = paths.get(call)
     const renamed = call.name === 'rename' && renames.get(signal)
     if (!renamed && (!name || !result.ok || result.access !== 'write')) return

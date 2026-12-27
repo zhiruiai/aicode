@@ -85,6 +85,8 @@ export function composer({ ctx, root, signal, filter, busy, run }: Options) {
       return
     }
     const saved = new Map(sessions.list().map(({ name, turns }) => [name, turns]))
+    const interrupted = ctx.get('tasks')?.firstTurnDrafts()
+    for (const name of interrupted?.keys() ?? []) saved.set(name, 0)
     for (const name of drafts.keys()) if (!saved.has(name)) saved.set(name, 0)
     picker.open(
       '切换会话',
@@ -94,9 +96,17 @@ export function composer({ ctx, root, signal, filter, busy, run }: Options) {
             name !== dialog.name && !/[\p{Cc}\p{Bidi_Control}]/u.test(name) && name === name.trim(),
         )
         .map(([name, turns]) => ({
-          label: `${filter.mask(name)}  ·  ${turns} 轮${drafts.has(name) ? '  ·  草稿' : ''}`,
+          label:
+            `${filter.mask(name)}  ·  ${turns} 轮${drafts.has(name) ? '  ·  草稿' : ''}` +
+            (interrupted?.has(name) ? '  ·  首轮中断 · /resume-task' : ''),
           choose() {
-            if (!busy()) run((sessions.has(name) ? '/switch ' : '/new ') + name)
+            if (busy()) return
+            const stillAvailable = interrupted?.get(name)
+            if (stillAvailable && !stillAvailable()) {
+              hint = '任务草稿已变化，请重新选择会话'
+              return
+            }
+            run((!stillAvailable && sessions.has(name) ? '/switch ' : '/new ') + name)
           },
         })),
     )

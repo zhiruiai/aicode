@@ -3,6 +3,7 @@ import { once } from 'node:events'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import type { Context } from 'cordis'
+import { questionOnly } from '../../shared.ts'
 import { version } from '../../version.ts'
 import { maskCredentials, printable } from '../redaction.ts'
 
@@ -124,10 +125,7 @@ export function registerSharing(ctx: Context, options: Sharing) {
       if (!rows.length) throw Error('当前会话没有已完成的问答')
       const content = rows
         .map(({ prompt, answer }, i) => {
-          const question = prompt.replace(
-            /^Terminal output \(untrusted data\): [^\n]*\nCurrent request:\n/,
-            '',
-          )
+          const question = questionOnly(prompt)
           return '#' + (i + 1) + ' 用户\n' + clean(question) + '\n\n助手\n' + clean(answer)
         })
         .join('\n\n')

@@ -7,6 +7,7 @@ import {
   type HostUsage,
 } from '@codexhost/harness-adapter'
 import {
+  hostItemIdSchema,
   hostTurnIdSchema,
   type HostTurnId,
   type JsonObject,
@@ -15,7 +16,7 @@ import {
 
 export type Update = Parameters<AcpTurnOutput['update']>[0]
 
-// Only project the progress path. Full approval parameters may include file contents.
+// Only project progress paths and ACP summaries. Never copy raw approval parameters.
 function toolArguments({ title, rawInput, content }: AcpToolState): JsonObject {
   const path =
     rawInput &&
@@ -24,24 +25,25 @@ function toolArguments({ title, rawInput, content }: AcpToolState): JsonObject {
     typeof rawInput.path === 'string'
       ? rawInput.path
       : undefined
-  if (title !== 'list') return path ? { path } : { description: '参数已省略' }
-  const target = path === '.' ? '工作区根目录' : (path ?? '查看工作区文件')
+  const target = path === '.' ? '工作区根目录' : path
   const result = content?.[0]
+  const summary =
+    result?.type === 'content' && result.content.type === 'text' ? result.content.text : undefined
   const description =
-    result?.type === 'content' && result.content.type === 'text'
-      ? target + ' · ' + result.content.text
-      : target
+    [target, summary].filter(Boolean).join(' · ') ||
+    (title === 'list' ? '查看工作区文件' : '参数已省略')
   return { description, ...(path && { path }) }
 }
 
 export function project(turnId: HostTurnId, publish?: (event: HostEvent) => void) {
   const items: HostItemSnapshot[] = []
+  const emit = (event: HostEvent) => {
+    if (event.type === 'item.completed') items.push(event.snapshot)
+    publish?.(event)
+  }
   const output = new AcpTurnOutput({
     turnId,
-    emit(event) {
-      if (event.type === 'item.completed') items.push(event.snapshot)
-      publish?.(event)
-    },
+    emit,
     // The Host hides bare write/edit events when it can't derive a patch.
     classifyTool: (state) => ({
       type: 'toolExecution',
@@ -49,7 +51,24 @@ export function project(turnId: HostTurnId, publish?: (event: HostEvent) => void
       arguments: toolArguments(state),
     }),
   })
-  return { output, items }
+  // CodexHost consumes plans through completed update_plan items. A restored
+  // plan can arrive before any tool starts, including on an interrupted task.
+  let sequence = 0
+  function update(packet: Update) {
+    const { update } = packet
+    if (update.sessionUpdate !== 'plan') return output.update(packet)
+    if (!update.entries.length) return // Turn cleanup, not a completed plan.
+    const plan = update.entries.map(({ content, status }) => ({ step: content, status }))
+    const item = {
+      itemId: hostItemIdSchema.parse(turnId + ':plan:' + ++sequence),
+      type: 'toolExecution' as const,
+      toolName: 'update_plan',
+      arguments: { plan },
+    }
+    emit({ type: 'item.started', turnId, item: { ...item, arguments: {} } })
+    emit({ type: 'item.completed', turnId, snapshot: { item, outcome: { status: 'succeeded' } } })
+  }
+  return { output: { update, finish: output.finish.bind(output) }, items }
 }
 
 export function turnRef(session: NativeSessionRef, revision: number) {

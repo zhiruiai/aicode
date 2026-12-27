@@ -20,6 +20,7 @@ interface Sessions {
   rename(source: string, target: string): void
   tree(name: string): Branch[]
   nodes(name: string, revision: number): ToolNode[]
+  recentOperations(name: string, after: number, through: number): NonNullable<Details['operations']>
   toolCounts(name: string, offset: number, limit: number): Map<number, number>
   labels(name: string, offset: number, limit: number): Map<number, { text: string; at: number }>
   label(
@@ -38,6 +39,8 @@ interface Sessions {
   ): string | undefined
   usage(name: string): SessionUsage
   turnUsage(name: string, revision: number): Details['usage']
+  updateUsage: ReturnType<typeof journal>['updateUsage']
+  toolStats: ReturnType<typeof journal>['toolStats']
   summary: ReturnType<typeof summaries>['summary']
   saveSummary: ReturnType<typeof summaries>['saveSummary']
   revision(name: string): number
@@ -192,6 +195,8 @@ export function sessionStore(temporary = false, recall = false): Plugin {
         tree: (name) => branches.tree(checked(name)),
         nodes: (name, revision) =>
           records.nodes(branches.identity(checked(name)) ?? -1, positive(revision, 'revision')),
+        recentOperations: (name, after, through) =>
+          records.recentOperations(branches.identity(checked(name)) ?? -1, after, through),
         toolCounts(name, offset, limit) {
           checkPage(offset, limit)
           return records.counts(branches.identity(checked(name)) ?? -1, offset, limit)
@@ -219,6 +224,8 @@ export function sessionStore(temporary = false, recall = false): Plugin {
           })
         },
         usage: (name) => records.usage(branches.identity(checked(name)) ?? -1),
+        updateUsage: records.updateUsage,
+        toolStats: records.toolStats,
         turnUsage: (name, revision) =>
           records.turnUsage(branches.identity(checked(name)) ?? -1, positive(revision, 'revision')),
         revision: (name) => Number(last.get(checked(name))?.value ?? 0),

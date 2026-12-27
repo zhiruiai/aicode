@@ -89,7 +89,12 @@ export function visibleVersions(ctx: Context, root: string) {
   }
   ctx.on('tool/end', (call, result, signal) => {
     const pending = signal && tasks.get(signal)
-    if (!pending?.versions.size || !result.ok || !['read', 'write', 'edit'].includes(call.name))
+    if (
+      !pending?.versions.size ||
+      !result.ok ||
+      result.transformed ||
+      !['read', 'write', 'edit'].includes(call.name)
+    )
       return
     const args = toolArgs(call)
     if (typeof args?.path !== 'string') return

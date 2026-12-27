@@ -59,6 +59,7 @@ const initialize = z.object({
           'aicode/sessionProcesses': z.boolean().optional(),
           'aicode/progress': z.boolean().optional(),
           'aicode/steer': z.boolean().optional(),
+          'aicode/commands': z.boolean().optional(),
         })
         .nullish(),
     })
@@ -260,6 +261,7 @@ export function acp({
     let observeJobs = false
     let observeProgress = false
     let allowSteer = false
+    let commands = false
     let ready = false
     try {
       await serveJsonRpc(input, output, signal, (stop, send) => async (packet) => {
@@ -297,6 +299,7 @@ export function acp({
           observeJobs = !!meta?.['aicode/sessionProcesses'] && !!jobs
           observeProgress = !!meta?.['aicode/progress']
           allowSteer = !!meta?.['aicode/steer']
+          commands = !!meta?.['aicode/commands'] && !!ctx.get('grants')
           if (observeJobs) {
             registrations.defer(
               ctx.on('process/session', (sessionId, id, status, code) => {
@@ -325,12 +328,13 @@ export function acp({
             protocolVersion: 1,
             agentInfo: { name: 'aicode', title: 'AICode Harness', version },
             agentCapabilities: {
-              ...((team || observeJobs || observeProgress || allowSteer) && {
+              ...((team || observeJobs || observeProgress || allowSteer || commands) && {
                 _meta: {
                   'aicode/team': team,
                   'aicode/sessionProcesses': observeJobs,
                   ...(observeProgress && { 'aicode/progress': true }),
                   ...(allowSteer && { 'aicode/steer': true }),
+                  ...(commands && { 'aicode/commands': true }),
                 },
               }),
               loadSession: persistent,
@@ -520,14 +524,20 @@ export function acp({
           else task += '\nResource link (data): ' + JSON.stringify(part) + '\n'
         }
         if (!task.trim() && !images.length && !clip) return invalid()
+        const plain = parsed.data.prompt.length === 1 && parsed.data.prompt[0]?.type === 'text'
+        if (
+          commands &&
+          plain &&
+          /^\/(?:permissions|compact|resume-task)(?:\s|$)/.test(task.trimStart())
+        )
+          task = task.trimStart()
         if (/^\/resume-task(?:\s|$)/.test(task)) {
           const prior = draft(sessionId)
           if (!prior) return rpcError(id, -32005, 'No interrupted task in this session')
           const extra = task.slice('/resume-task'.length).trimStart()
           task = extra ? prior + '\n\n' + extra : prior
         } else if (
-          parsed.data.prompt.length === 1 &&
-          parsed.data.prompt[0]?.type === 'text' &&
+          plain &&
           /^(?:请?继续(?:上次的?任务)?吧?|continue|resume)[。.!！]?$/i.test(task.trim())
         ) {
           task = draft(sessionId) ?? task
@@ -553,11 +563,18 @@ export function acp({
           allowSteer ? parsed.data._meta?.['aicode/turnId'] : undefined,
         )
         try {
-          const result = await active.run(task, images.length ? images : undefined, clip)
+          const result = await active.run(
+            task,
+            images.length ? images : undefined,
+            clip,
+            commands && plain,
+          )
           return reply(
-            result.stopReason === 'cancelled' ? { ...result, _meta: withDraft(sessionId) } : result,
+            '_meta' in result ? { ...result, _meta: withDraft(sessionId, result._meta) } : result,
           )
         } catch (cause) {
+          if (active.signal.aborted)
+            return reply({ stopReason: 'cancelled', _meta: withDraft(sessionId) })
           const result = stopped(cause)
           const metadata = withDraft(sessionId, result?._meta)
           if (result) return reply({ ...result, _meta: metadata })

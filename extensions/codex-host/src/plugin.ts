@@ -254,6 +254,7 @@ export function createHarnessAdapter(context: HarnessPluginContext): HarnessAdap
           'Unknown AICode model, thinking level or permission mode. Refresh the catalog.',
         )
       if (environment.AICODE_FOCUS === '1') args.push('--focus')
+      if (environment.AICODE_MODEL_SUMMARY === '1') args.push('--model-summary')
       if (team) args.push('--team')
       if (processes) args.push('--exec', '--session-processes')
       const transfer = input.kind === 'fork' && source !== undefined && cwd !== source.cwd

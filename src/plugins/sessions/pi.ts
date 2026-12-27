@@ -24,7 +24,7 @@ type Entry = z.infer<typeof entry>
 const edit = z.object({ targetId: id, replacement: z.object({ content: z.unknown() }).nullable() })
 const message = z.object({
   role: z.string(),
-  content: z.unknown(),
+  content: z.unknown().optional(),
   stopReason: z.string().optional(),
 })
 
@@ -67,23 +67,33 @@ export function fromPi(rows: unknown[], visible: (text: string) => string) {
     leaf = leaf.parentId === null ? undefined : entries.get(leaf.parentId)
   }
   const turns: Exchange[] = []
-  let prompt = ''
+  const prompts: string[] = []
   for (const item of path.reverse()) {
     if (item.type !== 'message') continue
     const msg = message.parse(item.message)
+    // Pi's bashExecution and other non-dialogue records need no content field.
+    if (msg.role !== 'user' && msg.role !== 'assistant') continue
+    if (msg.content === undefined) throw Error('Missing Pi message content')
     const content = replacements.has(item.id) ? replacements.get(item.id) : msg.content
-    if (msg.role === 'user') prompt = clean(text(content))
-    if (msg.role !== 'assistant' || !prompt.trim()) continue
+    if (msg.role === 'user') {
+      const input = text(content)
+      if (input.trim()) prompts.push(input)
+      continue
+    }
+    if (!prompts.length) continue
+    const completed = !msg.stopReason || msg.stopReason === 'stop'
     if (
       msg.stopReason === 'toolUse' ||
-      (Array.isArray(content) && content.some((block) => block?.type === 'toolCall'))
+      (completed && Array.isArray(content) && content.some((block) => block?.type === 'toolCall'))
     )
       continue
-    if (!msg.stopReason || msg.stopReason === 'stop') {
+    if (completed) {
+      // Keep in-turn steering in the same order and format as native exchanges.
+      const prompt = clean(prompts.join('\n\n'))
       const answer = clean(text(content))
-      if (answer.trim()) turns.push({ prompt, answer })
+      if (prompt.trim() && answer.trim()) turns.push({ prompt, answer })
     }
-    prompt = ''
+    prompts.length = 0
   }
   if (!turns.length) throw Error('No completed Pi exchanges')
   return { turns, source }

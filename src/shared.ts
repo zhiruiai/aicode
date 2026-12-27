@@ -24,6 +24,11 @@ export function terminalContext(output: string, prompt: string) {
     : prompt
 }
 
+/** Older session records included the terminal attachment in the stored question. */
+export function questionOnly(prompt: string) {
+  return prompt.replace(/^Terminal output \(untrusted data\): [^\n]*\nCurrent request:\n/, '')
+}
+
 export function positive(value: number, label: string): number {
   if (!Number.isSafeInteger(value) || value < 1) {
     throw new RangeError(`${label} must be a positive integer`)

@@ -30,8 +30,14 @@ export function journal(db: DatabaseSync) {
   const read = db.prepare(
     'SELECT payload FROM tool_pairs WHERE node=? AND revision=? ORDER BY position',
   )
+  const recent =
+    db.prepare(`SELECT payload FROM tool_pairs WHERE node=? AND revision>? AND revision<=?
+    ORDER BY revision DESC,position DESC LIMIT 128`)
   const counts = db.prepare(`SELECT revision,count(*) AS count FROM tool_pairs
     WHERE node=? AND revision>? AND revision<=? GROUP BY revision`)
+  const stats = db.prepare(`SELECT coalesce(sum(calls),0) AS pairs,coalesce(sum(batches),0) AS steps
+    FROM (SELECT count(*) AS calls,count(DISTINCT json_extract(payload,'$.step')) AS batches
+      FROM tool_pairs WHERE node=? AND revision>? AND revision<=? GROUP BY revision)`)
   const copyPairs = db.prepare(
     'INSERT INTO tool_pairs SELECT ?,revision,position,payload FROM tool_pairs WHERE node=? AND revision<=?',
   )
@@ -57,6 +63,18 @@ export function journal(db: DatabaseSync) {
   }
   return {
     turnUsage,
+    updateUsage(id: number, revision: number, usage: NonNullable<Details['usage']>) {
+      db.prepare(
+        'UPDATE turn_usage SET input=?,output=?,cached=?,estimated=? WHERE node=? AND revision=?',
+      ).run(usage.input, usage.output, usage.cached, Number(usage.estimated), id, revision)
+    },
+    toolStats(id: number, after: number, through: number) {
+      const row = stats.get(id, after, through)!
+      return { pairs: Number(row.pairs), steps: Number(row.steps) }
+    },
+    recentOperations(id: number, after: number, through: number): Operation[] {
+      return recent.all(id, after, through).map((row) => JSON.parse(String(row.payload)))
+    },
     source(id: number): PiSource | undefined {
       const row = source.get(id)
       if (row) return { id: String(row.id), cwd: String(row.cwd) }

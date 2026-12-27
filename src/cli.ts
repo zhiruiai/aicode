@@ -222,6 +222,7 @@ async function main() {
         ? path
         : undefined,
     contextTokens,
+    modelSummary: v['model-summary'],
     steps: number(v.steps, 'steps'),
     budget: number(v.budget, 'budget'),
     maxOutput: number(v['max-output'], 'max-output'),

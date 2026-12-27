@@ -6,14 +6,18 @@ export type Send = (event: object) => void
 type Options = { signal?: AbortSignal; timeout?: number }
 type Reply = { id?: unknown; value?: unknown; confirmed?: unknown; cancelled?: unknown }
 
+export function maskedJson(json: string, mask: (s: string) => string) {
+  return JSON.parse(json, (key, v) =>
+    mask(key) !== key ? undefined : typeof v === 'string' ? mask(v) : v,
+  )
+}
+
 export function piUi() {
   const pending = new Map<string, (reply: Reply) => void>()
   let output: Send | undefined
   const { mask } = redactor()
   function clean(value: object) {
-    return JSON.parse(JSON.stringify(value), (key, v) =>
-      mask(key) !== key ? undefined : typeof v === 'string' ? mask(v) : v,
-    )
+    return maskedJson(JSON.stringify(value), mask)
   }
   function post(method: string, fields: object, id: string = randomUUID()) {
     output?.({ type: 'extension_ui_request', id, method, ...clean(fields) })

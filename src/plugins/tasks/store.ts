@@ -222,6 +222,20 @@ export function drafts(ctx: Context, root: string, temporary: boolean, taskNotes
     }
   }
   return {
+    firstTurnDrafts() {
+      // Only names and ownership markers leave SQLite while browsing. A peer
+      // can finish or replace the draft between opening the picker and Enter.
+      const found = new Map<string, () => boolean>()
+      const first = db.prepare(`SELECT substr(session,6) AS name,run FROM task_drafts
+        WHERE workspace=? AND identity IS NULL AND revision=0 AND session GLOB 'name:?*'
+        ORDER BY rowid DESC`)
+      for (const row of first.iterate(root)) {
+        const name = String(row.name)
+        if (!name.trim() || running(String(row.run)) || ctx.sessions.has(name)) continue
+        found.set(name, () => current(name).row?.run === row.run)
+      }
+      return found
+    },
     draft(session: string) {
       const { row } = current(session)
       if (!row || running(String(row.run))) return

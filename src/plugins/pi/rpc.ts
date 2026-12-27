@@ -15,7 +15,7 @@ import { printable, redactor } from '../redaction.ts'
 import { skillCommands, skillPrompt, skillReference } from '../extensions/skills.ts'
 import { rpcImage, serveJsonRpc } from '../rpc.ts'
 import { events, modelInfo } from './events.ts'
-import { history, HistoryError } from './history.ts'
+import { history, HistoryError, messageCounts } from './history.ts'
 import { piUi } from './ui.ts'
 
 const envelope = z.looseObject({ id: z.string().max(256).optional(), type: z.string().max(128) })
@@ -69,6 +69,7 @@ export function piRpc(
     let steeringMode = 'one-at-a-time',
       followUpMode = steeringMode
     let active: AbortController | undefined, work: Promise<void> | undefined
+    let accepting = false
     let compacting = false
     let autoCompact = true
     let shellOutput = ''
@@ -101,11 +102,13 @@ export function piRpc(
           update()
           return removed
         }
-        const change = (next: string) => {
+        const change = (next: string, reason: 'new' | 'resume' | 'fork') => {
+          const previousSessionFile = mask(session)
           session = next
           shellOutput = ''
           contextTokens = undefined
           clear()
+          return extensions?.notify({ type: 'session_start', reason, previousSessionFile })
         }
         const release = ctx.on('agent/event', (event) => {
           if (event.type === 'step') contextTokens = event.contextTokens
@@ -177,10 +180,13 @@ export function piRpc(
         ) {
           const cancel = AbortSignal.any([stop, controller.signal])
           using _listener = addAbortListener(cancel, ui.cancel)
+          accepting = true
           try {
             while (prompt && !cancel.aborted) {
               const route = models.snapshot().current
-              const { done, observeRequest } = events(ctx, send, route, prompt, attachments)
+              const { done, observeRequest } =
+                extensions?.stream?.(route, prompt, attachments, cancel, send) ??
+                events(ctx, send, route, prompt, attachments)
               try {
                 const context = shellOutput
                 shellOutput = ''
@@ -202,9 +208,9 @@ export function piRpc(
                     return entry
                   },
                 })
-                done(result)
+                await done(result)
               } catch {
-                done(undefined, cancel.aborted)
+                await done(undefined, cancel.aborted)
                 break
               }
               // A committed exchange is the first point at which both stable IDs exist.
@@ -222,8 +228,11 @@ export function piRpc(
               update()
             }
           } finally {
+            accepting = false
+            const event = { type: 'agent_settled', aborted: cancel.aborted }
+            if (extensions) await extensions.notify(event, cancel)
             active = undefined
-            send({ type: 'agent_settled', aborted: cancel.aborted })
+            send(event)
           }
         }
         return async (packet) => {
@@ -274,7 +283,7 @@ export function piRpc(
                   steeringMode,
                   followUpMode,
                   autoCompactionEnabled: autoCompact,
-                  messageCount: ctx.sessions.revision(session) * 2,
+                  messageCount: messageCounts(ctx, session).totalMessages,
                   pendingMessageCount: steering.length + followUp.length,
                 })
               case 'get_context_usage':
@@ -319,10 +328,40 @@ export function piRpc(
               case 'follow_up':
               case 'prompt': {
                 if (compacting) return fail('Compaction in progress')
+                if (active && !accepting) return fail('Not accepting queued input')
                 let prompt = text.parse(cmd.message)
                 let references: string[] | undefined
-                const files = images.parse(cmd.images)
+                let files: ImageAttachment[] | undefined = images.parse(cmd.images)
                 if (files) validateImages(files)
+                const extension = extensions?.command(prompt)
+                if (extension && command === 'prompt' && !active) {
+                  await exclusive(extension)
+                  return reply({ disposition: 'handled' })
+                }
+                let behavior: 'steer' | 'followUp' | undefined
+                if (command !== 'prompt' || active) {
+                  const mode =
+                    command === 'prompt'
+                      ? cmd.streamingBehavior
+                      : command === 'steer'
+                        ? 'steer'
+                        : 'followUp'
+                  if (mode !== 'steer' && mode !== 'followUp')
+                    return fail('Busy: choose steer or followUp')
+                  behavior = mode
+                }
+                const intercept = extensions?.input
+                if (intercept) {
+                  const running = active
+                  const packet = running
+                    ? await intercept(prompt, files, running.signal, behavior)
+                    : await exclusive((signal) => intercept(prompt, files, signal))
+                  if (!packet) return reply({ disposition: 'handled' })
+                  if (active !== running || (running && !accepting))
+                    return fail('Run changed during input processing')
+                  prompt = packet.text
+                  files = packet.images
+                }
                 const skill = /^\/skill:([\w-]+)(?:\s+([\s\S]*))?$/.exec(prompt)
                 if (skill) {
                   const entry = skillCommands(ctx).find((item) => item.name === skill[1])
@@ -334,15 +373,7 @@ export function piRpc(
                     return text
                   })
                 }
-                if (command !== 'prompt' || active) {
-                  const behavior =
-                    command === 'prompt'
-                      ? cmd.streamingBehavior
-                      : command === 'steer'
-                        ? 'steer'
-                        : 'followUp'
-                  if (behavior !== 'steer' && behavior !== 'followUp')
-                    return fail('Busy: choose steer or followUp')
+                if (behavior) {
                   if (
                     files?.length ||
                     prompt.length > 32768 ||
@@ -353,11 +384,6 @@ export function piRpc(
                   queue.push(prompt)
                   update()
                   return reply({ disposition: 'queued' })
-                }
-                const extension = extensions?.command(prompt)
-                if (extension) {
-                  await exclusive(extension)
-                  return reply({ disposition: 'handled' })
                 }
                 const controller = (active = new AbortController())
                 send(reply({ disposition: 'started' }))
@@ -378,8 +404,14 @@ export function piRpc(
                 if (!choices.includes(next)) return fail('Model outside startup scope')
                 models.select(next === startup.current ? '' : next)
                 const value = modelInfo(next)
-                const level = models.snapshot().thinking
+                const state = models.snapshot()
+                const level = state.thinking
                 if (level !== thinking) send({ type: 'thinking_level_changed', level })
+                await extensions?.selection?.(
+                  { current, thinking },
+                  state,
+                  command === 'cycle_model',
+                )
                 return reply(
                   command === 'set_model'
                     ? value
@@ -395,6 +427,11 @@ export function piRpc(
                     : levels[(levels.indexOf(thinking) + 1) % levels.length]!
                 models.think(level)
                 if (level !== thinking) send({ type: 'thinking_level_changed', level })
+                await extensions?.selection?.(
+                  { current, thinking },
+                  { current, thinking: level },
+                  false,
+                )
                 return reply(command === 'set_thinking_level' ? undefined : { level })
               }
               case 'export_html': {
@@ -488,17 +525,21 @@ export function piRpc(
                   return fail('Use clone or fork for a related session')
                 if (extensions && !(await before('session_before_switch', { reason: 'new' })))
                   return reply({ cancelled: true })
-                change(randomUUID())
+                await change(randomUUID(), 'new')
                 return reply({ cancelled: false })
               case 'switch_session': {
                 const next = name.parse(cmd.sessionPath)
                 if (!ctx.sessions.has(next)) return fail('Unknown workspace session')
                 if (
                   extensions &&
-                  !(await before('session_before_switch', { reason: 'resume', sessionFile: next }))
+                  !(await before('session_before_switch', {
+                    reason: 'resume',
+                    sessionFile: next,
+                    targetSessionFile: next,
+                  }))
                 )
                   return reply({ cancelled: true })
-                change(next)
+                await change(next, 'resume')
                 return reply({ cancelled: false })
               }
               case 'set_session_name': {
@@ -507,7 +548,9 @@ export function piRpc(
                 if (ctx.sessions.has(next)) return fail('Name already in use')
                 if (ctx.sessions.has(session)) ctx.sessions.rename(session, next)
                 session = next
-                send({ type: 'session_info_changed', name: mask(next) })
+                const event = { type: 'session_info_changed', name: mask(next) }
+                send(event)
+                await extensions?.notify(event)
                 return reply()
               }
               case 'clone':
@@ -526,14 +569,19 @@ export function piRpc(
                 const draft = revision
                   ? ctx.sessions.range(session, revision - 1, 1)[0]?.prompt
                   : undefined
+                const last = ctx.sessions.revision(session)
+                if (!revision && !last) return fail('Cannot clone an empty session')
+                const entryId = revision ? cmd.entryId : 'a' + last
                 if (
                   extensions &&
-                  revision &&
-                  !(await before('session_before_fork', { entryId: cmd.entryId }))
+                  !(await before('session_before_fork', {
+                    entryId,
+                    position: revision ? 'before' : 'at',
+                  }))
                 )
                   return reply({ cancelled: true, text: '' })
                 ctx.sessions.fork(session, next, revision, revision ? 'before' : 'clone')
-                change(next)
+                await change(next, 'fork')
                 return reply({ cancelled: false, text: draft && mask(draft) })
               }
               default:

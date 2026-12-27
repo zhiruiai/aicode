@@ -3,7 +3,9 @@ import type { ImageAttachment, ToolCall, Usage } from '../../contracts.ts'
 import type { ObserveRequest } from '../../meter.ts'
 import type { Result } from '../agent.ts'
 import { redactor } from '../redaction.ts'
-import type { Send } from './ui.ts'
+import { maskedJson } from './ui.ts'
+
+export type PiEvent = { type: string; [key: string]: unknown }
 
 export function modelInfo(route: string) {
   const slash = route.indexOf('/')
@@ -19,11 +21,17 @@ export function tokens({ input, output, cached }: Usage) {
     total: input + output,
   }
 }
+export function imageBlocks(images?: readonly ImageAttachment[]) {
+  return images?.length
+    ? images.map(({ data, mimeType }) => ({ type: 'image', data, mimeType }))
+    : undefined
+}
 export function user(content: string, images?: readonly ImageAttachment[]) {
+  const files = imageBlocks(images)
   return {
     role: 'user',
     timestamp: Date.now(),
-    content: images?.length ? [{ type: 'text', text: content }, ...images] : content,
+    content: files ? [textBlock(content), ...files] : content,
   }
 }
 const textBlock = (text: string) => ({ type: 'text', text })
@@ -44,7 +52,7 @@ export function assistant(route: string, text: string, usage?: Usage) {
 // AICode owns the run and tool policy. Translate only events from this active turn.
 export function events(
   ctx: Context,
-  send: Send,
+  send: (event: PiEvent) => void,
   route: string,
   prompt: string,
   images?: readonly ImageAttachment[],
@@ -59,9 +67,7 @@ export function events(
   const pending = new Map<string, string>()
   function args(call: ToolCall) {
     try {
-      return JSON.parse(call.arguments, (key, value) =>
-        mask(key) !== key ? undefined : typeof value === 'string' ? mask(value) : value,
-      )
+      return maskedJson(call.arguments, mask)
     } catch {
       return {}
     }

@@ -5,6 +5,7 @@ import {
   unsupportedSteer,
   type HarnessError,
   type HarnessErrorCode,
+  type HostContextCompactionItem,
   type ModelSelectCommand,
   type PermissionModeSelectCommand,
   type ThinkingSelectCommand,
@@ -29,6 +30,7 @@ import {
 import {
   harnessIdSchema,
   hostInteractionIdSchema,
+  hostItemIdSchema,
   type NativeSessionRef,
 } from '@codexhost/shared-contracts'
 import { approvalDetails, commandPreview } from './approval.js'
@@ -98,7 +100,7 @@ export function failure(code: HarnessErrorCode, message: string) {
   const error: HarnessError = {
     code,
     message,
-    retryable: code === 'sessionBusy' || code === 'unavailable',
+    retryable: code === 'sessionBusy' || code === 'unavailable' || code === 'rateLimited',
   }
   return { ok: false, error } as const
 }
@@ -108,6 +110,7 @@ type Active = ReturnType<typeof project> & {
   cancelling: boolean
   provisional?: HostUsage | null
   steerTarget?: string
+  compact?: HostContextCompactionItem
 }
 type Select = ModelSelectCommand | ThinkingSelectCommand | PermissionModeSelectCommand
 type Accepted =
@@ -145,11 +148,14 @@ export class Session implements HarnessSession {
   readonly outputs = this.#channel.outputs
   readonly #interactions = new AcpInteractions({
     emit: (output) => this.#channel.emit(output),
-    interceptPermission: ({ toolCall, options }, { turnId }) => ({
+    interceptPermission: ({ toolCall, options, _meta }, { turnId }) => ({
       interaction: {
         type: 'approval',
         turnId,
         interactionId: hostInteractionIdSchema.parse(randomUUID()),
+        ...(typeof _meta?.['aicode/expiresAt'] === 'string' && {
+          expiresAt: _meta['aicode/expiresAt'],
+        }),
         ...approvalDetails(
           toolCall.title,
           toolCall.rawInput,
@@ -176,6 +182,7 @@ export class Session implements HarnessSession {
   #turns: HostTurnSnapshot[] = []
   #active: Active | undefined
   #steer = false
+  #commands = false
   #closing: Promise<void> | undefined
   #initialUsage: HostUsage | null = null
   #usage: HostUsage | null = null
@@ -288,6 +295,7 @@ export class Session implements HarnessSession {
               'aicode/sessionProcesses': this.processes,
               'aicode/progress': true,
               'aicode/steer': true,
+              'aicode/commands': true,
             },
           },
         }),
@@ -303,6 +311,7 @@ export class Session implements HarnessSession {
         return failure('protocolError', 'AICode with ACP v1 history is required')
       }
       this.#steer = init.agentCapabilities._meta?.['aicode/steer'] === true
+      this.#commands = init.agentCapabilities._meta?.['aicode/commands'] === true
       const fork = init.agentCapabilities.sessionCapabilities?.fork
       const workspace = fork?._meta?.['aicode/workspaceId']
       if (typeof workspace === 'string' && /^[a-f0-9]{24}$/.test(workspace))
@@ -453,7 +462,21 @@ export class Session implements HarnessSession {
       case 'turn.start': {
         if (this.#active) return failure('sessionBusy', 'AICode is running')
         const text = command.input.map((part) => part.text).join('\n')
-        if (!text.trim()) return failure('invalidRequest', 'Expected a prompt')
+        if (!text.trim() || !text.isWellFormed())
+          return failure('invalidRequest', '请输入有效的文字。')
+        const local = /^\/(permissions|compact)(?:\s|$)/.exec(text.trim())?.[1]
+        if (local && !this.#commands)
+          return failure('unsupported', '当前版本不支持该命令，请同步升级 AICode 和桌面插件。')
+        if (local === 'permissions' && !/^\/permissions(?: (session|reset))?$/.test(text.trim()))
+          return failure(
+            'invalidRequest',
+            '请使用 /permissions、/permissions session 或 /permissions reset。',
+          )
+        if (local === 'compact') {
+          if (!this.#turns.length) return failure('invalidState', '还没有可压缩的已完成对话。')
+          if (text.trim().slice('/compact'.length).trim().length > 1000)
+            return failure('invalidRequest', '请将压缩要求控制在 1000 字符以内。')
+        }
         // An oversized ACP frame is rejected with id:null and cannot settle a pending request.
         // Reserve 1 KiB for the JSON-RPC envelope, session ID and revision.
         if (Buffer.byteLength(JSON.stringify(text)) > 1024 * 1024 - 1024)
@@ -468,7 +491,15 @@ export class Session implements HarnessSession {
           ...project(turnId, (event) => this.#emit(event)),
         }
         this.#emit({ type: 'turn.started', turnId })
-        void this.#run(text)
+        if (local === 'compact') {
+          const item: HostContextCompactionItem = {
+            type: 'contextCompaction',
+            itemId: hostItemIdSchema.parse(turnId + ':compact'),
+          }
+          this.#active.compact = item
+          this.#emit({ type: 'item.started', turnId, item })
+        }
+        void this.#run(local ? text.trim() : text, !!local)
         return { ok: true, value: { turnId } }
       }
       case 'turn.cancel': {
@@ -537,11 +568,11 @@ export class Session implements HarnessSession {
     this.#channel.emit({ kind: 'event', event })
   }
 
-  #recordRequest(usage: unknown) {
+  #recordRequest(usage: unknown, ephemeral = false) {
     const active = this.#active
     if (!active || active.cancelling) return
     const point = totals(usage)
-    if (point?.inputTokens !== undefined && point.outputTokens !== undefined) {
+    if (point?.inputTokens !== undefined && point.outputTokens !== undefined && point.totalTokens) {
       this.#emit({
         type: 'usage.request',
         request: {
@@ -552,6 +583,7 @@ export class Session implements HarnessSession {
         },
       })
     }
+    if (ephemeral) return
     const prior =
       active.provisional === undefined && this.#turns.length ? this.#usage : active.provisional
     this.#publishUsage(active, totals(usage, prior))
@@ -572,7 +604,7 @@ export class Session implements HarnessSession {
     this.#emit({ type: 'session.usage.changed', usage, observedForTurnId: active.command.turnId })
   }
 
-  async #run(text: string) {
+  async #run(text: string, local: boolean) {
     try {
       // Desktop prewarms drafts. Persist only once the first prompt arrives.
       if (!this.#ref) {
@@ -587,7 +619,7 @@ export class Session implements HarnessSession {
         if (this.#active.cancelling) return this.#finish({ status: 'cancelled' })
       }
       if (!this.#active) return
-      if (this.#steer) this.#active.steerTarget = randomUUID()
+      if (this.#steer && !local) this.#active.steerTarget = randomUUID()
       const { stopReason, usage, _meta } = await this.#acp.bounded(
         this.#acp.connection.prompt({
           sessionId: this.#ref.nativeSessionId,
@@ -600,13 +632,29 @@ export class Session implements HarnessSession {
         null,
       )
       if (!this.#active) return
-      if (stopReason === 'cancelled') return this.#finish({ status: 'cancelled' })
+      if (stopReason === 'cancelled') {
+        const hint = recoveryHint(_meta)
+        return this.#finish({ status: 'cancelled', ...(hint && { reason: hint.trim() }) })
+      }
       if (stopReason !== 'end_turn')
         return this.#finish({
           status: 'failed',
           error: failure('nativeFailure', stopMessage(stopReason, _meta) + recoveryHint(_meta))
             .error,
         })
+      if (_meta?.['aicode/ephemeral'] === true) {
+        if (usage) this.#recordRequest(usage, true)
+        const hint = recoveryHint(_meta)
+        if (hint)
+          this.#active.output.update({
+            sessionId: this.#ref.nativeSessionId,
+            update: {
+              sessionUpdate: 'agent_message_chunk',
+              content: { type: 'text', text: '\n' + hint.trim() },
+            },
+          })
+        return this.#finish({ status: 'succeeded' }, true)
+      }
       this.#usage = totals(usage, this.#turns.length ? this.#usage : undefined)
       this.#publishUsage(this.#active, this.#usage)
       this.#finish({ status: 'succeeded' })
@@ -622,28 +670,35 @@ export class Session implements HarnessSession {
       const reason = code === -32603 && cause instanceof Error ? cause.message : ''
       const http = /^Model HTTP ([45]\d{2})$/.exec(reason)?.[1]
       const denied = http === '401' || http === '403'
+      let kind: HarnessErrorCode = 'nativeFailure'
       let message = '任务未完成，请检查模型连接和项目诊断。'
       if (code === -32005) message = '当前会话没有可恢复的任务。'
       else if (code === -32800) message = '本轮请求超时。'
       else if (reason === 'Interrupted model stream')
         message = '模型连接中断，未执行不完整的工具调用。'
-      else if (reason === 'Model network request failed')
+      else if (reason === 'Model network request failed') {
+        kind = 'unavailable'
         message = '未能连接到模型服务，请检查网络、代理和模型地址。'
-      else if (reason === 'Empty model response') message = '模型没有返回正文或工具调用。'
+      } else if (reason === 'Empty model response') message = '模型没有返回正文或工具调用。'
+      else if (reason.startsWith('TypeScript contract changed or unavailable'))
+        message = 'TypeScript 接口约定已更改或不可用，请恢复原接口。'
       else if (reason.startsWith('Project verification failed.'))
         message = '项目验证未通过，请检查验证命令和本次改动。'
       else if (reason.startsWith('TypeScript checks failed')) {
         const codes = reason.match(/\bTS\d{3,5}\b/g)?.slice(0, 3)
         message =
           'TypeScript 检查未通过' + (codes?.length ? '（' + codes.join('、') + '）' : '') + '。'
-      } else if (http)
+      } else if (http === '429') {
+        kind = 'rateLimited'
+        message = '模型服务限流（HTTP 429），请稍后再试或切换模型。'
+      } else if (http) {
+        if (denied) kind = 'authenticationRequired'
+        else if (http.startsWith('5')) kind = 'unavailable'
         message = `模型请求失败（HTTP ${http}）。` + (denied ? '请核对密钥和模型访问权限。' : '')
+      }
       this.#finish({
         status: 'failed',
-        error: failure(
-          denied ? 'authenticationRequired' : 'nativeFailure',
-          message + recoveryHint(data),
-        ).error,
+        error: failure(kind, message + recoveryHint(data)).error,
       })
     }
   }
@@ -655,7 +710,7 @@ export class Session implements HarnessSession {
     void this.close().catch(() => undefined)
   }
 
-  #finish(outcome: TurnOutcome) {
+  #finish(outcome: TurnOutcome, ephemeral = false) {
     const active = this.#active
     if (!active) return
     this.#active = undefined
@@ -663,11 +718,15 @@ export class Session implements HarnessSession {
     active.output.finish(outcome)
     this.#activity.finish(active, outcome)
     const { input, turnId } = active.command
+    if (active.compact)
+      this.#emit({ type: 'item.completed', turnId, snapshot: { item: active.compact, outcome } })
     // The durable total counts committed turns only. Don't add the live readings twice.
     if (outcome.status !== 'succeeded' && active.provisional !== undefined)
       this.#publishUsage(active, this.#usage)
     // AICode only commits successful turns. Failed/cancelled turns consume no revision.
-    if (outcome.status === 'succeeded' && this.#ref) {
+    if (ephemeral || outcome.status === 'cancelled') {
+      this.#emit({ type: 'turn.completed', turnId, outcome, ephemeral: true })
+    } else if (outcome.status === 'succeeded' && this.#ref) {
       const nativeTurnRef = turnRef(this.#ref, this.#turns.length + 1)
       const checkpoint = checkpointFor(nativeTurnRef)
       this.#turns.push({
@@ -684,8 +743,6 @@ export class Session implements HarnessSession {
         outcome: { ...outcome, checkpoint },
         nativeTurnRef,
       })
-    } else if (outcome.status === 'cancelled') {
-      this.#emit({ type: 'turn.completed', turnId, outcome, ephemeral: true })
     } else {
       // Host needs a retained failure to end the pending UI turn, even without a native revision.
       this.#emit({ type: 'turn.completed', turnId, outcome })

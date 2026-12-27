@@ -24,7 +24,7 @@
 | 输入与排队 | `prompt` 可附带 PNG、JPEG、WebP。`steer` 和 `follow_up` 共用 16 项文本队列上限，每项最多 32768 个字符。支持两个队列各自的模式和 `clear_queue`。`abort` 等待运行停止，未消费的输入可以清空 |
 | 模型与推理 | `get_available_models` 只列启动模型和 `AICODE_MODELS`。查询、设置、轮换推理档位使用当前供应商的选项，`default` 表示交给供应商决定。RPC 不接受新地址或密钥 |
 | 历史与分支 | 工作区内用会话名切换。`get_fork_messages` 返回 `u1` 等用户条目 ID。`fork` 复制提问前的历史并返回草稿，`clone` 复制整个分支。创建关联会话请用这两条命令 |
-| 查询 | `get_messages`、`get_entries`、`get_tree` 显示当前分支已提交的问答。原始时间缺失时返回 Unix 纪元。历史响应最多 1 MiB，树最多 256 轮。`get_entries.since` 从指定条目之后开始。历史不重建原始工具参数。统计的费用只计算已配置定价的轮次 |
+| 查询 | `get_messages`、`get_entries`、`get_tree` 显示当前分支已提交的问答和工具批次。每批有一条助手调用消息，结果按调用 ID 配对。仅回放工具名、可公开的相对路径、成败和输出长度。原始时间缺失时返回 Unix 纪元。历史响应最多 1 MiB，树最多 512 个节点。`get_entries.since` 接受任意已返回的条目 ID，从下一条开始。统计的费用只计算已配置定价的轮次 |
 | 压缩与重试 | `compact` 使用现有摘要机制。`set_auto_compaction` 控制后续轮次自动摘要，上下文上限始终有效。`set_auto_retry` 控制模型请求的传输重试，`abort_retry` 只取消当前退避等待。重试事件不携带响应正文 |
 | 本机操作 | `export_html` 需要 `--write` 和可用的 `write`，文件名限工作区 `aicode-sessions` 下的新 HTML 文件。`bash` 需要 `--exec` 和可用的 `run`，可用 `abort_bash` 停止。Windows 优先使用 Git Bash。命令输出最多保留 8192 个字符，默认作为不可信数据带入下一次请求，可传 `excludeFromContext: true` 排除 |
 
@@ -45,7 +45,18 @@ aicode --mode rpc --pi-extension $extension
 - `registerTool` 接收可转换的 JSON Schema 对象及文本结果。工具按执行权限注册，需 `--exec`，仍受 `--tools` 限制。验证用的 `hello.ts` 可配合 `--tools hello`。
 - `registerCommand` 在 TUI 注册斜杠命令，在 RPC 通过 `get_commands` 列出。客户端通过 `prompt` 提交命令并等待 `handled`。
 - `--skills` 指定的可见技能也会列在 `get_commands` 中。空闲时用 `prompt` 发送 `/skill:名称 任务`。普通技能经工具权限检查后作为本轮参考文件加载，空间不足时可用 `skill` 按需读取。参考文件不写入用户消息，也不传给排队的下一轮。仅手动调用的技能仍直接展开到用户消息中。
-- 适配了启动、关闭、运行前、运行开始和工具调用钩子。RPC 另支持切换和分支前的取消钩子。未接入自定义组件渲染、快捷键、完整的 SessionManager 或第三方模型注册。无法识别的事件注册会在启动时报告。
 - RPC 的选择、确认、输入和编辑器请求使用对应的 `extension_ui_response` 回答，值为 `value`、`confirmed` 或 `cancelled`。通知、标题、状态、文本组件和编辑器文本更新无需回复。
+
+### 扩展事件
+
+| 时机 | 可用行为 |
+| --- | --- |
+| 输入 | `input` 可返回 `continue`、`transform` 或 `handled`。转换按注册顺序传递，`handled` 不发模型请求。RPC 覆盖普通输入与队列。TUI 在提交普通问题时处理，运行中直接送达的纠偏暂不经过此钩子 |
+| 会话与运行 | `session_start`、`session_shutdown`、`before_agent_start`、`agent_start`、`agent_end`、`agent_settled`。运行前返回的 `systemPrompt` 作为额外说明。模型切换与推理调整分别通知 `model_select` 和 `thinking_level_select` |
+| 流式观察 | `turn_start`、`turn_end`、`message_start`、`message_update`、`message_end`、`tool_execution_start`、`tool_execution_update`、`tool_execution_end`。工具增量来自扩展工具的进度回调。观察者不能替换消息、追加历史条目或要求继续调用模型 |
+| 工具策略 | `tool_call` 可阻止已通过权限检查的调用，不可替换已审批参数。工具名和参数沿用 AICode 格式。`tool_result` 可替换成功读取的文本，改写过的结果不能作为完整读取凭证。失败状态、写入和执行回执保持原样 |
+| 仅 RPC | `session_before_switch`、`session_before_fork` 支持取消。复制会话也触发分支钩子，位置为 `at`。重命名触发 `session_info_changed` |
+
+可用 Pi 1.12 自带的 `examples/extensions/input-transform.ts` 体验本地输入处理。向 RPC 发送 `{"type":"prompt","message":"ping"}` 会收到 `pong` 通知与 `handled` 响应。自定义组件渲染、快捷键、完整的 SessionManager 和第三方模型注册仍未接入。无法识别的事件会在注册时报告。
 
 协议参考 [Pi RPC 命令](https://docs.earendil.com/pi/latest/rpc-commands)、[扩展交互](https://docs.earendil.com/pi/latest/rpc-extension-ui) 和 [扩展 API](https://docs.earendil.com/pi/latest/extensions)。本机验证使用官方 1.10.0 客户端和本地模拟模型。命令入口覆盖不代表第三方客户端的所有行为均已验证。
