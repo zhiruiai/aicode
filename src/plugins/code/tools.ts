@@ -176,8 +176,8 @@ export async function registerTools(
     access: 'read',
     schema,
     description:
-      (checking ? 'Edits report new TS/JS errors. ' : 'TS/JS. ') +
-      'probe(source): one short in-memory TS example importing ./ files, no scratch file. Assert type T=AICodeExpect<AICodeEqual<A,B>>. query expands an alias. diagnostics(path) includes HTML scripts/assets. map(query/path), retrieve(query), impact(path). Symbols: path,line,column (1-based). rename preview: query=new name.',
+      (checking ? 'Edits report new TS/JS errors and recheck relevant assertions. ' : 'TS/JS. ') +
+      'probe(source): group TS checks in memory. Import ./ files. Assert type T=AICodeExpect<AICodeEqual<A,B>>. query expands an alias. diagnostics(path) includes HTML scripts/assets. map(query/path), retrieve(query), impact(path). Symbols: path,line,column (1-based). rename preview: query=new name.',
     async run(args, { signal }) {
       if (args.op === 'probe') {
         if (!args.source || args.path || args.line || args.column)

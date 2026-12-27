@@ -679,8 +679,17 @@ export class Session implements HarnessSession {
       else if (reason === 'Model network request failed') {
         kind = 'unavailable'
         message = '未能连接到模型服务，请检查网络、代理和模型地址。'
-      } else if (reason === 'Empty model response') message = '模型没有返回正文或工具调用。'
-      else if (reason.startsWith('TypeScript contract changed or unavailable'))
+      } else if (reason === 'Empty model response') {
+        const completed = this.#active?.items.filter(
+          ({ item, outcome }) =>
+            item.type === 'toolExecution' &&
+            item.toolName.startsWith('aicode.') &&
+            outcome.status === 'succeeded',
+        ).length
+        message = completed
+          ? `模型未返回最终答复。本轮已有 ${completed} 次工具调用成功，重试前请核对执行结果。`
+          : '模型没有返回正文或工具调用。'
+      } else if (reason.startsWith('TypeScript contract changed or unavailable'))
         message = 'TypeScript 接口约定已更改或不可用，请恢复原接口。'
       else if (reason.startsWith('Project verification failed.'))
         message = '项目验证未通过，请检查验证命令和本次改动。'
