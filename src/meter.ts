@@ -9,7 +9,7 @@ import { estimate } from './shared.ts'
 
 export type ObserveRequest = (worker: boolean) => Pick<
   ModelRequest,
-  'onToolInput' | 'onToolStart'
+  'onResponse' | 'onToolInput' | 'onToolStart'
 > & {
   finish(usage: Usage | undefined, outcome: 'ok' | 'empty' | 'failed'): void
 }
@@ -75,6 +75,7 @@ export class RunMeter {
     let response: ModelResponse
     try {
       const options = { ...request, maxTokens }
+      if (observer?.onResponse) options.onResponse = observer.onResponse
       if (observer?.onToolStart && !request.finalAnswerOnly)
         options.onToolStart = observer.onToolStart
       if (observer?.onToolInput) options.onToolInput = observer.onToolInput

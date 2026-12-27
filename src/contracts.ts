@@ -132,6 +132,8 @@ export interface ModelRequest {
   finalAnswerOnly?: boolean
   retry?: ModelRetry
   signal: AbortSignal
+  /** Successful HTTP response headers arrived. No body or headers are exposed. */
+  onResponse?(): void
   onText(chunk: string): void
   /** Provisional stream metadata only. Never authorize or execute from this event. */
   onToolStart?(call: Pick<ToolCall, 'id' | 'name'> & { index: number }): void

@@ -272,7 +272,10 @@ export function httpModel(options: HttpOptions, protocol: Protocol): Model {
             body,
           }),
         signal,
-        (response) => protocol.read(response, request, signal),
+        (response) => {
+          request.onResponse?.()
+          return protocol.read(response, request, signal)
+        },
         request.retry,
       )
     },

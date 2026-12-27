@@ -27,7 +27,7 @@ export function previewAdvice([program, script]: readonly string[]) {
       if (pairs.length === 2) break
     }
     return pairs.length
-      ? 'Button text contrast below 4.5:1 (advisory): ' + pairs.join(', ')
+      ? 'Button or placeholder contrast below 4.5:1 (advisory): ' + pairs.join(', ')
       : undefined
   }
 }

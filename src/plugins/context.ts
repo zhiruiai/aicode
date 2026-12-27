@@ -327,13 +327,14 @@ export function contextWindow(capacity = 32000): Plugin {
             used += block.tokens
             trim(limit)
           }
-          function trim(target: number) {
+          function trim(target: number, keep?: ReadonlySet<Block>) {
             // Raw size is a cheap upper bound. Charge repeated data only once
             // before deciding which evidence actually needs to leave the window.
             const excess = () => schemaTokens + pinned.tokens + render().tokens - target
-            if (used > target) reclaim(excess())
+            if (!keep && used > target) reclaim(excess())
             while (used > target && excess() > 0) {
-              const index = rounds.findIndex((item) => !item.correction)
+              const index = rounds.findIndex((item) => !item.correction && !keep?.has(item))
+              if (index < 0 && keep) return
               if (index < 0) throw new RangeError('Insufficient context capacity')
               const oldest = rounds.splice(index, 1)[0]!
               projected = undefined
@@ -375,14 +376,20 @@ export function contextWindow(capacity = 32000): Plugin {
               // transaction intact, including any evidence needed to edit safely.
               if (budget && !finalAnswerOnly && rounds.length > 1) {
                 const share = Math.floor(budget.remaining / Math.min(3, budget.steps))
-                // Once cumulative input fills a window, stop replaying an ever-growing
-                // transcript. Keep the two freshest batches if the run budget permits.
-                const target = (budget.input ?? 0) >= limit ? Math.min(share, limit / 4) : share
-                if (used > target) {
+                // Bound repeated input without losing the current working state.
+                // Only actual budget pressure can evict the protected batches.
+                const target = limit / 8
+                if ((budget.input ?? 0) >= limit / 2 && used > target) {
+                  const batches = rounds.filter((b) => !b.correction)
+                  const keep = new Set(batches.slice(-2))
+                  const evidence = batches.findLast((b) => b.reads?.length || b.facts.length)
+                  if (evidence) keep.add(evidence)
+                  trim(target, keep)
+                }
+                if (used > share) {
                   const latest = rounds.findLast((block) => !block.correction)
                   const floor = schemaTokens + pinned.tokens + corrections + (latest?.tokens ?? 0)
-                  const prior = rounds.findLast((block) => !block.correction && block !== latest)
-                  trim(Math.max(target, floor, Math.min(share, floor + (prior?.tokens ?? 0))))
+                  trim(Math.max(share, floor))
                 }
               }
               const body = render()

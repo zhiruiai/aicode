@@ -32,21 +32,35 @@ async function layout(listeners?: (target: EventTarget) => object) {
   const outside = new Set<string>()
   const issues = new Set<string>()
   const colors = new Set<string>()
-  function sampleButton(el: HTMLButtonElement, style: CSSStyleDeclaration) {
-    const pair = style.color + '|' + style.backgroundColor
+  function sampleText(el: Element, style: CSSStyleDeclaration) {
+    if (colors.size >= 32) return
+    let text = style
+    if (el instanceof HTMLButtonElement) {
+      if (el.childNodes.length !== 1 || el.firstChild?.nodeType !== Node.TEXT_NODE) return
+      const range = document.createRange()
+      range.selectNodeContents(el)
+      if (!range.getBoundingClientRect().width) return
+    } else {
+      if (!el.matches(':placeholder-shown') || !el.getAttribute('placeholder')?.trim()) return
+      text = getComputedStyle(el, '::placeholder')
+      if (
+        text.opacity !== '1' ||
+        text.backgroundImage !== 'none' ||
+        text.backgroundColor !== 'rgba(0, 0, 0, 0)'
+      )
+        return
+    }
+    const pair = text.color + '|' + style.backgroundColor
     if (
-      colors.size >= 32 ||
       colors.has(pair) ||
-      !style.color.startsWith('rgb(') ||
+      !text.color.startsWith('rgb(') ||
       !style.backgroundColor.startsWith('rgb(') ||
-      el.childNodes.length !== 1 ||
-      el.firstChild?.nodeType !== Node.TEXT_NODE ||
-      parseFloat(style.fontSize) > 18 ||
+      parseFloat(text.fontSize) > 18 ||
       style.backgroundImage !== 'none' ||
       style.backgroundClip === 'text' ||
-      style.color !== style.webkitTextFillColor ||
-      style.webkitTextStrokeWidth !== '0px' ||
-      style.textShadow !== 'none' ||
+      text.color !== text.webkitTextFillColor ||
+      text.webkitTextStrokeWidth !== '0px' ||
+      text.textShadow !== 'none' ||
       style.boxShadow.includes('inset') ||
       ['::before', '::after'].some((p) => getComputedStyle(el, p).content !== 'none')
     )
@@ -61,9 +75,7 @@ async function layout(listeners?: (target: EventTarget) => object) {
       )
         return
     }
-    const range = document.createRange()
-    range.selectNodeContents(el)
-    if (range.getBoundingClientRect().width > 0) colors.add(pair)
+    colors.add(pair)
   }
   const label = (el: Element) => {
     const suffix = el.id ? '#' + el.id : el.classList.length ? '.' + el.classList[0] : ''
@@ -91,8 +103,8 @@ async function layout(listeners?: (target: EventTarget) => object) {
     const hidden =
       el.hasAttribute('hidden') ||
       (el instanceof SVGElement && Object.getOwnPropertyDescriptor(el, 'hidden')?.value === true)
-    if (!hidden && !el.matches('img,button,input[type=submit],input[type=button],[role=button]'))
-      continue
+    const target = el.matches('img,button,input[type=submit],input[type=button],[role=button]')
+    if (!hidden && !target && !el.matches(':placeholder-shown')) continue
     if (!el.checkVisibility({ visibilityProperty: true, opacityProperty: true })) continue
     const rect = el.getBoundingClientRect()
     const { left, top, width, height } = rect
@@ -136,12 +148,12 @@ async function layout(listeners?: (target: EventTarget) => object) {
     if (width < 2 || height < 2 || y < 0 || y >= root.clientHeight) continue
     const hit = document.elementFromPoint(x, y)
     if (hit && el.contains(hit)) {
-      if (!(el instanceof HTMLButtonElement)) continue
       try {
-        sampleButton(el, style)
+        sampleText(el, style)
       } catch {
         // An unavailable color sample must never fail layout verification.
       }
+      if (!(el instanceof HTMLButtonElement)) continue
       if (
         !el.labels?.length &&
         Math.min(width, height) < 8 &&
@@ -164,6 +176,7 @@ async function layout(listeners?: (target: EventTarget) => object) {
       continue
     }
     if (
+      !target ||
       width < 8 ||
       height < 8 ||
       hit?.closest('label')?.control === el ||

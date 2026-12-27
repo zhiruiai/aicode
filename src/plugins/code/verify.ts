@@ -288,7 +288,7 @@ export function verifyEdits(
       (await emptyRoot(root, signal))
     )
       notes.push(
-        'Initially empty workspace. For a standalone page, prefer one compact, self-contained file. Make the primary action obvious, use deliberate typography and spacing, and fit 320px. Wire every control.',
+        'Initially empty workspace. For a standalone page, write a compact, self-contained file directly. Give the main action visual priority, use desktop space deliberately, reflow at 320px and wire every control.',
       )
     if (tools.has('read')) {
       for (const path of resumed.filter(isPage).slice(0, 4)) {

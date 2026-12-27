@@ -52,6 +52,8 @@ function requestProgress(update: (event: object) => void, mask: (value: string) 
       shown = 0,
       nextAt = 0
     let waiting = false
+    let responded = false
+    const receiving = '网关已响应，等待正文或工具调用'
     let preview = false
     const showBytes = () => {
       const label = shown ? ' → ' : (waiting || preview ? ' · ' : '') + '接收工具参数 · '
@@ -64,15 +66,19 @@ function requestProgress(update: (event: object) => void, mask: (value: string) 
       if (bytes && !shown) showBytes()
       else if (!bytes && !preview) {
         waiting = true
-        status('等待模型响应')
+        status(responded ? receiving : '等待模型响应')
       }
     }, 2500)
     onText = () => {
       clearTimeout(timer)
-      if (waiting) status(' · 已响应\n')
+      if (waiting) status(' · 已收到正文\n')
       waiting = false
     }
     return {
+      onResponse() {
+        if (waiting && !responded) status(' · ' + receiving)
+        responded = true
+      },
       onToolStart({ index, name }) {
         if (index || shown || preview || !/^[\w.-]{1,128}$/.test(name) || mask(name) !== name)
           return
