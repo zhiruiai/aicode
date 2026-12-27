@@ -9,7 +9,10 @@ export async function inspectPage(root: string, path: string, signal: AbortSigna
   signal.throwIfAborted()
   if (!pageText) return
   const html = pageText.content
-  const tags = /<!--.*?(?:-->|$)|<([a-z][\w:-]*)(?=[\s/>])((?:[^<>"']|"[^"]*"|'[^']*')*)>/gis
+  // Keep the opening name on a failed attribute scan. Otherwise an unclosed
+  // src quote silently drops the script from both checks and the asset count.
+  const tags =
+    /<!--.*?(?:-->|$)|<([a-z][\w:-]*|\/)(?=[\s/>])(?:((?:[^<>"']|"[^"]*"|'[^']*')*)>)?/gis
   const assets = new Set<string>()
   const scripts: { text: string; offset: number }[] = []
   const issues: string[] = []
@@ -19,6 +22,13 @@ export async function inspectPage(root: string, path: string, signal: AbortSigna
   for (let tag; (tag = tags.exec(html));) {
     const name = tag[1]?.toLowerCase()
     if (!name) continue
+    if (tag[2] === undefined || name === '/') {
+      if (issues.length >= 6) continue
+      const line = html.slice(0, tag.index).split('\n').length
+      const label = name === '/' ? 'closing tag' : '<' + name.slice(0, 32) + '>'
+      issues.push('line ' + line + ' malformed ' + label)
+      continue
+    }
     if (name === 'html') page = true
     if (name === 'base') base = true
     let body = ''
@@ -36,7 +46,7 @@ export async function inspectPage(root: string, path: string, signal: AbortSigna
     }
     if (name !== 'script' && name !== 'link' && name !== 'meta') continue
     const attrs = new Map<string, string>()
-    for (const [, key, double, single, bare] of tag[2]!.matchAll(
+    for (const [, key, double, single, bare] of tag[2].matchAll(
       /\s([^\s=]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>]+))/g,
     ))
       attrs.set(key!.toLowerCase(), (double ?? single ?? bare!).trim())
@@ -46,12 +56,12 @@ export async function inspectPage(root: string, path: string, signal: AbortSigna
     }
     if (
       name === 'link' &&
-      (attrs.get('rel')?.toLowerCase() !== 'stylesheet' || /\s(?:media|disabled)\b/i.test(tag[2]!))
+      (attrs.get('rel')?.toLowerCase() !== 'stylesheet' || /\s(?:media|disabled)\b/i.test(tag[2]))
     )
       continue
     if (
       name === 'script' &&
-      (/\snomodule\b/i.test(tag[2]!) ||
+      (/\snomodule\b/i.test(tag[2]) ||
         !/^(?:module|(?:text|application)\/javascript)?$/i.test(attrs.get('type') ?? ''))
     )
       continue

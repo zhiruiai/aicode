@@ -302,6 +302,15 @@ async function check(browser: Browser, url: string, width: number, clicks: strin
       else if (/(?:script|style).*Content Security Policy/i.test(text)) report(text)
     })
     const session = await context.newCDPSession(page)
+    // Parse errors have no JavaScript stack. Chromium still reports their
+    // zero-based source position separately from Playwright's pageerror.
+    session.on('Runtime.exceptionThrown', ({ exceptionDetails: e }) => {
+      if (!e.url || e.stackTrace?.callFrames.length) return
+      const source = URL.parse(e.url)
+      const path = source?.origin === origin && sources.get(source.pathname)
+      if (path) report(`${path.slice(-128)}:${e.lineNumber + 1}:${e.columnNumber + 1}`)
+    })
+    await session.send('Runtime.enable')
     if (clicks.length) {
       // Unlike URL comparisons this catches reloads and permits same-document hash changes.
       await session.send('Page.enable')

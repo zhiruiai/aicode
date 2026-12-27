@@ -39,7 +39,7 @@ interface Window {
     snapshot(
       hints?: readonly string[],
       finalAnswerOnly?: boolean,
-      budget?: { steps: number; remaining: number },
+      budget?: { steps: number; remaining: number; input?: number },
     ): { messages: Message[]; tokens: number; tools?: readonly ToolSpec[] }
     shrink(): boolean
     steer(update: string, previousAnswer?: string): void
@@ -375,10 +375,14 @@ export function contextWindow(capacity = 32000): Plugin {
               // transaction intact, including any evidence needed to edit safely.
               if (budget && !finalAnswerOnly && rounds.length > 1) {
                 const share = Math.floor(budget.remaining / Math.min(3, budget.steps))
-                if (used > share) {
+                // Once cumulative input fills a window, stop replaying an ever-growing
+                // transcript. Keep the two freshest batches if the run budget permits.
+                const target = (budget.input ?? 0) >= limit ? Math.min(share, limit / 4) : share
+                if (used > target) {
                   const latest = rounds.findLast((block) => !block.correction)
                   const floor = schemaTokens + pinned.tokens + corrections + (latest?.tokens ?? 0)
-                  trim(Math.max(share, floor))
+                  const prior = rounds.findLast((block) => !block.correction && block !== latest)
+                  trim(Math.max(target, floor, Math.min(share, floor + (prior?.tokens ?? 0))))
                 }
               }
               const body = render()

@@ -78,7 +78,9 @@ export function verification(root: string, argv: readonly string[], sandbox?: st
       })
       const failures = new WeakMap<AbortSignal, string>()
       ctx.on('prompt/extend', (notes) => {
-        notes.push('Project checks follow edits and host commands.')
+        notes.push(
+          'Project checks follow edits and host commands. Once checks pass and requirements are met, report the result.',
+        )
       })
       const run = async (signal: AbortSignal) => {
         const last = pending.get(signal)

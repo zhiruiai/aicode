@@ -160,6 +160,8 @@ async function compare(
       const missing = issues.some((d) => d.code === 2307 || d.code === 2688)
       let known: ReturnType<typeof resolvedBindings> | undefined
       return issues.filter((d) => {
+        // Incomplete declarations can hide an array constraint or a paired type.
+        if (d.code === 2370 || d.code === 2574 || d.code === 2749) return p.complete && !missing
         if (localErrors.has(d.code)) return !(missing && (d.code === 2339 || d.code === 2551))
         // TS can replace "no exported member" with a spelling suggestion
         // or a named/default import hint. Require an indexed local module.
@@ -200,7 +202,13 @@ async function compare(
       if (showSyntax) {
         if (error.start !== undefined && visible(signal, source.text))
           line = syntaxExcerpt(source.text, error.start)
-        if (!added.next().done) line += ' [truncated]'
+        const more = new Set<number>()
+        for (const next of added) {
+          const row = source.getLineAndCharacterOfPosition(next.start ?? 0).line
+          if (row !== at.line) more.add(row + 1)
+          if (more.size === 3) break
+        }
+        if (more.size) line += ' [also check lines ' + [...more].join(', ') + ']'
       }
       rows.push(`${display(file)}:${at.line + 1}:${at.character + 1} ${clip(key, 240)}${line}`)
       if (
@@ -269,13 +277,6 @@ export function verifyEdits(
     states.set(signal, state)
     return state.failure
   }
-  const empty = new WeakSet<AbortSignal>()
-  ctx.on('agent/hints', (signal, hints, stepsLeft) => {
-    if (empty.delete(signal) && stepsLeft > 1)
-      hints.push(
-        '\n[Harness: Empty workspace. For a new UI, build a small working page first. Give the primary action a clear visual hierarchy. Fit 320px. Wire controls before adding polish.]',
-      )
-  })
   ctx.on('agent/start', async (signal, notes, data) => {
     const resumed: readonly string[] = (await ctx.get('tasks')?.resuming(signal)) ?? []
     const tools = ctx.tools
@@ -286,7 +287,9 @@ export function verifyEdits(
       tools.has('write') &&
       (await emptyRoot(root, signal))
     )
-      empty.add(signal)
+      notes.push(
+        'Initially empty workspace. For a standalone page, prefer one compact, self-contained file. Make the primary action obvious, use deliberate typography and spacing, and fit 320px. Wire every control.',
+      )
     if (tools.has('read')) {
       for (const path of resumed.filter(isPage).slice(0, 4)) {
         const report = await pageDiagnostics(workspace, path, signal)

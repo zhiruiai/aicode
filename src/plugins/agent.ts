@@ -186,7 +186,7 @@ async function loop(
     '\n[Harness: Verification failed. Repair the cause with tools. Preserve checks.]'
   const diagnostic = (reason: string) =>
     ' Diagnostic (data): ' + JSON.stringify(clip(task.mask(reason), 800))
-  let retry: { reason: string; evidence: string } | undefined
+  let retry: string | undefined
   let previous = ''
   let previousReads: readonly Outcome[] | undefined
   let repeats = 0
@@ -219,12 +219,10 @@ async function loop(
       hints.push('\n[Harness: Repeated request. A third identical request stops the task.]')
     if (emptyAt === step - 1 && emptyAt)
       hints.push('\n[Harness: Last response was empty. Prior tool results are retained.]')
-    if (retry) {
-      hints.push(instruction)
-      if (retry.evidence) hints.push(retry.evidence)
-    }
+    if (retry) hints.push(instruction)
     ctx.emit('agent/hints', signal, hints, left)
-    let request = view.snapshot(hints, finalAnswerOnly, { steps: left, remaining: meter.remaining })
+    const budget = { steps: left, remaining: meter.remaining, input: meter.usage.input }
+    let request = view.snapshot(hints, finalAnswerOnly, budget)
     // A further tool call would spend the reserve for reporting its result.
     // Use the normal last-step path, including all verification gates.
     if (
@@ -238,11 +236,15 @@ async function loop(
       request = view.snapshot([], true)
     }
     if (finalAnswerOnly) await ctx.parallel('agent/settle', signal, 'answer')
+    // A checkpoint or an evicted batch can remove the only visible failure report.
+    let blocked = ctx.bail('agent/block', signal)
+    const reason = blocked ?? retry
+    if (reason && !finalAnswerOnly && !request.messages.some((m) => m.content.includes(reason)))
+      request = view.snapshot([...hints, diagnostic(reason)], false, budget)
     const { messages, tokens, tools: available = tools } = request
-    if (retry && !messages.at(-1)?.content.includes(instruction)) throw Error(retry.reason)
+    if (retry && !messages.at(-1)?.content.includes(instruction)) throw Error(retry)
     ctx.emit('agent/context', messages, signal, tokens)
     checkReferences(messages)
-    let blocked = ctx.bail('agent/block', signal)
     // A failing check needs both a repair and a subsequent answer.
     if (blocked && finalAnswerOnly) throw Error(blocked)
     if (recovery?.step === step) {
@@ -263,10 +265,12 @@ async function loop(
       })
     let streamed = false
     let reply: Reply
-    // Only the existing split retry can expand. Leave room to replay its
-    // tool arguments and obtain a final answer under the same run budget.
+    // A short read or plan may precede the first write after truncation.
+    // Preserve headroom through that write, without granting another retry.
     const cap =
-      splitting && meter.remaining >= 2 * (tokens + limits.splitOutput) + 512
+      recovery?.split &&
+      !finalAnswerOnly &&
+      meter.remaining >= 2 * (tokens + limits.splitOutput) + 512
         ? limits.splitOutput
         : limits.maxOutput
     const maxTokens = Math.min(cap, meter.remaining - tokens)
@@ -312,7 +316,7 @@ async function loop(
       }
       const update = correction()
       if (update) steer(update)
-      if (blocked) retry = { reason: blocked, evidence: diagnostic(blocked) }
+      retry = blocked
       continue
     }
     retry = undefined
@@ -358,13 +362,9 @@ async function loop(
           meter.remaining <= tokens + 512
         )
           throw new Error(blocked)
-        const reason = blocked
-        repairs.add(reason)
+        repairs.add(blocked)
         changed = false
-        const evidence = messages.some((m) => m.role === 'tool' && m.content.includes(reason))
-          ? ''
-          : diagnostic(reason)
-        retry = { reason, evidence }
+        retry = blocked
         ctx.emit('agent/repair', signal, repairs.size, session)
         continue
       }
