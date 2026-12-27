@@ -80,16 +80,18 @@ function requestProgress(update: (event: object) => void, mask: (value: string) 
         responded = true
       },
       onToolStart({ index, name }) {
-        if (index || shown || preview || !/^[\w.-]{1,128}$/.test(name) || mask(name) !== name)
-          return
-        status((waiting ? ' · ' : '') + '正在生成工具调用 · ' + name)
+        if (index || preview || !/^[\w.-]{1,128}$/.test(name) || mask(name) !== name) return
+        status((waiting || shown ? ' · ' : '') + '正在生成工具调用 · ' + name)
         waiting = false
         preview = true
       },
       onToolInput(size) {
         bytes += size
         // Logarithmic updates even if a model emits many tiny frames.
-        if (waiting || (bytes >= Math.max(1024, shown * 2) && performance.now() >= nextAt))
+        if (
+          (!shown && !preview) ||
+          (bytes >= Math.max(1024, shown * 2) && performance.now() >= nextAt)
+        )
           showBytes()
       },
       finish(usage, outcome) {

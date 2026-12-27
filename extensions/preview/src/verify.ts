@@ -33,6 +33,29 @@ async function layout(listeners?: (target: EventTarget) => object) {
   let container = ''
   const issues = new Set<string>()
   const colors = new Set<string>()
+  let shortHeading = false
+  function sampleHeading(el: Element, style: CSSStyleDeclaration) {
+    if (
+      shortHeading ||
+      style.writingMode !== 'horizontal-tb' ||
+      style.whiteSpace !== 'normal' ||
+      el.querySelector('br')
+    )
+      return
+    const em = parseFloat(style.fontSize)
+    const range = document.createRange()
+    range.selectNodeContents(el)
+    // Inline spans and their text can produce overlapping fragments on the same line.
+    const fragments = range.getClientRects()
+    if (fragments.length > 64) return
+    const rects = [...fragments].filter((r) => r.width && r.height)
+    const last = rects.at(-1)
+    if (!last || last.width > 1.5 * em) return
+    const y = last.top + last.height / 2
+    const tail = rects.filter((r) => r.top <= y && r.bottom >= y)
+    const width = Math.max(...tail.map((r) => r.right)) - Math.min(...tail.map((r) => r.left))
+    shortHeading = width <= 1.5 * em && rects.some((r) => r.bottom < y && r.width >= 2 * em)
+  }
   function sampleText(el: Element, style: CSSStyleDeclaration) {
     if (colors.size >= 32) return
     let text = style
@@ -124,7 +147,7 @@ async function layout(listeners?: (target: EventTarget) => object) {
       el.hasAttribute('hidden') ||
       (el instanceof SVGElement && Object.getOwnPropertyDescriptor(el, 'hidden')?.value === true)
     const target = el.matches('img,button,input[type=submit],input[type=button],[role=button]')
-    if (!hidden && !target && !el.matches(':placeholder-shown')) continue
+    if (!hidden && !target && !el.matches('h1,:placeholder-shown')) continue
     if (!el.checkVisibility({ visibilityProperty: true, opacityProperty: true })) continue
     const rect = el.getBoundingClientRect()
     const { left, top, width, height } = rect
@@ -169,9 +192,10 @@ async function layout(listeners?: (target: EventTarget) => object) {
     const hit = document.elementFromPoint(x, y)
     if (hit && el.contains(hit)) {
       try {
-        sampleText(el, style)
+        if (el.localName === 'h1') sampleHeading(el, style)
+        else sampleText(el, style)
       } catch {
-        // An unavailable color sample must never fail layout verification.
+        // Optional typography checks must never block a working page.
       }
       if (!(el instanceof HTMLButtonElement)) continue
       if (
@@ -240,7 +264,7 @@ async function layout(listeners?: (target: EventTarget) => object) {
       `Horizontal overflow · content ${content}px exceeds viewport ${viewport}px` +
         (outside.size ? ' · inspect ' + (container || [...outside].join(', ')) : ''),
     )
-  return { issues: result, colors: [...colors] }
+  return { issues: result, colors: [...colors], shortHeading }
 }
 
 // Compute the ratio outside the page. Only opaque, byte-valued sRGB is accepted.
@@ -282,12 +306,13 @@ async function check(browser: Browser, url: string, width: number, clicks: strin
   })
   const errors = new Set<string>()
   const colors = new Set<string>()
+  let shortHeading = false
   let phase = ''
   const sources = new Map<string, string>()
   function report(message: string) {
     if (errors.size >= 8) return
     const line = message.slice(0, 300).replace(/[\p{C}\p{Zl}\p{Zp}]/gu, ' ')
-    errors.add(phase + line.replace(/^\s*AICODE_CONTRAST\b/, 'Page · AICODE_CONTRAST'))
+    errors.add(phase + line.replace(/^\s*AICODE_/, 'Page · AICODE_'))
   }
   const signal = AbortSignal.timeout(10000)
   const budget = { remaining: 16 * 1024 * 1024 }
@@ -387,6 +412,7 @@ async function check(browser: Browser, url: string, width: number, clicks: strin
       if (exceptionDetails || !Array.isArray(result.value?.issues))
         throw Error('Page inspection failed')
       for (const issue of result.value.issues) report(issue)
+      shortHeading ||= result.value.shortHeading === true
       if (Array.isArray(result.value.colors))
         for (const pair of result.value.colors.slice(0, 32)) colors.add(pair)
     }
@@ -398,7 +424,7 @@ async function check(browser: Browser, url: string, width: number, clicks: strin
   if (errors.size) process.exitCode = 1
   const ok = clicks.length ? `OK · ${clicks.length} steps` : 'OK'
   const reportText = width + 'px · ' + (errors.size ? [...errors].join('\n').slice(0, 1200) : ok)
-  return { reportText, colors: [...colors] }
+  return { reportText, colors: [...colors], shortHeading, width }
 }
 
 async function main([entry, channel = 'chrome', option, ...clicks]: string[]) {
@@ -434,6 +460,8 @@ async function main([entry, channel = 'chrome', option, ...clicks]: string[]) {
       [320, 1280].map((width) => check(browser, url, width, clicks)),
     )
     console.log(reports.map((r) => r.reportText).join('\n'))
+    for (const report of reports)
+      if (report.shortHeading) console.log('AICODE_HEADING', report.width)
     const hints = new Set<string>()
     for (const pair of reports.flatMap((r) => r.colors)) {
       if (typeof pair !== 'string' || pair.length > 40) continue

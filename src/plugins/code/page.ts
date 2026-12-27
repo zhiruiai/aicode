@@ -26,9 +26,15 @@ export function previewAdvice([program, script]: readonly string[]) {
       if (Number(ratio) < 4.5) pairs.push(fg + ' on ' + bg + ' (' + ratio + ':1)')
       if (pairs.length === 2) break
     }
-    return pairs.length
-      ? 'Button or placeholder contrast below 4.5:1 (advisory): ' + pairs.join(', ')
-      : undefined
+    const notes = []
+    if (pairs.length)
+      notes.push('Button or placeholder contrast below 4.5:1 (advisory): ' + pairs.join(', '))
+    const width = /^AICODE_HEADING (320|1280)$/m.exec(output)?.[1]
+    if (width)
+      notes.push(
+        `Very short last line in h1 at ${width}px (advisory). Consider text-wrap:balance or wrapping its siblings.`,
+      )
+    return notes.join('\n') || undefined
   }
 }
 
