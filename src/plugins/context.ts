@@ -57,7 +57,8 @@ declare module 'cordis' {
   }
 }
 
-const toolAdvice = 'Prefer concise, idiomatic fixes. Check only unresolved risks.'
+const toolAdvice =
+  'Use tools directly. Prefer concise, idiomatic fixes. Verify only unresolved risks against the saved code.'
 const instructions = [
   'You are a coding agent. Respect project instructions and user work.',
   'Answer questions directly. Only change files when the user wants changes.',
@@ -66,6 +67,10 @@ const instructions = [
   toolAdvice,
   'Briefly report results and limits honestly in the user’s language.',
 ].join(' ')
+const answerInstructions = instructions.replace(
+  toolAdvice,
+  'Final answer only. Report the outcome now.',
+)
 
 const checkpointNote = z.strictObject({ note: z.string().trim().min(1).max(2000) })
 const checkpointSpec = {
@@ -247,7 +252,7 @@ export function contextWindow(capacity = 32000): Plugin {
         limit: capacity,
         open(prompt, history, tools, guidance = [], summary, images, initial = [], audio) {
           let limit = capacity
-          const notes = [instructions, ...guidance]
+          const notes = [tools.length ? instructions : answerInstructions, ...guidance]
           ctx.emit('prompt/extend', notes, tools)
           // Refresh once per request, after the stable prompt prefix.
           const now = new Date()
@@ -396,7 +401,7 @@ export function contextWindow(capacity = 32000): Plugin {
               const messages = pinned.messages.concat(body.messages)
               let tokens = schemaTokens + pinned.tokens + body.tokens
               let available = tools
-              if (finalAnswerOnly) {
+              if (finalAnswerOnly && tools.length) {
                 // Keep the protocol and only schemas needed for replay. Replace
                 // guidance with a shorter line even when no optional hint fits.
                 const called = new Set<string>()
@@ -405,10 +410,7 @@ export function contextWindow(capacity = 32000): Plugin {
                 available = tools.filter((tool) => called.has(tool.name))
                 messages[0] = {
                   ...system,
-                  content: system.content.replace(
-                    toolAdvice,
-                    'Final answer only. Report the outcome now.',
-                  ),
+                  content: system.content.replace(instructions, answerInstructions),
                 }
               }
               if (available !== tools) tokens += estimate(available) - definitions

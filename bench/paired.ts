@@ -288,10 +288,11 @@ const attempt = z.object({
   output: count,
   unmetered: count,
   answered: z.boolean(),
+  // Only known stop codes belong in the offline report, never provider text.
   incomplete: z
-    .string()
+    .enum(['timeout', 'empty', 'length', 'steps', 'tokens', 'loop', 'verification'])
     .nullish()
-    .transform((value) => (value === 'timeout' ? 'timeout' : undefined)),
+    .catch(undefined),
   ms: count,
 })
 

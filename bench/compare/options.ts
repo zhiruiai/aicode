@@ -1,4 +1,5 @@
 export const svgName = /^[a-z0-9_][a-z0-9_. -]*\.svg$/i
+export const maxOutput = 8192
 
 export interface ReferenceOptions {
   root: string

@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { svgName, type ReferenceOptions } from './options.ts'
+import { maxOutput, svgName, type ReferenceOptions } from './options.ts'
 
 // Only this explicitly loaded extension knows the temporary loopback token.
 // If Pi cannot load the guard, all model requests fail before dispatch.
@@ -53,7 +53,7 @@ export async function pi({
             {
               id: model,
               contextWindow: 32000,
-              maxTokens: 8192,
+              maxTokens: maxOutput,
               compat: { supportsDeveloperRole: false, supportsUsageInStreaming: true },
             },
           ],

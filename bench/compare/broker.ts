@@ -4,6 +4,7 @@ import { once } from 'node:events'
 import { z } from 'zod'
 import { frames } from '../../src/plugins/model/http.ts'
 import { limit } from '../eval/runner.ts'
+import { maxOutput } from './options.ts'
 
 export type Target = { url: string; key: string; model: string }
 const tokens = z.int().nonnegative()
@@ -55,12 +56,14 @@ export async function broker(
         return reject(403)
       }
       const stream = body.stream === true
+      const cap = body.max_tokens ?? body.max_completion_tokens ?? maxOutput
+      if (!Number.isSafeInteger(cap) || cap < 1) return reject(400)
       const payload = JSON.stringify({
         model: target.model,
         messages: body.messages,
         tools: body.tools,
         tool_choice: body.tool_choice,
-        max_tokens: 8192,
+        max_tokens: Math.min(cap, maxOutput),
         stream,
         stream_options: stream ? { include_usage: true } : undefined,
       })

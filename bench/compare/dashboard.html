@@ -621,6 +621,15 @@
         agent: '未完成',
         assertions: '断言失败',
       }
+      const stops = {
+        timeout: '超时',
+        empty: '空回复',
+        length: '输出截断',
+        steps: '步数用尽',
+        tokens: 'Token 预算用尽',
+        loop: '重复调用',
+        verification: '验证未通过',
+      }
       const locationNames = {
         agent: '任务',
         workspace: '文件',
@@ -667,25 +676,27 @@
           function cell(r, cls) {
             const number = key === 'ms' ? seconds(value(r)) : (known(r) ? '' : '≥') + fmt(value(r))
             const el = add(tr, 'td', number, cls)
-            if (versions) {
+            const hasFirst = r.firstEdit !== undefined
+            if (hasFirst) {
               const first = r.firstEdit
                 ? '首改 #' + r.firstEditRequest + ' · ' + statuses[r.firstEdit]
                 : interrupted(r)
                   ? '首批中断'
                   : '未改'
               add(el, 'small', first, 'first')
-            } else if (r.repoMapSent !== undefined)
+            }
+            if (r.repoMapSent !== undefined)
               add(el, 'small', r.repoMapSent ? '已附地图' : '未附地图', 'first')
-            else add(el, 'br')
+            else if (!hasFirst) add(el, 'br')
             const diagnostics = r.diagnostics?.filter((d) => d.code) ?? []
             const reason = r.denied
               ? '超出请求上限'
-              : r.incomplete === 'timeout'
-                ? '超时'
+              : r.status === 'agent'
+                ? (stops[r.incomplete] ?? statuses.agent)
                 : r.diagnostics?.some((d) => d.location === 'protected')
                   ? '改动受保护文件'
                   : statuses[r.status]
-            const final = versions ? '最终 · ' : ''
+            const final = hasFirst ? '最终 · ' : ''
             if (!diagnostics.length) add(el, 'small', final + reason, wins(r) ? cls : 'bad')
             else {
               const expand = add(el, 'details', '', 'bad')

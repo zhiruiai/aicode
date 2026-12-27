@@ -9,7 +9,7 @@ import type { Task } from '../eval/cases.ts'
 import { broker, type Target } from './broker.ts'
 import { metrics } from './metrics.ts'
 import { pi } from './pi.ts'
-import { svgName, type ReferenceOptions } from './options.ts'
+import { maxOutput, svgName, type ReferenceOptions } from './options.ts'
 
 export const agents = [
   'baseline',
@@ -80,6 +80,7 @@ export async function execute(
     write: true,
     learn: false,
     steps: limit,
+    maxOutput,
     checkCode: !opts.svg,
     focus,
     ...(map && { repoMap: true }),
