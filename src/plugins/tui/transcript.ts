@@ -5,7 +5,7 @@ import type { AgentEvent } from '../agent.ts'
 import type { Block } from './screen.ts'
 export function transcript({ mask, chunk }: ReturnType<typeof redactor>) {
   const blocks: Block[] = []
-  const tools = new Map<ToolCall, { start: number; block: Block }>()
+  const tools = new Map<ToolCall, { start: number; block: Block; preview?: string }>()
   const workers = new Map<number, Block>()
   let stream: Block | undefined
   let chars = 0
@@ -74,13 +74,24 @@ export function transcript({ mask, chunk }: ReturnType<typeof redactor>) {
         label += '  ' + args.program
       tools.set(call, { start: performance.now(), block: add('◌ ' + label, 'accent') })
     },
+    previewTool(id: string, name: string, render: (redact: typeof mask) => string) {
+      for (const [call, item] of tools) {
+        if (call.id !== id || call.name !== name) continue
+        item.preview = clip(mask(render(mask)).trim(), 512)
+        return
+      }
+    },
     end(call: ToolCall, ok: boolean, content: string) {
       const item = tools.get(call)
       if (!item) return
       const elapsed = Math.round(performance.now() - item.start)
       replace(item.block, {
         tone: ok ? 'success' : 'error',
-        text: (ok ? '✓' : '×') + item.block.text.slice(1) + `  ·  ${elapsed}ms`,
+        text:
+          (ok ? '✓' : '×') +
+          item.block.text.slice(1) +
+          `  ·  ${elapsed}ms` +
+          (ok && item.preview ? '\n│ ' + item.preview.replaceAll('\n', '\n│ ') : ''),
         detail: clip(mask(content), 16000),
       })
       tools.delete(call)

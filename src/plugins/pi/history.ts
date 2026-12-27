@@ -56,6 +56,48 @@ function cursor(since: unknown, end: number): [number, string?] {
   return since === 'a' + turn ? [turn] : [turn - 1, match[0]]
 }
 
+/** Both drivers expose the same redacted, committed branch to extensions. */
+export function branch(ctx: Context, getSessionId: () => string, route: () => string) {
+  function getEntries(since?: string) {
+    return (
+      history(ctx, getSessionId(), route(), { type: 'get_entries', since }) as {
+        entries: Entry[]
+      }
+    ).entries
+  }
+  // Labels are stored once per exchange, on the final answer in the Pi projection.
+  function label(id: string) {
+    if (!/^a[1-9]\d*$/.test(id)) return
+    const name = getSessionId()
+    const revision = Number(id.slice(1))
+    const identity = ctx.sessions.identity(name)
+    if (identity === undefined || revision > ctx.sessions.revision(name)) return
+    const current = ctx.sessions.labels(name, revision - 1, 1).get(revision)
+    return { name, identity, revision, current }
+  }
+  return {
+    getSessionId,
+    getEntries,
+    getBranch(leaf?: string | null) {
+      const entries = getEntries()
+      if (leaf == null) return entries
+      const end = entries.findIndex((entry) => entry.id === leaf)
+      return entries.slice(0, end + 1)
+    },
+    getLeafId() {
+      const n = ctx.sessions.revision(getSessionId())
+      return n ? 'a' + n : null
+    },
+    getLabel: (id: string) => label(id)?.current?.text,
+    setLabel(id: string, value?: string) {
+      const target = label(id)
+      if (!target) throw new HistoryError('Expected a committed answer ID')
+      const { name, identity, revision, current } = target
+      ctx.sessions.label(name, revision, value ?? '', identity, current?.at ?? null)
+    },
+  }
+}
+
 /** Each AICode branch is its own session. Project only its active path. */
 export function history(
   ctx: Context,

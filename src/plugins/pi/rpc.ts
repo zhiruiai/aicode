@@ -15,7 +15,7 @@ import { printable, redactor } from '../redaction.ts'
 import { skillCommands, skillPrompt, skillReference } from '../extensions/skills.ts'
 import { rpcImage, serveJsonRpc } from '../rpc.ts'
 import { events, modelInfo } from './events.ts'
-import { history, HistoryError, messageCounts } from './history.ts'
+import { branch, history, HistoryError, messageCounts } from './history.ts'
 import { piUi } from './ui.ts'
 
 const envelope = z.looseObject({ id: z.string().max(256).optional(), type: z.string().max(128) })
@@ -60,9 +60,8 @@ export function piRpc(
   ) {
     const extensions = ctx.get('piExtensions')
     const startup = models.snapshot()
-    const choices = [...new Set([startup.current, ...startup.scope])].filter(
-      (id) => id && mask(id) === id,
-    )
+    const scope = startup.scope.length ? startup.scope : (extensions?.registeredModels ?? [])
+    const choices = [...new Set([startup.current, ...scope])].filter((id) => id && mask(id) === id)
     let session: string = initial ?? randomUUID()
     const steering: string[] = [],
       followUp: string[] = []
@@ -140,17 +139,12 @@ export function piRpc(
           { once: true },
         )
         stop.addEventListener('abort', ui.close, { once: true })
-        function getEntries(since?: string) {
-          return (
-            history(ctx, session, models.snapshot().current, { type: 'get_entries', since }) as {
-              entries: object[]
-            }
-          ).entries
-        }
-        const ready = extensions?.start({
-          getSessionId: () => session,
-          getEntries: () => getEntries(),
-        })
+        const sessionView = branch(
+          ctx,
+          () => session,
+          () => models.snapshot().current,
+        )
+        const ready = extensions?.start(sessionView, stop)
         ready?.catch(() => ui.cancel())
         async function exclusive<T>(task: (signal: AbortSignal) => Promise<T>) {
           const controller = (active = new AbortController())
@@ -216,7 +210,7 @@ export function piRpc(
               // A committed exchange is the first point at which both stable IDs exist.
               try {
                 const n = ctx.sessions.revision(session)
-                for (const entry of getEntries(n > 1 ? 'a' + (n - 1) : undefined))
+                for (const entry of sessionView.getEntries(n > 1 ? 'a' + (n - 1) : undefined))
                   send({ type: 'entry_appended', entry })
               } catch {
                 ui.controls.notify('Turn saved. Could not publish the history update.', 'warning')

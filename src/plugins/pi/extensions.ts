@@ -7,9 +7,12 @@ import type { ImageAttachment } from '../../contracts.ts'
 import type { Plugin } from '../../core/index.ts'
 import { toolArgs } from '../../shared.ts'
 import { validateImages } from '../images.ts'
+import type { ModelSelection } from '../model/index.ts'
 import { redactor } from '../redaction.ts'
-import type { TerminalUI } from '../tui/ui.ts'
 import { events, imageBlocks, modelInfo, type PiEvent } from './events.ts'
+import { branch } from './history.ts'
+import { providerRegistry } from './providers.ts'
+import { preview, terminal, type Renderers } from './terminal.ts'
 import { maskedJson, type PiUI, type Send } from './ui.ts'
 
 type Handler = (event: object, context: object) => unknown
@@ -31,8 +34,7 @@ const streamHooks = [
   'agent_end',
 ]
 type Command = { description?: string; handler: (args: string, context: object) => unknown }
-type Definition = {
-  name: string
+type Definition = Renderers & {
   description: string
   parameters: Record<string, unknown>
   execute: (
@@ -43,10 +45,11 @@ type Definition = {
     context: object,
   ) => Promise<{ content: Content; isError?: boolean }>
 }
-type Session = { getSessionId(): string; getEntries(): unknown }
+type Session = ReturnType<typeof branch>
 type Selection = { current: string; thinking: string }
 interface Bridge {
-  start(session: Session): Promise<void>
+  registeredModels: readonly string[]
+  start(session: Session | (() => string), signal: AbortSignal): Promise<void>
   commands(): object[]
   command(prompt: string): ((signal: AbortSignal) => Promise<void>) | undefined
   before(type: string, fields: object, signal: AbortSignal): Promise<boolean>
@@ -88,32 +91,22 @@ async function entries(path: string) {
   )
 }
 
-function terminal(ui: TerminalUI) {
-  return {
-    async select(title: string, options: string[]) {
-      const index = await ui.select(title, options)
-      return index === undefined ? undefined : options[index]
-    },
-    confirm: async (title: string, message: string) =>
-      (await ui.select(title + '\n' + message, ['Yes', 'No'])) === 0,
-    input: (title: string) => ui.input(title),
-    editor: (title: string, initial?: string) => ui.input(title, { initial }),
-    notify: ui.notify,
-    setEditorText: ui.setDraft,
-    setStatus: ui.setStatus,
-    setWidget: ui.setWidget,
-  }
-}
-
 /** Explicit trusted imports only. Pi factory functions run with Node privileges just like Cordis plugins. */
-export function piExtensions(root: string, paths: readonly string[], rpc?: PiUI): Plugin {
+export function piExtensions(
+  root: string,
+  paths: readonly string[],
+  driver?: PiUI | 'tui',
+  models?: ModelSelection,
+): Plugin {
+  const rpc = driver === 'tui' ? undefined : driver
   return {
     name: 'pi-extensions',
-    inject: ['tools'],
+    inject: driver === 'tui' ? ['tools', 'ui', 'dialog', 'sessions'] : ['tools'],
     async apply(ctx) {
+      const files = (await Promise.all(paths.map(entries))).flat()
       const commands = new Map<string, Command>()
       const handlers = new Map<string, Handler[]>()
-      const screen = ctx.get('ui')
+      const screen = driver === 'tui' ? ctx.ui : undefined
       const ui = rpc?.controls ?? (screen && terminal(screen))
       const supported = new Set([
         'session_start',
@@ -129,7 +122,8 @@ export function piExtensions(root: string, paths: readonly string[], rpc?: PiUI)
       ])
       let sessionManager: Session | undefined
       function context(signal?: AbortSignal) {
-        return { cwd: root, hasUI: !!ui, ui, signal, sessionManager }
+        const mode = rpc ? 'rpc' : screen ? 'tui' : 'print'
+        return { cwd: root, mode, hasUI: !!ui, ui, signal, sessionManager }
       }
       async function invoke(handler: Handler, event: object, signal?: AbortSignal) {
         const value = handler(event, context(signal))
@@ -255,7 +249,31 @@ export function piExtensions(root: string, paths: readonly string[], rpc?: PiUI)
           }
         return undefined
       }
+      const { registerProvider, unregisterProvider, finish } = providerRegistry(
+        driver ? models : undefined,
+      )
       const api = {
+        registerProvider,
+        unregisterProvider,
+        setLabel(id: string, label?: string) {
+          if (!sessionManager) throw Error('No active Pi session')
+          sessionManager.setLabel(id, label)
+        },
+        registerShortcut(
+          key: string,
+          item: { description?: string; handler(ctx: object): unknown },
+        ) {
+          if (!screen) return
+          if (typeof item.handler !== 'function' || /^ctrl\+[aekuwyz]$/i.test(key))
+            throw Error('Invalid or reserved Pi shortcut: ' + key)
+          // Route through the same idle-only command path as native shortcuts.
+          const name = 'pi-key-' + key.toLowerCase().replaceAll('+', '-')
+          api.registerCommand(name, {
+            description: item.description ?? key,
+            handler: (_, context) => item.handler(context),
+          })
+          ctx.effect(() => screen.registerShortcut(key, '/' + name))
+        },
         registerCommand(name: string, item: Command) {
           if (
             !/^[a-z][\w-]*$/.test(name) ||
@@ -309,6 +327,7 @@ export function piExtensions(root: string, paths: readonly string[], rpc?: PiUI)
                   )
                   const text = textOf(result.content)
                   if (result.isError || !text) throw Error(text || 'Expected a Pi text tool result')
+                  if (screen && !signal.aborted) preview(screen, tool, root, id!, raw, result)
                   return text
                 } finally {
                   closed = true
@@ -331,7 +350,6 @@ export function piExtensions(root: string, paths: readonly string[], rpc?: PiUI)
           }
         },
       }
-      const files = (await Promise.all(paths.map(entries))).flat()
       const sdk = process.env.AICODE_PI_DIR
       if (sdk) {
         if (!isAbsolute(sdk))
@@ -340,9 +358,17 @@ export function piExtensions(root: string, paths: readonly string[], rpc?: PiUI)
         const { loadExtensions } = await import(loader.href)
         const { errors, extensions, runtime } = await loadExtensions(files, root)
         if (errors.length) throw Error('Pi extension load failed: ' + errors[0].error)
+        if (runtime.pendingNativeProviderRegistrations?.length)
+          throw Error('Native Pi providers are unsupported')
+        for (const { name, config } of runtime.pendingProviderRegistrations ?? [])
+          api.registerProvider(name, config)
+        runtime.registerProvider = api.registerProvider
+        runtime.unregisterProvider = api.unregisterProvider
         runtime.getActiveTools = api.getActiveTools
         runtime.getAllTools = api.getAllTools
+        runtime.setLabel = api.setLabel
         for (const extension of extensions) {
+          for (const [key, item] of extension.shortcuts) api.registerShortcut(key, item)
           for (const { definition } of extension.tools.values()) api.registerTool(definition)
           for (const [name, cmd] of extension.commands) api.registerCommand(name, cmd)
           for (const [type, list] of extension.handlers)
@@ -353,6 +379,7 @@ export function piExtensions(root: string, paths: readonly string[], rpc?: PiUI)
           const extension = await import(pathToFileURL(file).href)
           await extension.default(api)
         }
+      const registeredModels = finish()
       const prompts = new WeakMap<AbortSignal, { prompt: string; mask: (s: string) => string }>()
       ctx.on('agent/open', (signal, { prompt, mask }) => {
         prompts.set(signal, { prompt, mask })
@@ -404,6 +431,7 @@ export function piExtensions(root: string, paths: readonly string[], rpc?: PiUI)
         await emit('session_shutdown', { reason: 'quit' })
       })
       ctx.provide('piExtensions', {
+        registeredModels,
         input: handlers.has('input') ? input : undefined,
         stream: streamHooks.some((type) => handlers.has(type)) ? stream : undefined,
         notify,
@@ -411,9 +439,10 @@ export function piExtensions(root: string, paths: readonly string[], rpc?: PiUI)
           handlers.has('model_select') || handlers.has('thinking_level_select')
             ? selection
             : undefined,
-        async start(session) {
-          sessionManager = session
-          await emit('session_start', { reason: 'startup' })
+        async start(session, signal) {
+          sessionManager =
+            typeof session === 'function' ? branch(ctx, () => ctx.dialog.name, session) : session
+          await emit('session_start', { reason: 'startup' }, signal)
         },
         commands: () =>
           Array.from(commands, ([name, { description }]) => ({
@@ -425,7 +454,7 @@ export function piExtensions(root: string, paths: readonly string[], rpc?: PiUI)
         command,
         before: emit,
       })
-      if (!rpc) await emit('session_start', { reason: 'startup' })
+      if (!ui) await emit('session_start', { reason: 'startup' })
     },
   }
 }

@@ -1,7 +1,7 @@
 import type { Model } from '../../contracts.ts'
 import { anthropicModel, type AnthropicOptions } from './anthropic.ts'
 import { chatModel, type ChatOptions } from './chat.ts'
-import { checkName, configuration, providersFor, suggestedModels } from './config.ts'
+import { checkName, configuration, namedProvider, providersFor, suggestedModels } from './config.ts'
 import { levels } from './thinking.ts'
 import { llamaRouter } from './llama.ts'
 import { official } from './credentials.ts'
@@ -11,10 +11,10 @@ export { withStoredCredential } from './credentials.ts'
 export { anthropicModel, chatModel, type AnthropicOptions, type ChatOptions }
 
 function create(
-  { provider, options }: ReturnType<typeof configuration>,
+  { protocol, options }: ReturnType<typeof configuration>,
   fetch?: typeof globalThis.fetch,
 ) {
-  return (provider === 'anthropic' ? anthropicModel : chatModel)({ ...options, fetch })
+  return (protocol === 'anthropic' ? anthropicModel : chatModel)({ ...options, fetch })
 }
 
 export function modelFromEnv(
@@ -55,6 +55,33 @@ export function switchableModelFromEnv(
     },
   }
   const known = new Set([current])
+  function registerProvider(
+    id: string,
+    baseURL: string,
+    models: string[],
+    messages: boolean,
+    key?: string,
+  ) {
+    const keys = new Set(owners.keys())
+    const entry = namedProvider(providers, id, baseURL, models[0] ?? '', key, keys)
+    if (key) keys.add(key)
+    if (!models.length) throw Error('Expected at least one model')
+    checkName(id, keys)
+    const routes = models.map((name) => {
+      if (!name.trim() || /\p{Cc}/u.test(name) || name.includes('://'))
+        throw Error('Invalid model name')
+      checkName(name, keys)
+      return id + '/' + name
+    })
+    providers[id] = { ...entry, messages }
+    names.push(id)
+    if (key) {
+      env[entry.key] = key
+      owners.set(key, id)
+    }
+    for (const route of routes) known.add(route)
+    return routes
+  }
   let scoped = new Map<string, string[]>()
   function snapshot() {
     const available = new Set(known)
@@ -201,6 +228,7 @@ export function switchableModelFromEnv(
       return choices
     },
     models: {
+      registerProvider,
       select,
       snapshot,
       scope,

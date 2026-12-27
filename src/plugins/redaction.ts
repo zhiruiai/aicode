@@ -20,16 +20,7 @@ export function historyMask(mask: (text: string) => string) {
 
 /** Include named keys even after a provider has been disabled or removed from the list. */
 export function secretNames(env: NodeJS.ProcessEnv) {
-  return [
-    'AICODE_API_KEY',
-    'OPENROUTER_API_KEY',
-    'OPENAI_API_KEY',
-    'DEEPSEEK_API_KEY',
-    'ANTHROPIC_API_KEY',
-    'LLM_API_KEY',
-    'AICODE_GIST_TOKEN',
-    ...Object.keys(env).filter((name) => /^AICODE_[A-Z][A-Z0-9_]*_API_KEY$/i.test(name)),
-  ]
+  return ['AICODE_GIST_TOKEN', ...Object.keys(env).filter((name) => /_API_KEY$/i.test(name))]
 }
 
 /** One filter per text stream. Hold only a suffix that might start a split key. */

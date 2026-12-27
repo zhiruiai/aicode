@@ -71,7 +71,7 @@ export function tui(options: TuiOptions) {
     inject: ['dialog', 'agent', 'sessions', 'tools'],
     apply(ctx) {
       host = ctx
-      ctx.provide('ui', panels.api)
+      ctx.provide('ui', { ...panels.api, previewTool: feed.previewTool })
       ctx.on('agent/event', (e) => {
         if (e.type === 'step')
           step = `第 ${e.step} 步 · 上下文 ~${e.contextTokens}/${options.contextTokens ?? 32000} · 预算余 ${e.remaining}`
@@ -88,7 +88,7 @@ export function tui(options: TuiOptions) {
         redraw()
       })
       ctx.on('agent/compact', (name, revision) => {
-        if (ctx.dialog.name === name) feed.add('自动压缩 · 本地摘要至第 ' + revision + ' 轮')
+        if (ctx.dialog.name === name) feed.add('自动压缩 · 摘要至第 ' + revision + ' 轮')
         redraw()
       })
       ctx.on('tool/start', (call) => {
@@ -303,6 +303,13 @@ export function tui(options: TuiOptions) {
       if (tasks?.draft(dialog.name))
         feed.add('上次任务未完成 · /resume-task 恢复到输入框，检查后发送', 'warn')
     }
+    function finishCommand() {
+      if (nextDraft !== undefined) {
+        if (!composer.editor.setDraft(nextDraft)) feed.add('输入过长，未替换草稿', 'error')
+        nextDraft = undefined
+      }
+      current = undefined
+    }
     async function submit(line: string) {
       const task = new AbortController()
       let turn: AbortSignal | undefined
@@ -408,11 +415,7 @@ export function tui(options: TuiOptions) {
         usage = task.signal.aborted ? '已取消' : '未完成'
         feed.add(task.signal.aborted ? '已停止当前任务。' : errorText(error), 'error')
       } finally {
-        if (nextDraft !== undefined) {
-          if (!composer.editor.setDraft(nextDraft)) feed.add('输入过长，未替换草稿', 'error')
-          nextDraft = undefined
-        }
-        current = undefined
+        finishCommand()
         runningPrompt = false
         redraw()
       }
@@ -523,6 +526,7 @@ export function tui(options: TuiOptions) {
         return
       }
       const { action, command } = prefs.lookup(key)
+      if (pasteTail && (command || action)) return
       if (name === 'pageup' || name === 'pagedown') {
         const by = Math.max(1, output.rows - 8)
         screen.scroll += (name === 'pageup' ? 1 : -1) * (review ? -by : by)
@@ -601,6 +605,18 @@ export function tui(options: TuiOptions) {
       output.on('resize', size).once('error', fail)
       screen.open()
       welcome()
+      if (extensions) {
+        current = new AbortController()
+        started = Date.now()
+        try {
+          await extensions.start(
+            () => options.models?.snapshot().current ?? options.model,
+            AbortSignal.any([signal, current.signal]),
+          )
+        } finally {
+          finishCommand()
+        }
+      }
       if (options.resume) composer.browseSessions()
       paint()
       ask = async (title, body, sig, scope) => {

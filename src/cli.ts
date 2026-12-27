@@ -166,7 +166,12 @@ async function main() {
     plugins.push((await import('./plugins/codemode.ts')).codemode(v.codemode, root))
   if (v['pi-extension'])
     plugins.push(
-      (await import('./plugins/pi/extensions.ts')).piExtensions(root, v['pi-extension'], pi?.ui),
+      (await import('./plugins/pi/extensions.ts')).piExtensions(
+        root,
+        v['pi-extension'],
+        pi?.ui ?? (ui ? 'tui' : undefined),
+        selection?.models,
+      ),
     )
   const ctx = await createHarness({
     root,

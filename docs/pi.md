@@ -8,7 +8,7 @@
 | [模型与推理](models.md) | TUI、RPC 和开启 `--acp-models` 的客户端可在启动时指定的服务商和模型之间切换。命名网关可在终端登录 | 不复用 Pi 的订阅凭据或虚拟模型 |
 | [继续会话](terminal.md) | `-c` 继续当前工作区最近写入的问答，`-r` 选会话。导入 Pi v3 当前分支的完整文本问答时保留轮中补充要求，跳过 Shell 记录和工具输出。可从本地问题、回复或工具批次创建分支 | 默认临时存储。工具明细需开启 `--recall`，无法事后恢复此前未保存的输出 |
 | [树导航](https://docs.pi.dev/latest/keybindings#tree-navigation) | 折叠分支、搜索、筛选问题或问答、标记关键轮次、显示标签时间、复制选中内容、从历史位置继续 | 先选分支再选消息。标签按轮次保存，同轮问题、回答和工具共享。未实现按分支段跳转 |
-| [技能与扩展](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/skills.md) | Cordis 插件支持锁定校验和热重载。用 [`--pi-extension`](pi-rpc.md#使用可信的-pi-扩展) 加载可信工具和命令，可拦截输入、观察消息和工具执行、处理读取结果 | 技能元数据只识别简单单行格式。Pi 自定义渲染器、快捷键、边界续跑和第三方模型注册仍需适配 |
+| [技能与扩展](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/skills.md) | Cordis 插件支持锁定校验和热重载。用 [`--pi-extension`](pi-rpc.md#使用可信的-pi-扩展) 加载可信工具和命令，可拦截输入、观察工具执行、处理读取结果、标记会话、注册兼容模型。TUI 支持快捷键、交互文本面板、工具调用和结果的文本预览 | 技能元数据只识别简单单行格式。Pi 浮层、自定义消息渲染器、边界续跑和动态模型注册仍需适配 |
 | [外部控制](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/rpc-commands.md) | [JSON-RPC](rpc.md)、[Pi RPC](pi-rpc.md) 与 [ACP](acp.md) 共用 AICode 执行器 | Pi 历史视图为当前分支，切换范围和导出路径受工作区限制 |
 | [交互命令](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/slash-commands.md) | TUI 提供会话、模型、设置、资源重载和导出等入口。终端中用 `/help` 查看实际绑定 | 命令入口对照见源码中的 `bench/pi-tui.md`。导入、分享、登录和资源信任范围以 [终端手册](terminal.md) 为准 |
 

@@ -1,4 +1,5 @@
 import type { Key } from 'node:readline'
+import { addAbortListener } from 'node:events'
 import { Editor } from './editor.ts'
 import type { MenuControls, Picker } from './picker.ts'
 import { errorText } from '../../shared.ts'
@@ -20,7 +21,9 @@ export interface TerminalUI {
     title: string,
     options?: { secret?: boolean; initial?: string },
   ): Promise<string | undefined>
-  custom(panel: Panel): Promise<string | undefined>
+  custom(panel: Panel, signal?: AbortSignal): Promise<string | undefined>
+  requestRender?(): void
+  previewTool?(id: string, name: string, render: (mask: (s: string) => string) => string): void
   setDraft(text: string): void
   notify(message: string): void
   setStatus(id: string, text?: string): () => void
@@ -136,7 +139,17 @@ export function terminalUI(
       }
     },
     input: (title, options) => prompt(title, options?.initial, options?.secret),
-    custom: (panel) => prompt(panel.title, '', false, panel),
+    async custom(panel, signal) {
+      if (signal?.aborted) return
+      const result = prompt(panel.title, '', false, panel)
+      using _close =
+        signal &&
+        addAbortListener(signal, () => {
+          if (overlay?.panel === panel) overlay.done()
+        })
+      return await result
+    },
+    requestRender: redraw,
     setDraft(text) {
       if (!host) throw Error('终端尚未启动')
       host.setDraft(text)

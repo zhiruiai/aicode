@@ -68,7 +68,7 @@ export function keyName(key: Key) {
 const shortcut = z
   .string()
   .toLowerCase()
-  .regex(/^(?:(?:alt|ctrl)\+[a-z]|f(?:[1-79]|1[0-2])|shift\+tab)$/)
+  .regex(/^(?:(?:alt|ctrl(?:\+(?:alt|shift))?)\+[a-z]|f(?:[1-79]|1[0-2])|shift\+tab)$/)
   .refine(
     (k) =>
       !['ctrl+c', 'ctrl+d', 'ctrl+q', 'alt+q', 'ctrl+j', 'ctrl+m', 'ctrl+i', 'ctrl+h'].includes(k),
@@ -164,7 +164,14 @@ export function settings(screen: Screen, ui: TerminalUI, initial?: Preferences) 
       }
     },
     lookup(key: Key) {
-      const name = keyName(key)
+      // readline leaves modified letters from CSI-u unnamed. Never infer a
+      // missing Shift modifier from an ordinary Ctrl key on legacy terminals.
+      const chord =
+        key.sequence?.startsWith('\x1b[') && /^(\d{2,3});([67])u$/.exec(key.sequence.slice(2))
+      const name = chord
+        ? (chord[2] === '6' ? 'ctrl+shift+' : 'ctrl+alt+') +
+          String.fromCharCode(Number(chord[1])).toLowerCase()
+        : keyName(key)
       return { action: bindings.get(name), command: extra.get(name) }
     },
     treeKeys() {

@@ -61,6 +61,32 @@ interface Provider {
   key: string
   baseURL: string
   model: string
+  messages?: boolean
+}
+
+export const providerPrefix = (id: string) => 'AICODE_' + id.toUpperCase().replaceAll('-', '_')
+
+export function namedProvider(
+  providers: Record<string, Provider>,
+  id: string,
+  baseURL: string | undefined,
+  model: string,
+  apiKey: string | undefined,
+  keys: ReadonlySet<string | undefined>,
+): Provider {
+  const key = providerPrefix(id) + '_API_KEY'
+  if (
+    !/^[a-z][a-z0-9_-]{0,31}$/.test(id) ||
+    id in providers ||
+    id === 'prototype' ||
+    Object.values(providers).some((entry) => entry.key === key)
+  )
+    throw Error('AICODE_PROVIDERS requires unique, non-reserved lowercase names')
+  if (!baseURL || !/^https?:\/\//i.test(baseURL) || /[\s?#\\]/.test(baseURL))
+    throw Error('Set a plain HTTP(S) AICODE_<NAME>_BASE_URL for each named provider')
+  if (apiKey && keys.has(apiKey)) throw Error('Use a dedicated API key for each named provider')
+  validate({ baseURL, model: id, apiKey })
+  return { key, baseURL, model }
 }
 
 export function providersFor(env: NodeJS.ProcessEnv) {
@@ -85,18 +111,18 @@ export function providersFor(env: NodeJS.ProcessEnv) {
   const names = aliases.split(/[,\s]+/)
   const keys = new Set(Object.values(providers).map(({ key }) => env[key]))
   for (const id of names) {
-    if (!/^[a-z][a-z0-9_]{0,31}$/.test(id) || id in providers || id === 'prototype')
-      throw Error('AICODE_PROVIDERS requires unique, non-reserved lowercase names')
-    const prefix = 'AICODE_' + id.toUpperCase()
-    const key = prefix + '_API_KEY'
+    const prefix = providerPrefix(id)
     const baseURL = env[prefix + '_BASE_URL']
-    if (!baseURL || !/^https?:\/\//i.test(baseURL) || /[\s?#\\]/.test(baseURL))
-      throw Error('Set a plain HTTP(S) AICODE_<NAME>_BASE_URL for each named provider')
-    const apiKey = env[key]
-    if (apiKey && keys.has(apiKey)) throw Error('Use a dedicated API key for each named provider')
-    validate({ baseURL, model: id, apiKey })
+    const apiKey = env[prefix + '_API_KEY']
+    providers[id] = namedProvider(
+      providers,
+      id,
+      baseURL,
+      env[prefix + '_MODEL'] ?? '',
+      apiKey,
+      keys,
+    )
     keys.add(apiKey)
-    providers[id] = { key, baseURL, model: env[prefix + '_MODEL'] ?? '' }
   }
   for (const id of names) checkName(id, keys)
   return providers
@@ -142,7 +168,7 @@ export function configuration(
   if (!model) throw new Error('Set AICODE_MODEL')
   checkName(model, [...priorKeys, ...Object.values(providers).map(({ key }) => env[key])])
   const options = { model, baseURL: entry.baseURL, apiKey, thinking: env.AICODE_THINKING }
-  const protocol = wireProvider(validate(options), provider === 'anthropic')
+  const protocol = wireProvider(validate(options), provider === 'anthropic' || !!entry.messages)
   effort(protocol, model, options.thinking)
   return { provider, protocol, options }
 }
