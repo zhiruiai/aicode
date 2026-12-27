@@ -224,8 +224,8 @@ export function acp({
       try {
         return ctx.get('tasks')?.draft(sessionId)
       } catch {
-        // A damaged draft must not prevent loading committed history.
-        return undefined
+        // Loading history can omit a damaged draft. Resuming must not overwrite it.
+        return null
       }
     }
     const withDraft = (sessionId: string, metadata?: object) =>
@@ -531,16 +531,17 @@ export function acp({
           /^\/(?:permissions|compact|resume-task)(?:\s|$)/.test(task.trimStart())
         )
           task = task.trimStart()
-        if (/^\/resume-task(?:\s|$)/.test(task)) {
-          const prior = draft(sessionId)
-          if (!prior) return rpcError(id, -32005, 'No interrupted task in this session')
-          const extra = task.slice('/resume-task'.length).trimStart()
-          task = extra ? prior + '\n\n' + extra : prior
-        } else if (
-          plain &&
-          /^(?:请?继续(?:上次的?任务)?吧?|continue|resume)[。.!！]?$/i.test(task.trim())
+        const resume = /^\/resume-task(?:\s|$)/.test(task)
+        if (
+          resume ||
+          (plain && /^(?:请?继续(?:上次的?任务)?吧?|continue|resume)[。.!！]?$/i.test(task.trim()))
         ) {
-          task = draft(sessionId) ?? task
+          const prior = draft(sessionId)
+          if (prior === null)
+            return rpcError(id, -32006, 'Cannot read interrupted task in this session')
+          if (resume && !prior) return rpcError(id, -32005, 'No interrupted task in this session')
+          const extra = resume && task.slice('/resume-task'.length).trimStart()
+          if (prior) task = extra ? prior + '\n\n' + extra : prior
         }
         try {
           validateImages(images)

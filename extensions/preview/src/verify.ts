@@ -30,6 +30,7 @@ async function layout(listeners?: (target: EventTarget) => object) {
   const viewport = root.clientWidth
   const content = root.scrollWidth
   const outside = new Set<string>()
+  let container = ''
   const issues = new Set<string>()
   const colors = new Set<string>()
   function sampleText(el: Element, style: CSSStyleDeclaration) {
@@ -98,8 +99,27 @@ async function layout(listeners?: (target: EventTarget) => object) {
   const elements = document.body.getElementsByTagName('*')
   inspect: for (let i = 0; i < Math.min(2048, elements.length) && issues.size < 6; i++) {
     const el = elements[i]!
-    if (content > viewport && outside.size < 4 && el.getBoundingClientRect().right > viewport)
+    if (
+      content > viewport &&
+      !container &&
+      outside.size < 4 &&
+      el.getBoundingClientRect().right > viewport
+    ) {
       outside.add(label(el))
+      // A single oversized track can push every sibling beyond the viewport.
+      const parent = el.parentElement
+      if (
+        parent &&
+        parent.scrollWidth > parent.clientWidth &&
+        parent.getBoundingClientRect().right <= viewport
+      ) {
+        const { display, overflowX } = getComputedStyle(parent)
+        if (overflowX === 'visible' && /^(inline-)?(grid|flex)$/.test(display))
+          container =
+            `${label(parent)} (${display}, ${parent.clientWidth}px wide, contents ${parent.scrollWidth}px). Check min-width:0 on its children` +
+            (display.endsWith('grid') ? ' and minmax(0,1fr) tracks' : '')
+      }
+    }
     const hidden =
       el.hasAttribute('hidden') ||
       (el instanceof SVGElement && Object.getOwnPropertyDescriptor(el, 'hidden')?.value === true)
@@ -218,7 +238,7 @@ async function layout(listeners?: (target: EventTarget) => object) {
   if (content > viewport)
     result.unshift(
       `Horizontal overflow · content ${content}px exceeds viewport ${viewport}px` +
-        (outside.size ? ' · inspect ' + [...outside].join(', ') : ''),
+        (outside.size ? ' · inspect ' + (container || [...outside].join(', ')) : ''),
     )
   return { issues: result, colors: [...colors] }
 }

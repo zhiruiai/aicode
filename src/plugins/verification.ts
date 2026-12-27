@@ -133,14 +133,18 @@ export function verification(root: string, argv: readonly string[], sandbox?: st
       ctx.on('agent/start', async (signal, _notes, data) => {
         const tasks = ctx.get('tasks')
         if (!tasks) return
-        const files = await tasks.resuming(signal)
-        if (tasks.needsVerification(signal, generation))
+        await tasks.resuming(signal)
+        const action = tasks.resumeCheck(signal, generation)
+        if (action === 'reuse') {
+          // A peer may still invalidate this receipt while the model is answering.
+          checked.set(signal, generation)
+          data?.push('Project check passed before interruption. No fresh run.')
+        } else if (action === 'run')
           data?.push(
             ctx.bail('tool/deny', check)
               ? 'Project check skipped in this mode.'
               : await run(signal),
           )
-        else if (files.length) data?.push('Project check passed before interruption. No fresh run.')
       })
       const stale = (signal: AbortSignal) =>
         pending.has(signal) || ctx.get('tasks')?.needsStageCheck(signal, generation)

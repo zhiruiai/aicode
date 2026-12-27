@@ -33,6 +33,7 @@ declare module 'cordis' {
       firstTurnDrafts(): ReadonlyMap<string, () => boolean>
       draft(session: string): string | undefined
       resuming(signal: AbortSignal): Promise<readonly string[]>
+      resumeCheck(signal: AbortSignal, verifier?: string): 'run' | 'reuse' | undefined
       needsVerification(signal: AbortSignal, verifier?: string): boolean
       needsStageCheck(signal: AbortSignal, verifier: string): boolean
     }
@@ -100,18 +101,16 @@ export function taskJournal(root: string, temporary = false, taskNotes = false):
         async resuming(signal) {
           return (await review(signal))?.files ?? []
         },
-        needsVerification(signal, verifier) {
+        resumeCheck(signal, verifier) {
           const row = active.get(signal)?.row
-          if (!row?.resumed) return false
+          if (!row?.resumed) return
           const { data } = row
-          return (
-            !!(data.writes || data.commands || data.uncertain || data.paths.length || data.check) &&
-            (!!data.verify ||
-              data.check !== 'passed' ||
-              !data.verifier ||
-              (verifier !== undefined && data.verifier !== verifier))
-          )
+          if (!(data.writes || data.commands || data.uncertain || data.paths.length || data.check))
+            return
+          if (data.verify || data.check !== 'passed' || !data.verifier) return 'run'
+          return verifier === undefined || data.verifier === verifier ? 'reuse' : 'run'
         },
+        needsVerification: (signal, verifier) => ctx.tasks.resumeCheck(signal, verifier) === 'run',
       })
       ctx.on('agent/open', (signal, request) => {
         const { session } = request

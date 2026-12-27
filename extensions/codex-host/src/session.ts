@@ -673,6 +673,7 @@ export class Session implements HarnessSession {
       let kind: HarnessErrorCode = 'nativeFailure'
       let message = '任务未完成，请检查模型连接和项目诊断。'
       if (code === -32005) message = '当前会话没有可恢复的任务。'
+      else if (code === -32006) message = '无法读取任务草稿。本次未启动任务，原草稿未被覆盖。'
       else if (code === -32800) message = '本轮请求超时。'
       else if (reason === 'Interrupted model stream')
         message = '模型连接中断，未执行不完整的工具调用。'
