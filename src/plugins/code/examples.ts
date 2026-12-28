@@ -417,6 +417,7 @@ export function examples(ctx: Context, getProject: () => Project, verify: boolea
       const paths = edited.get(signal) ?? new Set<string>()
       for (const file of files) paths.add(file)
       edited.set(signal, paths)
+      ctx.emit('code/edited', signal, paths.size)
     },
     rememberCandidate(signal: AbortSignal, candidate: Candidate) {
       candidates.set(signal, { candidate, sampled: false })
@@ -453,6 +454,7 @@ export function examples(ctx: Context, getProject: () => Project, verify: boolea
         'code/probe',
         { passed: result.passed, recheck: false, ...(result.observation && { observation: true }) },
         signal,
+        verify ? result.versions.size : undefined,
       )
       const text = result.observation
         ? 'Inferred only, no assertion checked.\n' + result.detail

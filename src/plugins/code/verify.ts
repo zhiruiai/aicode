@@ -341,11 +341,10 @@ export function verifyEdits(
     // The index still holds the pre-edit files. A failed write never triggers the compiler.
     const state: Pending = states.get(signal) ?? { files: new Set() }
     if (!state.resumed) state.before ??= getProject().service.getProgram()
-    if (renamed) {
-      renames.delete(signal)
-      for (const file of renamed) state.files.add(file)
-    } else if (name) state.files.add(name)
-    checks.changed(signal, state.files)
+    if (renamed) renames.delete(signal)
+    const changed = renamed || [name!]
+    for (const file of changed) state.files.add(file)
+    checks.changed(signal, changed)
     state.last = result
     cases?.markChanged(signal)
     states.set(signal, state)

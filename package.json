@@ -36,6 +36,7 @@
     "eval": "node bench/eval.ts",
     "compare": "node bench/compare.ts",
     "compare:paired": "node bench/paired.ts",
+    "rsi": "node bench/rsi.ts",
     "lint": "eslint src test bench scripts && prettier --check src test bench scripts",
     "format": "prettier --write src test bench scripts",
     "prepack": "npm run build",

@@ -17,9 +17,11 @@ declare module 'cordis' {
   interface Events {
     'code/cases'(result: TypeCaseReport, signal: AbortSignal): void
     'code/check'(errors: readonly string[], signal: AbortSignal): void
+    'code/edited'(signal: AbortSignal, files: number): void
     'code/probe'(
       result: { passed: boolean; recheck: boolean; observation?: true; cached?: true },
       signal: AbortSignal,
+      loadedFiles?: number,
     ): void
     'code/alternative'(outcome: AlternativeResult, signal: AbortSignal): void
     'code/renamed'(paths: readonly string[], signal: AbortSignal): void

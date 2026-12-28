@@ -54,6 +54,7 @@ export async function execute(
   agent: Agent,
   opts: ReferenceOptions,
   stats?: ReturnType<typeof metrics>,
+  plugins?: readonly local.Plugin[],
 ) {
   if (agent === 'pi') return pi(opts)
   if (agent === 'freehand' || agent === 'dsh') {
@@ -83,6 +84,7 @@ export async function execute(
     maxOutput,
     checkCode: !opts.svg,
     focus,
+    plugins,
     ...(map && { repoMap: true }),
     async approveFile(change) {
       if (opts.svg) return svgName.test(change.path.replace(/^\.\//, ''))
@@ -146,7 +148,13 @@ async function snapshot(root: string, files: Task['files']): Promise<Snapshot> {
   return captured
 }
 
-export async function trial(agent: Agent, task: Task, target: Target, send?: typeof fetch) {
+export async function trial(
+  agent: Agent,
+  task: Task,
+  target: Target,
+  send?: typeof fetch,
+  plugins?: readonly local.Plugin[],
+) {
   await using dir = await mkdtempDisposable(join(tmpdir(), 'aicode-compare-'))
   const root = join(dir.path, 'project')
   const home = join(dir.path, 'home')
@@ -180,7 +188,7 @@ export async function trial(agent: Agent, task: Task, target: Target, send?: typ
   }, task.repoMap)
   let failure: unknown
   try {
-    completed = await execute(agent, opts, observations)
+    completed = await execute(agent, opts, observations, plugins)
   } catch (error) {
     if (!service.stats.requests) throw error
     failure = error
