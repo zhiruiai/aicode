@@ -231,12 +231,14 @@ function observe(
   const start = unit.statements.length - uses.length
   for (const issue of service.getSemanticDiagnostics(file)) {
     const pos = issue.start ?? 0
+    if (pos <= owner.end) return
     const index = uses.findIndex((_, i) => {
       const node = unit.statements[start + i]!
       return node.pos <= pos && pos < node.end
     })
-    if (index < 0) return
-    invalid.add(index)
+    // A bad hypothetical comparison does not invalidate independent samples.
+    if (index < 0) comparison = undefined
+    else invalid.add(index)
   }
   const rows = uses.flatMap(({ label, skipNever }, i) => {
     if (invalid.has(i)) return []

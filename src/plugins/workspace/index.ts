@@ -77,7 +77,7 @@ export function workspaceTools(
     defineTool({
       name: 'write',
       description:
-        'Create a complete UTF-8 file and parents. No overwrite. Split large work into usable files.',
+        'New UTF-8 file and parents. Use edit for existing files. Split large work into usable files.',
       access: 'write',
       schema: z.strictObject({ path, content: z.string() }),
       async run({ path, content }, { signal }) {
@@ -88,7 +88,7 @@ export function workspaceTools(
     defineTool({
       name: 'edit',
       description:
-        'Unique exact {path,old,new}. Batch disjoint changes as {path,edits:[{old,new}]}. whole:true + new needs a full read, attachment or version hash.',
+        'Unique exact {path,old,new} or disjoint {path,edits:[{old,new}]}. Replace with {path,whole:true,new} after full read, attachment or version.',
       access: 'write',
       schema: edit,
       async run(args, { signal }) {

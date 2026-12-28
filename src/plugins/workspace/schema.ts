@@ -2,8 +2,8 @@ import { z } from 'zod'
 
 // Keep safe-integer validation local. The JS integer ceiling isn't a file limit.
 const line = z.int().min(1).meta({ maximum: undefined })
-// This input guard isn't a filesystem limit. Keep it out of every path schema.
-export const path = z.string().min(1).max(2048).meta({ maxLength: undefined })
+// Input guards, not filesystem limits. Enforce locally on every path.
+export const path = z.string().min(1).max(2048).meta({ minLength: undefined, maxLength: undefined })
 export const limit = z.int().min(1).max(300).optional()
 export const listing = z.strictObject({
   path: path.optional(),

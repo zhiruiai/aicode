@@ -37,48 +37,8 @@ function concreteReference(
 
 type DeclarationHint = (type: TS.TypeNode) => string
 
-// TS2344 usually reports only "false does not satisfy true". Expand the two
-// arguments of the injected helper, never guess at a project's own semantics.
-function mismatch(
-  ts: typeof TS,
-  program: TS.Program,
-  issue: TS.Diagnostic,
-  length: number,
-  locate?: DeclarationHint,
-) {
-  if (issue.code !== 2344 || !issue.file || issue.start === undefined) return ''
-  const checker = program.getTypeChecker()
-  const start = issue.start
-  const unit = issue.file
-  const injected = (alias: TS.TypeAliasDeclaration | undefined, name: string) =>
-    alias?.name.text === name && alias.getSourceFile() === unit && alias.getStart() >= length
-  function visit(node: TS.Node): string | undefined {
-    if (node.pos > start || start >= node.end) return
-    if (
-      !(ts.isTypeReferenceNode(node) || ts.isParenthesizedTypeNode(node)) ||
-      node.getStart() !== start
-    )
-      return ts.forEachChild(node, visit)
-    if (
-      !ts.isTypeReferenceNode(node.parent) ||
-      !injected(referencedAlias(ts, checker, node.parent), 'AICodeExpect')
-    )
-      return
-    const ref = concreteReference(ts, checker, unit, node)
-    if (!injected(ref?.alias, 'AICodeEqual') || ref?.type.typeArguments?.length !== 2) return
-    const [actual, expected] = ref.type.typeArguments.map((arg) =>
-      clip(
-        checker.typeToString(checker.getTypeFromTypeNode(arg), arg, ts.TypeFormatFlags.InTypeAlias),
-        220,
-      ),
-    )
-    if (actual === expected) return
-    const location = locate?.(ref.type.typeArguments[0]!) ?? ''
-    return ' | actual: ' + actual + ' | expected: ' + expected + location
-  }
-  return visit(unit) ?? ''
-}
-
+// TS2344 often reports only "false does not satisfy true". Show the two
+// operands, but assign roles only for the helpers we supplied.
 export function describeIssue(
   ts: typeof TS,
   program: TS.Program,
@@ -87,9 +47,39 @@ export function describeIssue(
   expression?: string,
   locate?: DeclarationHint,
 ) {
-  const difference = mismatch(ts, program, issue, length, locate)
-  if (!difference) return clip(diagnosticText(ts, issue), 300)
-  return (expression ? clip(expression, 160) : 'TS' + issue.code) + difference
+  const diagnostic = () => clip(diagnosticText(ts, issue), 300)
+  if (issue.code !== 2344 || !issue.file || issue.start === undefined) return diagnostic()
+  const checker = program.getTypeChecker()
+  const start = issue.start
+  const unit = issue.file
+  const injected = (alias: TS.TypeAliasDeclaration, name: string) =>
+    alias.name.text === name && alias.getStart() >= length
+  function visit(node: TS.Node): string | undefined {
+    if (node.pos > start || start >= node.end) return
+    if (
+      !(ts.isTypeReferenceNode(node) || ts.isParenthesizedTypeNode(node)) ||
+      node.getStart() !== start
+    )
+      return ts.forEachChild(node, visit)
+    if (!ts.isTypeReferenceNode(node.parent)) return
+    const assertion = referencedAlias(ts, checker, node.parent)
+    if (assertion?.getSourceFile() !== unit) return
+    const ref = concreteReference(ts, checker, unit, node)
+    if (ref?.alias.getSourceFile() !== unit || ref.type.typeArguments?.length !== 2) return
+    const [actual, expected] = ref.type.typeArguments.map((arg) =>
+      clip(
+        checker.typeToString(checker.getTypeFromTypeNode(arg), arg, ts.TypeFormatFlags.InTypeAlias),
+        220,
+      ),
+    )
+    if (actual === expected) return
+    if (!injected(assertion, 'AICodeExpect') || !injected(ref.alias, 'AICodeEqual'))
+      return `${diagnostic()} | ${clip(ref.alias.name.text, 60)}<${actual}, ${expected}>`
+    const location = locate?.(ref.type.typeArguments[0]!) ?? ''
+    const label = expression ? clip(expression, 160) : 'TS' + issue.code
+    return `${label} | actual: ${actual} | expected: ${expected}${location}`
+  }
+  return visit(unit) ?? diagnostic()
 }
 
 // Only follow assertions actually used in the example. A bare declaration
