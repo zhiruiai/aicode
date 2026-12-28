@@ -11,7 +11,7 @@ import type { Plugin } from '../core/index.ts'
 import { clip, positive, estimate, toolArgs } from '../shared.ts'
 export { estimate } from '../shared.ts'
 import type { Outcome } from './tools.ts'
-import { minSharedOutput, olderReads, retainedReads } from './context-reads.ts'
+import { minSharedOutput, olderReads, retainedReads, transientReads } from './context-reads.ts'
 
 export interface Exchange {
   prompt: string
@@ -183,11 +183,13 @@ function transaction(
   ])
 }
 
-export function outputReference(id: string, ordinal: number) {
+export function outputReference(id: string, ordinal: number, output = '') {
   const encoded = JSON.stringify(id)
   // Even doubly escaped, the label and ordinal fit below minSharedOutput.
   const label = Buffer.byteLength(encoded) <= 48 ? encoded + ' ' : ''
-  return 'Same visible output as ' + label + '(#' + ordinal + ')'
+  // The Messages adapter also uses this prefix to classify failed calls.
+  const prefix = output.startsWith('Error: ') ? 'Error: ' : ''
+  return prefix + 'Same visible output as ' + label + '(#' + ordinal + ')'
 }
 
 type Round = ReturnType<typeof round> & { reads?: ReturnType<typeof retainedReads> }
@@ -211,7 +213,10 @@ function visible(blocks: readonly Round[]) {
           const owner = references.get(message.content)
           const replacement =
             revisions?.get(message) ??
-            (owner && { ...message, content: outputReference(owner.id, owner.ordinal) })
+            (owner && {
+              ...message,
+              content: outputReference(owner.id, owner.ordinal, message.content),
+            })
           if (replacement) {
             messages.push(replacement)
             changed = true
@@ -311,7 +316,12 @@ export function contextWindow(capacity = 32000): Plugin {
             })
             if (fitting.length) attach(fitting)
           }
-          type Block = Round & { facts: string[]; correction?: boolean; step?: number }
+          type Block = Round & {
+            facts: string[]
+            correction?: boolean
+            step?: number
+            transient?: boolean
+          }
           let rounds: Block[] = []
           let projected: ReturnType<typeof visible> | undefined
           const render = () => (projected ??= visible(rounds))
@@ -338,6 +348,12 @@ export function contextWindow(capacity = 32000): Plugin {
             used += block.tokens
             trim(limit)
           }
+          function drop(index: number) {
+            const block = rounds.splice(index, 1)[0]!
+            projected = undefined
+            used -= block.tokens
+            if (block.facts.length) evicted = evicted.concat(block.facts).slice(-24)
+          }
           function trim(target: number, keep?: ReadonlySet<Block>, afterDrop?: () => number) {
             // Raw size is a cheap upper bound. Charge repeated data only once
             // before deciding which evidence actually needs to leave the window.
@@ -347,10 +363,7 @@ export function contextWindow(capacity = 32000): Plugin {
               const index = rounds.findIndex((item) => !item.correction && !keep?.has(item))
               if (index < 0 && keep) return
               if (index < 0) throw new RangeError('Insufficient context capacity')
-              const oldest = rounds.splice(index, 1)[0]!
-              projected = undefined
-              used -= oldest.tokens
-              if (oldest.facts.length) evicted = evicted.concat(oldest.facts).slice(-24)
+              drop(index)
               if (afterDrop) target = afterDrop()
             }
           }
@@ -391,7 +404,12 @@ export function contextWindow(capacity = 32000): Plugin {
                 // Bound repeated input without losing the current working state.
                 // Only actual budget pressure can evict the protected batches.
                 const target = limit / 8
-                if ((budget.input ?? 0) >= limit / 2 && used > target) {
+                const replaying = (budget.input ?? 0) >= limit / 2
+                // Keep the latest experiment, stopping at any other work or correction.
+                if (replaying && rounds.at(-1)?.transient) {
+                  while (rounds.at(-2)?.transient) drop(-2)
+                }
+                if (replaying && used > target) {
                   const batches = rounds.filter((b) => !b.correction)
                   const keep = new Set(batches.slice(-2))
                   const evidence = batches.findLast((b) => b.reads?.length || b.facts.length)
@@ -462,10 +480,13 @@ export function contextWindow(capacity = 32000): Plugin {
                   sources.length &&
                   sources.every((s) => s.requestedFiles === sources.length && s.current?.()) &&
                   tools.some((tool) => tool.name === 'edit')
-                )
-                  hint(
-                    '\n[Harness: Files already read. Consider edge cases. If sufficient for the requested change, apply the minimal patch directly.]',
-                  )
+                ) {
+                  const action =
+                    sources.length > 1
+                      ? 'If ready, batch independent edits in one response.'
+                      : 'If sufficient for the requested change, apply the minimal patch directly.'
+                  hint(`\n[Harness: Files already read. Consider edge cases. ${action}]`)
+                }
                 if (budget.steps === 2 || tokens >= limit * 0.8 || budget.remaining < tokens * 2) {
                   const left =
                     budget.steps === 2
@@ -516,6 +537,7 @@ export function contextWindow(capacity = 32000): Plugin {
                 rounds = rounds.filter(
                   (block) => block.correction || (block.step && keep.has(block.step)),
                 )
+                for (const block of rounds) block.transient = false
                 evicted = []
                 used =
                   schemaTokens +
@@ -544,6 +566,13 @@ export function contextWindow(capacity = 32000): Plugin {
                 step,
                 facts: facts(reply, results),
                 reads: retainedReads(results, next.messages),
+                transient: results.every(
+                  (r) =>
+                    r.ok &&
+                    r.access === 'read' &&
+                    !r.transformed &&
+                    transientReads.get(r) === r.content,
+                ),
               })
             },
           }

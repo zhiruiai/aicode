@@ -97,19 +97,35 @@ function evaluate(runs: Sample[][]) {
 
 type Evaluation = ReturnType<typeof evaluate>
 
-function decision(before: Evaluation, after: Evaluation, stage: 'train' | 'held-out') {
-  const delta = after.scores.map((n, i) => n - before.scores[i]!)
-  if (delta.some((n) => n < 0)) return 'regression'
-  if (!after.passed || (stage === 'train' && after.passed === before.passed)) return 'no-gain'
-  if (stage === 'train' && delta.filter((n) => n > 0).length < 2) return 'too-narrow'
+function costIssue(before: Evaluation, after: Evaluation) {
+  if (!after.passed) return 'no-gain'
   if (before.ms === null || after.ms === null) return 'unmeasured'
   // Count failed attempts too. A zero-pass baseline has no comparable unit cost.
   if (after.tokens * before.passed > before.tokens * after.passed) return 'more-tokens'
   if (after.ms * before.passed > before.ms * after.passed) return 'slower'
-  if (stage === 'train') return 'accept'
   if (after.passed === before.passed && after.tokens === before.tokens && after.ms === before.ms)
     return 'no-gain'
-  return 'review'
+  return undefined
+}
+
+function decision(before: Evaluation, after: Evaluation, stage: 'train' | 'held-out') {
+  const delta = after.scores.map((n, i) => n - before.scores[i]!)
+  if (delta.some((n) => n < 0)) return 'regression'
+  if (stage === 'train' && after.passed === before.passed) return 'no-gain'
+  if (stage === 'train' && delta.filter((n) => n > 0).length < 2) return 'too-narrow'
+  const issue = costIssue(before, after)
+  if (issue) return issue
+  const verdict = stage === 'train' ? 'accept' : 'review'
+  if (!before.passed) return verdict
+  // Reuse matched task/repeat pairs. One unusually costly run must not decide promotion.
+  for (const [task, samples] of before.runs.entries()) {
+    for (const index of samples.keys()) {
+      const omit = (e: Evaluation) =>
+        evaluate(e.runs.map((row, i) => (i === task ? row.toSpliced(index, 1) : row)))
+      if (costIssue(omit(before), omit(after))) return 'unstable-cost'
+    }
+  }
+  return verdict
 }
 
 async function propose(
@@ -143,7 +159,7 @@ async function propose(
       'omit may hide write (create only), list or search. Tasks allow editing existing files only. Keep tools needed across files.',
       'prompt is one line of general advice for both solving and revising, at most 480 characters. No solutions, task identifiers or code.',
       'Three runs per task, 12 requests per run. ! marks a tool error. Isolated probes loaded no workspace files.',
-      'Improve passes on at least two tasks without losing any on others. Neither tokens per pass nor ms per pass may rise. Count failed runs too. Avoid rejected policies.',
+      'Improve passes on at least two tasks without losing any on others. Neither tokens per pass nor ms per pass may rise, even with one run pair omitted. Count failed runs too. Avoid rejected policies.',
       JSON.stringify({ policy, training: training.runs, decisions }),
     ].join('\n')
     const result = await app.agent

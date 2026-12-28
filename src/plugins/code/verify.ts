@@ -3,7 +3,8 @@ import { setImmediate } from 'node:timers/promises'
 import type { Context } from 'cordis'
 import type TS from 'typescript'
 import type { ToolCall } from '../../contracts.ts'
-import { clip } from '../../shared.ts'
+import { clip, toolArgs } from '../../shared.ts'
+import { transientReads } from '../context-reads.ts'
 import { emptyRoot } from '../workspace/scan.ts'
 import type { Outcome } from '../tools.ts'
 import { isPage, pageDiagnostics, previewAdvice } from './page.ts'
@@ -333,6 +334,8 @@ export function verifyEdits(
   })
   ctx.on('tool/end', (call, result, signal) => {
     if (!signal) return
+    if (call.name === 'code' && result.ok && toolArgs(call)?.op === 'probe')
+      transientReads.set(result, result.content)
     const name = paths.get(call)
     const renamed = call.name === 'rename' && renames.get(signal)
     if (!renamed && (!name || !result.ok || result.access !== 'write')) return

@@ -3,6 +3,9 @@ import type { Outcome } from './tools.ts'
 
 export const minSharedOutput = 160
 
+// A verification plugin may append a durable receipt after the read finishes.
+export const transientReads = new WeakMap<Outcome, string>()
+
 interface Read {
   file: string
   version: string
