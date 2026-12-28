@@ -331,23 +331,24 @@ export function project(
     const priority = new Set(focus?.file ? [focus.file] : [])
     for (const name of [...contracts.keys(), ...(modified ?? []), ...related]) priority.add(name)
     const paths = new Map<string, string>()
-    let skipped = false
-    let skippedLink = false
-    async function locate(name: string) {
-      if (!name.startsWith(base) || !isSource(name)) return
-      const file = await resolvePath(root, display(name), signal).catch(() => undefined)
+    async function locate(names: string[]) {
+      const resolved = await Promise.all(
+        names.map((name) => {
+          if (!name.startsWith(base) || !isSource(name)) return
+          return resolvePath(root, display(name), signal).catch(() => undefined)
+        }),
+      )
       signal.throwIfAborted()
-      if (file) paths.set(name, file)
+      // Preserve resolver order when competing for the file and byte budgets.
+      for (const [i, file] of resolved.entries()) if (file) paths.set(names[i]!, file)
     }
     // Edited files share the same path checks and byte budget, but get first
     // claim on the index even if they are deep in a large source tree.
-    for (const name of priority) {
-      if (paths.size >= ceiling) {
-        skipped = true
-        break
-      }
-      await locate(name)
-    }
+    const initial = [...priority]
+    while (initial.length && paths.size < ceiling)
+      await locate(initial.splice(0, Math.min(readBatch, ceiling - paths.size)))
+    let skipped = initial.length > 0
+    let skippedLink = false
     // In a verification scan, keep just the names beyond the semantic cap.
     // A later re-export may be in any directory visited by the bounded walk.
     const roots = focus ? [] : [...paths.keys()]
@@ -445,8 +446,8 @@ export function project(
           for (const target of result.targets) enqueue(target)
         }
         while (missing.length && roots.length < maxFiles) {
-          const names = missing.splice(0, 16)
-          await Promise.all(names.map(locate))
+          const names = missing.splice(0, readBatch)
+          await locate(names)
           for (const name of names) if (paths.has(name)) enqueue(name)
         }
       }

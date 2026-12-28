@@ -456,15 +456,16 @@ export function examples(ctx: Context, getProject: () => Project, verify: boolea
         : result.passed
           ? ('TypeScript probe passed. ' + result.detail).trimEnd()
           : result.detail
-      const scope = !result.versions.size
-        ? '\nIsolated example only. No workspace file was checked or changed. Verify the real API via a ./ import.'
-        : ''
+      // Keep the scope visible even if a long diagnostic is clipped.
+      const scope = result.versions.size
+        ? ''
+        : 'Isolated example. No workspace file was checked or changed. Use ./ imports to check saved code.\n'
       const review = advice(signal, result)
       const reuse =
         !review && result.reusable ? '\nReuse this result for unchanged inputs only.' : ''
       return (
-        clip(text, 23000) +
         scope +
+        clip(text, 23000) +
         review +
         reuse +
         (workspace && p.partial ? '\n[partial index]' : '')
