@@ -468,7 +468,10 @@ export function examples(ctx: Context, getProject: () => Project, verify: boolea
       // Keep the scope visible even if a long diagnostic is clipped.
       const scope = result.versions.size
         ? ''
-        : 'Isolated example. No workspace file was checked or changed. Use ./ imports to check saved code.\n'
+        : 'Isolated example. No workspace file was checked or changed. ' +
+          (result.passed && !result.observation && ctx.tools.has('edit')
+            ? 'For requested changes, edit the file and verify with ./ imports.\n'
+            : 'Use ./ imports to check saved code.\n')
       const review = advice(signal, result)
       const reuse =
         !review && result.reusable ? '\nReuse this result for unchanged inputs only.' : ''

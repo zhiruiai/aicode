@@ -681,15 +681,17 @@ export class Session implements HarnessSession {
         kind = 'unavailable'
         message = '未能连接到模型服务，请检查网络、代理和模型地址。'
       } else if (reason === 'Empty model response') {
-        const completed = this.#active?.items.filter(
-          ({ item, outcome }) =>
-            item.type === 'toolExecution' &&
-            item.toolName.startsWith('aicode.') &&
-            outcome.status === 'succeeded',
-        ).length
-        message = completed
-          ? `模型未返回最终答复。本轮已有 ${completed} 次工具调用成功，重试前请核对执行结果。`
-          : '模型没有返回正文或工具调用。'
+        let completed = 0
+        let writes = 0
+        for (const { item, outcome } of this.#active?.items ?? []) {
+          if (item.type !== 'toolExecution' || outcome.status !== 'succeeded') continue
+          if (item.toolName.startsWith('aicode.')) completed++
+          if (['aicode.write', 'aicode.edit', 'aicode.rename'].includes(item.toolName)) writes++
+        }
+        message = '模型未返回最终答复。'
+        if (writes) message += `本轮文件写入或重命名成功 ${writes} 次，请先核对改动。`
+        else if (completed)
+          message += `本轮有 ${completed} 次工具调用成功，未确认文件写入。请核对执行结果。`
       } else if (reason.startsWith('TypeScript contract changed or unavailable'))
         message = 'TypeScript 接口约定已更改或不可用，请恢复原接口。'
       else if (reason.startsWith('Project verification failed.'))

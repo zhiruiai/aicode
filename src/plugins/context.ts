@@ -397,17 +397,14 @@ export function contextWindow(capacity = 32000): Plugin {
               add({ ...correction, facts: [], correction: true })
             },
             snapshot(hints = [], finalAnswerOnly = false, budget) {
-              // Leave room for the next tool result and answer. Keep the newest
-              // transaction intact, including any evidence needed to edit safely.
-              if (budget && !finalAnswerOnly && rounds.length > 1) {
-                const share = Math.floor(budget.remaining / Math.min(3, budget.steps))
-                // Bound repeated input without losing the current working state.
-                // Only actual budget pressure can evict the protected batches.
+              if (budget && rounds.length > 1) {
+                // Once two working sets have been billed, prefer recent evidence
+                // over replaying older exploration, including on the last request.
                 const target = limit / 8
-                const replaying = (budget.input ?? 0) >= limit / 2
-                // Keep the latest experiment, stopping at any other work or correction.
-                if (replaying && rounds.at(-1)?.transient) {
-                  while (rounds.at(-2)?.transient) drop(-2)
+                const replaying = (budget.input ?? 0) >= 2 * target
+                if (rounds.at(-1)?.transient && rounds.at(-2)?.transient) {
+                  const index = replaying ? -2 : -3
+                  while (rounds.at(index)?.transient) drop(index)
                 }
                 if (replaying && used > target) {
                   const batches = rounds.filter((b) => !b.correction)
@@ -416,7 +413,8 @@ export function contextWindow(capacity = 32000): Plugin {
                   if (evidence) keep.add(evidence)
                   trim(target, keep)
                 }
-                if (used > share) {
+                const share = Math.floor(budget.remaining / Math.min(3, budget.steps))
+                if (!finalAnswerOnly && used > share) {
                   const latest = rounds.findLast((block) => !block.correction)
                   const floor = schemaTokens + pinned.tokens + corrections + (latest?.tokens ?? 0)
                   trim(Math.max(share, floor))
