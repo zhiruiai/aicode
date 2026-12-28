@@ -109,6 +109,8 @@ AICode 实现了 [Agent Client Protocol v1](https://agentclientprotocol.com/prot
 
 同时开启 `--tasks` 和 `--acp-history` 后，`session/load`、`session/resume` 以及被取消或超限的提示可通过 `_meta["aicode/taskDraft"]` 返回 `true`。请求出错时检查 `error.data["aicode/taskDraft"]`。加载只读取状态，不会继续执行。
 
+同一位置的可选字段 `aicode/taskProgress` 提供该草稿的累计进度。`writes` 和 `commands` 分别统计已返回成功的写操作次数和命令次数，同一文件可能写入多次。`done` 和 `total` 表示计划进度，`uncertain` 统计需要核实副作用的操作。可选的 `check` 表示上次项目验收通过（`passed`）、失败（`failed`）或需要复查（`interrupted`）。缺少该字段时不能推断已通过。摘要不包含原任务、路径或命令输出。恢复后仍需核对当前工作区。
+
 在同一会话发送 `/resume-task`，也可以追加要求，例如 `/resume-task 只检查已改的文件`。每个会话只保留一份草稿，发送新的普通任务会替换它。没有可恢复的草稿时返回 `-32005`。原来的图片或音频需要重附。恢复时先核对待确认的文件和外部操作，尤其是命令与 MCP 的副作用。手动核对快照时给 `--history`、`--recover` 或 `--undo` 加上 `--acp-history`，并指定原工作区及会话。
 
 对于仍有草稿的会话，单独的一段纯文本“继续”“继续吧”“继续上次任务”、`continue` 或 `resume` 也可恢复。没有草稿时，这些文字仍作为普通消息处理。带有额外要求或附件时请使用显式的 `/resume-task`。

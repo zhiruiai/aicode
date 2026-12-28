@@ -124,6 +124,11 @@ function assertions(
     return ts.forEachChild(node, checksEdit) ?? false
   }
   function touchesEdit(node: TS.Node): boolean {
+    // A local alias such as Output = F<42> can be the asserted operand.
+    if (ts.isTypeReferenceNode(node) && !node.typeArguments) {
+      const target = concreteReference(ts, checker, unit, node)
+      if (target && edited?.has(target.alias.getSourceFile().fileName)) return true
+    }
     if (ts.isIdentifier(node)) {
       const symbol = checker.getSymbolAtLocation(node)
       if (symbol && symbol.flags & ts.SymbolFlags.Alias) {

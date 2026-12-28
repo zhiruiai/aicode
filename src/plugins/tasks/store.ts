@@ -134,6 +134,7 @@ export function drafts(ctx: Context, root: string, temporary: boolean, taskNotes
     if (!taskNotes) clearNotes(data)
     if (!ctx.get('memory')) delete data.trace
     const { paths, commands, writes, uncertain, pending, total, done, candidate, checkpoint } = data
+    const unconfirmed = uncertain + Number(!!pending)
     const header =
       [
         marker + String(row.run).split(':')[0],
@@ -158,9 +159,9 @@ export function drafts(ctx: Context, root: string, temporary: boolean, taskNotes
           : '',
         paths.length ? '已记录路径（数据） ' + JSON.stringify(paths) : '',
         data.incomplete ? '路径只记录了部分文件，请确认完整改动范围。' : '',
-        uncertain || pending
+        unconfirmed
           ? '未确认操作 ' +
-            (uncertain + Number(!!pending)) +
+            unconfirmed +
             ' 次，请先核查副作用。' +
             (candidate ? ' 涉及 ' + JSON.stringify(candidate) : '')
           : '',
@@ -173,7 +174,19 @@ export function drafts(ctx: Context, root: string, temporary: boolean, taskNotes
       ]
         .filter(Boolean)
         .join('\n') + '\n'
-    return { data, header }
+    return {
+      data,
+      header,
+      // Only counters and the last verifier status may leave the journal via ACP.
+      progress: {
+        writes,
+        commands,
+        done,
+        total,
+        uncertain: unconfirmed,
+        check: pending ? 'interrupted' : data.check,
+      },
+    }
   }
   function claim(session: string, prompt: string, attachments: boolean) {
     const { identity, key, revision, row } = current(session)
@@ -237,11 +250,11 @@ export function drafts(ctx: Context, root: string, temporary: boolean, taskNotes
       }
       return found
     },
-    draft(session: string) {
+    interrupted(session: string) {
       const { row } = current(session)
       if (!row || running(String(row.run))) return
-      const prior = read(row)
-      return prior.header + prior.data.prompt
+      const { data, header, progress } = read(row)
+      return { prompt: header + data.prompt, progress }
     },
     open(session: string, prompt: string, attachments: boolean) {
       // Serialize only the ownership check and write. No lock is held over

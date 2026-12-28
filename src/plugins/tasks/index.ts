@@ -31,6 +31,7 @@ declare module 'cordis' {
   interface Context {
     tasks: {
       firstTurnDrafts(): ReadonlyMap<string, () => boolean>
+      interrupted: ReturnType<typeof drafts>['interrupted']
       draft(session: string): string | undefined
       resuming(signal: AbortSignal): Promise<readonly string[]>
       resumeCheck(signal: AbortSignal, verifier?: string): 'run' | 'reuse' | undefined
@@ -88,7 +89,8 @@ export function taskJournal(root: string, temporary = false, taskNotes = false):
       }
       ctx.provide('tasks', {
         firstTurnDrafts: journal.firstTurnDrafts,
-        draft: journal.draft,
+        interrupted: journal.interrupted,
+        draft: (session) => journal.interrupted(session)?.prompt,
         needsStageCheck(signal, verifier) {
           const task = active.get(signal)
           return !!(

@@ -40,13 +40,36 @@ import { project, replay, totals, turnRef, type Update } from './transcript.js'
 
 export const harnessId = harnessIdSchema.parse('aicode')
 
-function recoveryHint(data: unknown) {
-  return data &&
-    typeof data === 'object' &&
-    'aicode/taskDraft' in data &&
-    data['aicode/taskDraft'] === true
-    ? ' 发送“继续”恢复草稿，或用 /resume-task 追加要求。'
-    : ''
+function draftProgress(value: unknown) {
+  if (!value || typeof value !== 'object') return ''
+  const { writes, commands, done, total, uncertain, check } = value as Record<string, unknown>
+  if (
+    ![writes, commands, done, total, uncertain].every(
+      (n) => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0,
+    )
+  )
+    return ''
+  if (!writes && !commands && !total && !uncertain && !check) return ''
+  const parts = [`草稿累计写入成功 ${writes} 次`]
+  if (commands) parts.push(`命令成功 ${commands} 次`)
+  if (total) parts.push(`计划进度 ${done}/${total}`)
+  if (uncertain) parts.push(`${uncertain} 次操作待核实`)
+  if (check === 'passed' || check === 'failed')
+    parts.push(check === 'passed' ? '上次项目验收通过' : '上次项目验收失败')
+  else if (check === 'interrupted') parts.push('项目验收需复查')
+  return parts.join('，') + '。'
+}
+
+function recoveryHint(data: unknown, fallback = '') {
+  if (
+    !data ||
+    typeof data !== 'object' ||
+    !('aicode/taskDraft' in data) ||
+    data['aicode/taskDraft'] !== true
+  )
+    return fallback
+  const progress = 'aicode/taskProgress' in data && draftProgress(data['aicode/taskProgress'])
+  return (progress || fallback) + ' 发送“继续”恢复草稿，或用 /resume-task 追加要求。'
 }
 
 function stopMessage(reason: string, meta?: Record<string, unknown> | null) {
@@ -672,6 +695,7 @@ export class Session implements HarnessSession {
       const denied = http === '401' || http === '403'
       let kind: HarnessErrorCode = 'nativeFailure'
       let message = '任务未完成，请检查模型连接和项目诊断。'
+      let fallback = ''
       if (code === -32005) message = '当前会话没有可恢复的任务。'
       else if (code === -32006) message = '无法读取任务草稿。本次未启动任务，原草稿未被覆盖。'
       else if (code === -32800) message = '本轮请求超时。'
@@ -689,9 +713,9 @@ export class Session implements HarnessSession {
           if (['aicode.write', 'aicode.edit', 'aicode.rename'].includes(item.toolName)) writes++
         }
         message = '模型未返回最终答复。'
-        if (writes) message += `本轮文件写入或重命名成功 ${writes} 次，请先核对改动。`
+        if (writes) fallback = `本轮文件写入或重命名成功 ${writes} 次，请先核对改动。`
         else if (completed)
-          message += `本轮有 ${completed} 次工具调用成功，未确认文件写入。请核对执行结果。`
+          fallback = `本轮有 ${completed} 次工具调用成功，未确认文件写入。请核对执行结果。`
       } else if (reason.startsWith('TypeScript contract changed or unavailable'))
         message = 'TypeScript 接口约定已更改或不可用，请恢复原接口。'
       else if (reason.startsWith('Project verification failed.'))
@@ -710,7 +734,7 @@ export class Session implements HarnessSession {
       }
       this.#finish({
         status: 'failed',
-        error: failure(kind, message + recoveryHint(data)).error,
+        error: failure(kind, message + recoveryHint(data, fallback)).error,
       })
     }
   }

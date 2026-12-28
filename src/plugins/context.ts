@@ -73,6 +73,7 @@ const answerInstructions = instructions.replace(
   toolAdvice,
   'Final answer only. Report the outcome now.',
 )
+const answerRequest = '[Harness: Answer the request now in the requested format. No tool calls.]'
 
 const checkpointNote = z.strictObject({ note: z.string().trim().min(1).max(2000) })
 const checkpointSpec = {
@@ -409,9 +410,16 @@ export function contextWindow(capacity = 32000): Plugin {
                   const index = replaying ? -2 : -3
                   while (rounds.at(index)?.transient) drop(index)
                 }
-                if (replaying && used > target) {
+                if (replaying) {
                   const batches = rounds.filter((b) => !b.correction)
                   const keep = new Set(batches.slice(-2))
+                  // A pre-change experiment is not evidence about the current workspace.
+                  // Keep the last two batches intact even across a write or command.
+                  const change = rounds.findLastIndex((b) => b.changed)
+                  for (let i = change - 1; i >= 0; i--) {
+                    const block = rounds[i]!
+                    if (block.transient && !keep.has(block)) drop(i)
+                  }
                   // A failed call can follow a full read without superseding it.
                   const evidence =
                     batches.findLast((b) => b.reads?.length || b.changed) ??
@@ -478,6 +486,18 @@ export function contextWindow(capacity = 32000): Plugin {
                 tokens += cost
               }
               hints.forEach(hint)
+              // End a long tool chain with a text request, separate from untrusted results.
+              if (
+                finalAnswerOnly &&
+                messages.at(-1)?.role === 'tool' &&
+                (rounds.at(-1)?.step ?? 0) > 1
+              ) {
+                const close = round([{ role: 'user', content: answerRequest }])
+                if (tokens + close.tokens <= room) {
+                  messages.push(...close.messages)
+                  tokens += close.tokens
+                }
+              }
               if (budget && !finalAnswerOnly && budget.remaining > tokens + 128) {
                 if (
                   !body.messages.length &&

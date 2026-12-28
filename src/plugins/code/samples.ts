@@ -183,6 +183,24 @@ export function samples(p: Project, program: TS.Program, alias: TS.TypeAliasDecl
     }),
   })
 
+  const checker = program.getTypeChecker()
+  const [left, right] = params.slice(0, 2).map(({ constraint }) => {
+    const type = constraint && checker.getTypeFromTypeNode(constraint)
+    return type && checker.isArrayType(type) ? type.getNumberIndexType() : undefined
+  })
+  // Only accepted instantiations reach the review.
+  if (
+    left &&
+    checker.isTupleType(left) &&
+    left.getProperty('1') &&
+    !left.getProperty('2') &&
+    params.slice(1).every((p) => p.default)
+  )
+    return group(
+      ['[]', '[["a", 1], [2, true], ["a", 3]]', 'readonly [readonly ["a", 1], readonly ["a", 3]]'],
+      'Check repeated entries and mutability. Intersections can differ from flat objects under exact equality.',
+    )
+
   const projection =
     ts.isConditionalTypeNode(alias.type) && ts.isMappedTypeNode(alias.type.trueType)
       ? alias.type.trueType
@@ -223,11 +241,6 @@ export function samples(p: Project, program: TS.Program, alias: TS.TypeAliasDecl
     )
   }
 
-  const checker = program.getTypeChecker()
-  const [left, right] = params.slice(0, 2).map(({ constraint }) => {
-    const type = constraint && checker.getTypeFromTypeNode(constraint)
-    return type && checker.isArrayType(type) ? type.getNumberIndexType() : undefined
-  })
   const selection = right && keyList(ts, checker, alias, right)
   if (selection) return group(selection.inputs, selection.note)
 
@@ -236,6 +249,14 @@ export function samples(p: Project, program: TS.Program, alias: TS.TypeAliasDecl
   if (!!left === !!right) return
   const pair = (list: string, element: string) =>
     left ? list + ', ' + element : element + ', ' + list
+  const bound = (left ? key : params[0]!).constraint
+  if (bound && checker.getTypeFromTypeNode(bound).flags & ts.TypeFlags.Number) {
+    const list = '[[1], [2, [3]]]'
+    const inputs = ['0', '1', '2'].map((n) => pair(list, n))
+    inputs.push(pair('readonly [never, 1 | 2, readonly [3]]', '1'), pair('[1, 2]', '1'))
+    if (left && key.default) inputs.push(list)
+    return group(inputs, 'A naked conditional distributes over unions and drops never.')
+  }
   return group(
     [
       pair('[1, 2]', '2'),

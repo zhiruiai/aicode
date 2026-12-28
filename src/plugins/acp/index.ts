@@ -222,14 +222,18 @@ export function acp({
     // journal rechecks ownership and revision when a user submits the draft.
     function draft(sessionId: string) {
       try {
-        return ctx.get('tasks')?.draft(sessionId)
+        return ctx.get('tasks')?.interrupted(sessionId)
       } catch {
         // Loading history can omit a damaged draft. Resuming must not overwrite it.
         return null
       }
     }
-    const withDraft = (sessionId: string, metadata?: object) =>
-      draft(sessionId) ? { ...metadata, 'aicode/taskDraft': true } : metadata
+    function withDraft(sessionId: string, metadata?: object) {
+      const record = draft(sessionId)
+      return record
+        ? { ...metadata, 'aicode/taskDraft': true, 'aicode/taskProgress': record.progress }
+        : metadata
+    }
     function configOptions({ grants, model }: Session) {
       const options = model?.options() ?? []
       if (grants)
@@ -541,7 +545,7 @@ export function acp({
             return rpcError(id, -32006, 'Cannot read interrupted task in this session')
           if (resume && !prior) return rpcError(id, -32005, 'No interrupted task in this session')
           const extra = resume && task.slice('/resume-task'.length).trimStart()
-          if (prior) task = extra ? prior + '\n\n' + extra : prior
+          if (prior) task = extra ? prior.prompt + '\n\n' + extra : prior.prompt
         }
         try {
           validateImages(images)
