@@ -318,6 +318,7 @@ export function contextWindow(capacity = 32000): Plugin {
           }
           type Block = Round & {
             facts: string[]
+            changed?: boolean
             correction?: boolean
             step?: number
             transient?: boolean
@@ -360,7 +361,9 @@ export function contextWindow(capacity = 32000): Plugin {
             const excess = () => schemaTokens + pinned.tokens + render().tokens - target
             if (!keep && used > target) reclaim(excess())
             while (used > target && excess() > 0) {
-              const index = rounds.findIndex((item) => !item.correction && !keep?.has(item))
+              // Spend temporary checks before displacing file contents or a repair.
+              let index = keep ? rounds.findIndex((b) => b.transient && !keep.has(b)) : -1
+              if (index < 0) index = rounds.findIndex((b) => !b.correction && !keep?.has(b))
               if (index < 0 && keep) return
               if (index < 0) throw new RangeError('Insufficient context capacity')
               drop(index)
@@ -409,7 +412,10 @@ export function contextWindow(capacity = 32000): Plugin {
                 if (replaying && used > target) {
                   const batches = rounds.filter((b) => !b.correction)
                   const keep = new Set(batches.slice(-2))
-                  const evidence = batches.findLast((b) => b.reads?.length || b.facts.length)
+                  // A failed call can follow a full read without superseding it.
+                  const evidence =
+                    batches.findLast((b) => b.reads?.length || b.changed) ??
+                    batches.findLast((b) => b.facts.length)
                   if (evidence) keep.add(evidence)
                   trim(target, keep)
                 }
@@ -563,6 +569,7 @@ export function contextWindow(capacity = 32000): Plugin {
                 ...next,
                 step,
                 facts: facts(reply, results),
+                changed: results.some((r) => r.ok && (r.access === 'write' || r.access === 'exec')),
                 reads: retainedReads(results, next.messages),
                 transient: results.every(
                   (r) =>

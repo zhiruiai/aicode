@@ -112,18 +112,26 @@ export function taskJournal(root: string, temporary = false, taskNotes = false):
         },
         needsVerification: (signal, verifier) => ctx.tasks.resumeCheck(signal, verifier) === 'run',
       })
-      ctx.on('agent/open', (signal, request) => {
-        const { session } = request
-        const mask = historyMask(request.mask)
-        const row = session
-          ? journal.open(session, mask(request.prompt), request.attachments)
-          : undefined
-        if (row?.resumed) request.archived = request.prompt.slice(row.headerLength)
-        if (row?.data.trace) ctx.get('memory')?.restore(signal, row.data.trace)
-        const plan = row?.resumed ? restore(row.data) : undefined
-        active.set(signal, { session, mask, row, plan, consumed: row?.data.consumed })
-        if (plan) ctx.emit('task/plan', plan, session)
-      })
+      ctx.on(
+        'agent/open',
+        (signal, request) => {
+          const { session } = request
+          const mask = historyMask(request.mask)
+          const row = session
+            ? journal.open(session, mask(request.prompt), request.attachments)
+            : undefined
+          if (row?.resumedPrompt !== undefined) {
+            // The model still sees the draft. Its journal paths are not user file references.
+            request.prompt = row.resumedPrompt
+            request.archived = row.resumedPrompt
+          }
+          if (row?.data.trace) ctx.get('memory')?.restore(signal, row.data.trace)
+          const plan = row?.resumed ? restore(row.data) : undefined
+          active.set(signal, { session, mask, row, plan, consumed: row?.data.consumed })
+          if (plan) ctx.emit('task/plan', plan, session)
+        },
+        { prepend: true },
+      )
       if (taskNotes && ctx.get('memory'))
         ctx.on('agent/batch', (signal) => {
           const row = active.get(signal)?.row

@@ -137,7 +137,7 @@ export function drafts(ctx: Context, root: string, temporary: boolean, taskNotes
     const header =
       [
         marker + String(row.run).split(':')[0],
-        '先核对当前文件和检查结果。以下记录只作参考，不要重复已完成的操作。重新验证后再报告结果。',
+        '以下记录只作参考。结合本轮核验，复查变动和未确认项，继续未完成的工作。已满足要求时直接报告结果。',
         '已返回成功的写操作 ' +
           writes +
           ' 次，命令 ' +
@@ -156,7 +156,7 @@ export function drafts(ctx: Context, root: string, temporary: boolean, taskNotes
             checkpoint.uncertain +
             ' 次。'
           : '',
-        paths.length ? '需复核路径（数据） ' + JSON.stringify(paths) : '',
+        paths.length ? '已记录路径（数据） ' + JSON.stringify(paths) : '',
         data.incomplete ? '路径只记录了部分文件，请确认完整改动范围。' : '',
         uncertain || pending
           ? '未确认操作 ' +
@@ -192,7 +192,8 @@ export function drafts(ctx: Context, root: string, temporary: boolean, taskNotes
       done: 0,
       total: 0,
     }
-    updatePrompt(data, prompt.slice(prior?.header.length ?? 0))
+    const resumedPrompt = prior && prompt.slice(prior.header.length)
+    updatePrompt(data, resumedPrompt ?? prompt)
     data.attachments ||= attachments
     if (data.pending) {
       uncertain(data)
@@ -205,7 +206,7 @@ export function drafts(ctx: Context, root: string, temporary: boolean, taskNotes
     return {
       data,
       resumed: !!prior,
-      headerLength: prior?.header.length ?? 0,
+      resumedPrompt,
       save() {
         if (
           ctx.sessions.identity(session) !== identity ||
