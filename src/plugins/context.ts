@@ -593,8 +593,7 @@ export function contextWindow(capacity = 32000): Plugin {
                 reads: retainedReads(results, next.messages),
                 transient: results.every(
                   (r) =>
-                    r.ok &&
-                    r.access === 'read' &&
+                    (r.access === 'read' || (!r.ok && !r.access)) &&
                     !r.transformed &&
                     transientReads.get(r) === r.content,
                 ),

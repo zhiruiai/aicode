@@ -44,8 +44,7 @@ export function confirmVersion(
   rewrite?: { intact: NonNullable<Read['edit']>; numberedRows(): string[] },
 ) {
   const output = result.content
-  if (!rewrite && output.length < minSharedOutput) return
-  // Only materialize rows when comparing versions. Rewrites have no header.
+  // Short files still provide edit evidence. Apply size thresholds only when folding rows.
   let rows: string[] | undefined
   confirmed.set(result, {
     file,
@@ -125,7 +124,8 @@ export function olderReads(blocks: readonly Block[]) {
     if (!block.reads?.length) continue
     for (const previous of block.reads) {
       const current = latest.get(previous.file)
-      if (current && !previous.edit) pairs.set(previous, current)
+      if (current && !previous.edit && previous.output.length >= minSharedOutput)
+        pairs.set(previous, current)
     }
     // Leave all reads in the most recent batch intact.
     for (let j = block.reads.length - 1; j >= 0; j--) {

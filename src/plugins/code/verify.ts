@@ -334,7 +334,8 @@ export function verifyEdits(
   })
   ctx.on('tool/end', (call, result, signal) => {
     if (!signal) return
-    if (call.name === 'code' && result.ok && toolArgs(call)?.op === 'probe')
+    // A rejected experiment can be superseded too. Its failure stays in the outcome summary.
+    if (call.name === 'code' && toolArgs(call)?.op === 'probe')
       transientReads.set(result, result.content)
     const name = paths.get(call)
     const renamed = call.name === 'rename' && renames.get(signal)

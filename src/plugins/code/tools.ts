@@ -165,7 +165,7 @@ export async function registerTools(
   { repoMap, checking, testFirst }: { repoMap: boolean; checking: boolean; testFirst: boolean },
 ) {
   const { getProject } = workspace
-  if (repoMap) registerMap(ctx, getProject())
+  if (repoMap) registerMap(ctx, getProject)
   const checks = examples(ctx, getProject, checking)
   if (checking) {
     const { verifyEdits } = await import('./verify.ts')

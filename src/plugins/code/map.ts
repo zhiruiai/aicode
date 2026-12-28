@@ -291,7 +291,7 @@ function identifiers(prompt: string) {
     .slice(0, 200)
 }
 
-export function registerMap(ctx: Context, p: Project) {
+export function registerMap(ctx: Context, getProject: () => Project) {
   const pending = new WeakMap<AbortSignal, { query: string; mask: (text: string) => string }>()
   ctx.on('agent/open', (signal, { prompt, mask, attachments }) => {
     if (attachments || namedSources(prompt).size || ctx.window.limit < 6000) return
@@ -306,6 +306,7 @@ export function registerMap(ctx: Context, p: Project) {
     pending.delete(signal)
     if (!task || !initial) return
     try {
+      const p = getProject()
       await p.focus(signal, { query: task.query })
       signal.throwIfAborted()
       const text = repositoryMap(p, signal, {
