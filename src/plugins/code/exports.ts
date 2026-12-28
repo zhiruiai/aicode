@@ -30,7 +30,7 @@ function request(prompt: string, sourceName: (path: string) => string) {
   if (!/(?:\b(?:re-?)?exports?\b|\bentry[- ]?point\b|导出|入口)/i.test(prompt)) return
   const paths = [...namedSources(prompt)].sort((a, b) => b.length - a.length)
   if (paths.length < 2) return
-  let text = prompt.replace(/[`'"#]/g, '')
+  let text = prompt.replaceAll('\\', '/').replace(/[`'"#]/g, '')
   paths.forEach((path, i) => {
     text = text.replaceAll(path, '#' + i)
   })

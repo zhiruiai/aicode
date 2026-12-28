@@ -10,10 +10,10 @@ interface Read {
   lines(): string[]
   edit?: (messages: readonly Message[], index: number) => boolean
 }
-type Retained = Read & { message: Message; intact?: (view?: readonly Message[]) => boolean }
+type Retained = Read & { message: Message; intact: (view?: readonly Message[]) => boolean }
 
-// Plugins may redact assistant arguments after a snapshot is rendered.
-// Never restore bytes they hid or keep a pointer to a removed edit.
+// A plugin may redact either the referenced read or the edit after rendering.
+// Never restore hidden bytes or keep a pointer to a missing version.
 const references = new WeakMap<
   Message,
   { label: string; intact: (view: readonly Message[]) => boolean }
@@ -61,27 +61,23 @@ export function retainedReads(results: readonly Outcome[], messages: readonly Me
     if (!read || !result.ok || message?.role !== 'tool' || message.content !== result.content)
       continue
     const edit = read.edit
-    if (!edit) {
-      if (message.content === read.output) reads.push({ ...read, message })
-      continue
-    }
     // Edit receipts may have TS diagnostics appended. Keep all of them.
     const output = message.content
-    if (output !== read.output && !output.startsWith(read.output + '\n')) continue
+    if (output !== read.output && !(edit && output.startsWith(read.output + '\n'))) continue
     const assistant = messages[0]!
     reads.push({
       ...read,
       output,
       message,
       intact: (view) => {
-        if (!view) return edit(messages, index)
+        if (!view) return !edit || edit(messages, index)
         const start = view.indexOf(assistant)
         if (start < 0) return false
-        const visible = view.slice(start, start + index + 2)
-        const receipt = visible[index + 1]
+        const receipt = view[start + index + 1]
         return (
-          !!receipt &&
-          edit(visible, index) &&
+          receipt?.role === 'tool' &&
+          receipt.id === message.id &&
+          (!edit || edit(view.slice(start, start + index + 2), index)) &&
           (receipt.content === output || receipt.content.startsWith(output + '\n'))
         )
       },
@@ -93,6 +89,25 @@ export function retainedReads(results: readonly Outcome[], messages: readonly Me
 interface Block {
   messages: readonly Message[]
   reads?: readonly Retained[]
+}
+
+// An insertion or deletion can shift the entire unchanged tail. Compare
+// numbered rows without their prefixes, leaving row zero (the header) alone.
+function shiftedTail(old: string[], lines: string[]) {
+  const offset = lines.length - old.length
+  if (!offset) return
+  const body = (line: string) => line.slice(line.indexOf(':') + 1)
+  let start = old.length
+  let saved = 0
+  for (let i = start - 1; i > 0 && i + offset > 0; i--) {
+    const row = old[i]!
+    if (body(row) !== body(lines[i + offset]!)) break
+    if (row !== lines[i]) saved += row.length + 1
+    start = i
+  }
+  if (!saved) return
+  const range = `, except ${start}-${old.length - 1} match ${start + offset}-${lines.length - 1}`
+  return saved > range.length ? { start, range } : undefined
 }
 
 // Keep the original header and every differing numbered line. Always refer
@@ -128,19 +143,21 @@ export function olderReads(blocks: readonly Block[]) {
     if (
       unique.get(previous.output) !== previous.message ||
       unique.get(current.output) !== current.message ||
-      current.intact?.() === false
+      !current.intact()
     )
       continue
+    const old = previous.lines()
     const lines = current.lines()
-    const kept = previous.lines().filter((line, n) => !n || line !== lines[n])
+    const tail = shiftedTail(old, lines)
+    const kept = old.filter((line, n) => !n || ((!tail || n < tail.start) && line !== lines[n]))
     const target = current.edit ? 'edit.new ' : ''
-    const label = '[Omitted lines match ' + target + current.version + ' by line number]'
+    const label = `[Omitted lines match ${target}${current.version} by line number${tail?.range ?? ''}]`
     kept.splice(1, 0, label)
     const text = kept.join('\n')
     // Replacing whole lines with one ASCII label saves at least as many JSON bytes.
     if (previous.output.length - text.length >= minSharedOutput / 2) {
       const message = { ...previous.message, content: text }
-      if (current.intact) references.set(message, { label, intact: current.intact })
+      references.set(message, { label, intact: current.intact })
       changes.set(previous.message, message)
     }
   }

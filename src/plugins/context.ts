@@ -21,6 +21,8 @@ export interface ContextSource {
   /** A transient source is included on the first request only. */
   transient?: true
   text: string
+  /** More names than attached files means discovery is incomplete. */
+  requestedFiles?: number
   /** Only workspace snapshots carry a live version check. */
   current?(): boolean
 }
@@ -300,6 +302,7 @@ export function contextWindow(capacity = 32000): Plugin {
             let room = Math.floor((limit - used) / 2) - 32
             let auto = Math.floor(limit / 5) - 32
             const fitting = initial.filter(({ text, transient, current }) => {
+              if (!transient && current?.() === false) return false
               const cost = estimate(JSON.stringify(text)) + 2
               if (cost > room || ((transient || current) && cost > auto)) return false
               room -= cost
@@ -335,7 +338,7 @@ export function contextWindow(capacity = 32000): Plugin {
             used += block.tokens
             trim(limit)
           }
-          function trim(target: number, keep?: ReadonlySet<Block>) {
+          function trim(target: number, keep?: ReadonlySet<Block>, afterDrop?: () => number) {
             // Raw size is a cheap upper bound. Charge repeated data only once
             // before deciding which evidence actually needs to leave the window.
             const excess = () => schemaTokens + pinned.tokens + render().tokens - target
@@ -348,6 +351,7 @@ export function contextWindow(capacity = 32000): Plugin {
               projected = undefined
               used -= oldest.tokens
               if (oldest.facts.length) evicted = evicted.concat(oldest.facts).slice(-24)
+              if (afterDrop) target = afterDrop()
             }
           }
           return {
@@ -400,25 +404,37 @@ export function contextWindow(capacity = 32000): Plugin {
                   trim(Math.max(share, floor))
                 }
               }
-              const body = render()
-              const messages = pinned.messages.concat(body.messages)
-              let tokens = schemaTokens + pinned.tokens + body.tokens
+              const room =
+                budget && finalAnswerOnly ? Math.min(limit, budget.remaining - 128) : limit
               let available = tools
-              if (finalAnswerOnly && tools.length) {
-                // Keep the protocol and only schemas needed for replay. Replace
-                // guidance with a shorter line even when no optional hint fits.
+              let saved = 0
+              // Dropping a transaction can also remove the last use of a schema.
+              function replayLimit() {
                 const called = new Set<string>()
-                for (const m of body.messages)
+                for (const m of render().messages)
                   if (m.role === 'assistant') for (const call of m.calls) called.add(call.name)
                 available = tools.filter((tool) => called.has(tool.name))
+                saved = definitions - estimate(available)
+                return room + saved
+              }
+              const target = finalAnswerOnly && tools.length ? replayLimit() : room
+              const excess = schemaTokens + pinned.tokens + render().tokens - target
+              if (finalAnswerOnly && excess > 0) {
+                const latest = rounds.findLast((block) => !block.correction)
+                reclaim(excess)
+                trim(target, new Set(latest ? [latest] : []), replayLimit)
+              }
+              const body = render()
+              const messages = pinned.messages.concat(body.messages)
+              let tokens = schemaTokens + pinned.tokens + body.tokens - saved
+              if (finalAnswerOnly && tools.length) {
                 messages[0] = {
                   ...system,
                   content: system.content.replace(instructions, answerInstructions),
                 }
               }
-              if (available !== tools) tokens += estimate(available) - definitions
               if (evicted.length) {
-                const note = reminder(evicted, Math.min(256, limit - tokens))
+                const note = reminder(evicted, Math.min(256, room - tokens))
                 if (note) {
                   messages[1] = { role: 'user', content: messages[1]!.content + note }
                   tokens += estimate(note)
@@ -434,7 +450,7 @@ export function contextWindow(capacity = 32000): Plugin {
               // Optional per-request guidance never mutates a retained transaction.
               function hint(text: string) {
                 const cost = estimate(text)
-                if (tokens + cost > limit) return
+                if (tokens + cost > room) return
                 const last = messages.at(-1)!
                 messages[messages.length - 1] = { ...last, content: last.content + text }
                 tokens += cost
@@ -443,7 +459,8 @@ export function contextWindow(capacity = 32000): Plugin {
               if (budget && !finalAnswerOnly && budget.remaining > tokens + 128) {
                 if (
                   !body.messages.length &&
-                  sources.some((s) => !s.transient && s.current) &&
+                  sources.length &&
+                  sources.every((s) => s.requestedFiles === sources.length && s.current?.()) &&
                   tools.some((tool) => tool.name === 'edit')
                 )
                   hint(

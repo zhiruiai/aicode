@@ -251,6 +251,9 @@ function inspect(
         p.ts.isImportDeclaration(s) ||
         p.ts.isExportDeclaration(s) ||
         p.ts.isInterfaceDeclaration(s) ||
+        (p.ts.isVariableStatement(s) &&
+          s.modifiers?.some((m) => m.kind === p.ts.SyntaxKind.DeclareKeyword) &&
+          s.declarationList.declarations.every((d) => !d.initializer)) ||
         p.ts.isTypeAliasDeclaration(s) ||
         p.ts.isEmptyStatement(s),
     ) &&

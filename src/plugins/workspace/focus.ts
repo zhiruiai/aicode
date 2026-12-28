@@ -4,14 +4,14 @@ import type { visibleVersions } from './versions.ts'
 
 const maxAttachments = 4
 const named =
-  /(?:^|[\s\x60'"(,，：、])(?:\.\/)?((?:[\w-]+\/)*[\w-][\w.-]*\.(?:[cm]?[tj]sx?|(html|s?css|vue|svelte)))(?=$|[\s\x60'",):;，。：、；]|\.(?:\s|$))/g
+  /(?:^|[\s\x60'"(,，：、])(?:\.\/)?((?:[\w-]+\/)*[\w-][\w.-]*\.(?:[cm]?[tj]sx?|(html|s?css|vue|svelte)))(?=$|[\s\x60'",):;，。：、；？！]|[.?!](?:\s|$))/g
 
-export function namedSources(prompt: string, includeWeb = false) {
+export function namedSources(prompt: string, includeWeb = false, limit = maxAttachments) {
   const paths = new Set<string>()
-  for (const match of prompt.matchAll(named)) {
+  for (const match of prompt.replaceAll('\\', '/').matchAll(named)) {
     if (!includeWeb && match[2]) continue
     if (match[1]!.length <= 256) paths.add(match[1]!)
-    if (paths.size === maxAttachments) break
+    if (paths.size === limit) break
   }
   return paths
 }
@@ -26,7 +26,8 @@ export function focusFiles(
   const pending = new WeakMap<AbortSignal, { paths: Set<string>; mask: (text: string) => string }>()
   ctx.on('agent/open', (signal, { prompt, mask, attachments }) => {
     if (attachments || ctx.window.limit < 6000) return
-    const paths = namedSources(prompt, true)
+    // Look one name ahead to detect a partial set without reading extra files.
+    const paths = namedSources(prompt, true, maxAttachments + 1)
     if (paths.size) pending.set(signal, { paths, mask })
   })
   ctx.on('agent/start', async (signal, _notes, _, initial) => {
@@ -36,7 +37,7 @@ export function focusFiles(
     if (!ctx.tools.has('read')) return
     let bytes = 0
     const sources = await Promise.all(
-      Array.from(task.paths, async (path) => {
+      [...task.paths].slice(0, maxAttachments).map(async (path) => {
         try {
           const file = await resolvePath(root, path, signal)
           return { path, file, revision: await snapshot(file, signal, 4096) }
@@ -51,7 +52,11 @@ export function focusFiles(
       const { path, file, revision } = source
       const output = path + ' · version ' + revision.version + '\n' + revision.content
       if (bytes + revision.stat.size > 8192 || task.mask(output) !== output) continue
-      initial.push({ text: output, current: versions.prime(signal, file, revision, output) })
+      initial.push({
+        text: output,
+        requestedFiles: task.paths.size,
+        current: versions.prime(signal, file, revision, output),
+      })
       bytes += revision.stat.size
     }
   })

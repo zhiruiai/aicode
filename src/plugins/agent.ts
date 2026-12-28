@@ -233,7 +233,7 @@ async function loop(
       meter.remaining <= request.tokens + 512
     ) {
       finalAnswerOnly = true
-      request = view.snapshot([], true)
+      request = view.snapshot(hints, true, budget)
     }
     if (finalAnswerOnly) await ctx.parallel('agent/settle', signal, 'answer')
     // A checkpoint or an evicted batch can remove the only visible failure report.
@@ -286,7 +286,7 @@ async function loop(
           maxTokens,
           onText(text) {
             if (!text || blocked || signal.aborted) return
-            streamed = true
+            streamed ||= !!text.trim()
             emit({ type: 'text', text })
           },
         },
@@ -330,7 +330,7 @@ async function loop(
       !finalAnswerOnly &&
       previous &&
       !blocked &&
-      meter.remaining > tokens
+      meter.remaining > 0
     ) {
       emptyAt = step
       const update = correction()
