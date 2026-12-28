@@ -12,18 +12,20 @@ import {
   type RsiRevision,
 } from '../src/index.ts'
 import { broker, type Target } from './compare/broker.ts'
+import { exercises } from './compare/exercises.ts'
 import { trial } from './compare/trial.ts'
 import { utilities } from './compare/utilities.ts'
-import { projects, type Task } from './eval/cases.ts'
+import { projects as test, type Task } from './eval/cases.ts'
 import { limit, limitedFetch } from './eval/runner.ts'
 
 // The split and grader are fixed by the runner. The model sees only anonymized train traces.
-const train = ['bounded-flatten', 'entry-record', 'required-keys'].map((name) =>
-  utilities.find((t) => t.name === name)!,
+const train = ['bounded-flatten', 'path-params', 'domain-ids'].map((name) =>
+  [...utilities, ...exercises].find((t) => t.name === name)!,
 )
-const test = projects
+if (new Set([...train, ...test].map((t) => t.name)).size !== train.length + test.length)
+  throw Error('Duplicate RSI task')
 const repeats = 3
-const initial: RsiRevision = { focus: true, progress: false, prompt: '' }
+const initial = rsiRevision.parse({ focus: true, progress: false, prompt: '' })
 const log = (entry: object) => console.log(JSON.stringify(entry))
 
 async function attempt(task: Task, policy: RsiRevision, target: Target, send: typeof fetch) {
@@ -60,12 +62,15 @@ async function attempt(task: Task, policy: RsiRevision, target: Target, send: ty
     status: r.status,
     stop: r.incomplete,
     firstEdit: r.firstEdit,
+    files: Object.keys(task.files).length,
+    focused: r.focusedFiles,
     changed: r.changed,
     steps,
     isolated,
     probes: (r.probes ?? 0) - (r.rechecks ?? 0),
     requests: r.requests,
     tokens: r.input + r.output,
+    ms: r.ms,
   }
 }
 
@@ -76,24 +81,36 @@ function evaluate(runs: Sample[][]) {
   const passed = scores.reduce((a, b) => a + b)
   const samples = runs.flat()
   const tokens = samples.reduce((n, r) => n + r.tokens, 0)
+  const ms = samples.every((r) => Number.isFinite(r.ms))
+    ? samples.reduce((n, r) => n + r.ms, 0)
+    : null
   return {
     scores,
     passed,
     requests: samples.reduce((n, r) => n + r.requests, 0),
     tokens,
     tokensPerPass: passed ? tokens / passed : null,
+    ms,
+    msPerPass: passed && ms !== null ? ms / passed : null,
     runs,
   }
 }
 
-type Evaluation = Awaited<ReturnType<typeof evaluate>>
+type Evaluation = ReturnType<typeof evaluate>
 
-function decision(before: Evaluation, after: Evaluation) {
-  if (after.scores.some((n, i) => before.scores[i] === repeats && n <= repeats / 3))
-    return 'regression'
-  if (after.passed <= before.passed) return 'no-gain'
-  if (after.scores.filter((n, i) => n > before.scores[i]!).length < 2) return 'too-narrow'
-  return 'accept'
+function decision(before: Evaluation, after: Evaluation, stage: 'train' | 'held-out') {
+  const delta = after.scores.map((n, i) => n - before.scores[i]!)
+  if (delta.some((n) => n < 0)) return 'regression'
+  if (!after.passed || (stage === 'train' && after.passed === before.passed)) return 'no-gain'
+  if (stage === 'train' && delta.filter((n) => n > 0).length < 2) return 'too-narrow'
+  if (before.ms === null || after.ms === null) return 'unmeasured'
+  // Count failed attempts too. A zero-pass baseline has no comparable unit cost.
+  if (after.tokens * before.passed > before.tokens * after.passed) return 'more-tokens'
+  if (after.ms * before.passed > before.ms * after.passed) return 'slower'
+  if (stage === 'train') return 'accept'
+  if (after.passed === before.passed && after.tokens === before.tokens && after.ms === before.ms)
+    return 'no-gain'
+  return 'review'
 }
 
 async function propose(
@@ -122,11 +139,12 @@ async function propose(
   })
   try {
     const request = [
-      'Revise your own coding workflow. Reply with exactly {"focus":true,"progress":false,"prompt":"your advice"} using your chosen booleans and string. No other keys or prose.',
-      'focus preloads named files. progress shows edit and in-memory probe counts after repeated probes.',
+      'Revise your coding workflow. Reply only with JSON like {"focus":true,"progress":false,"omit":[],"prompt":"your advice"}.',
+      'focus preloads named files (focused count). progress shows edit and probe counts after repeated probes.',
+      'omit may hide write (create only), list or search. Tasks allow editing existing files only. Keep tools needed across files.',
       'prompt is one line of general advice for both solving and revising, at most 480 characters. No solutions, task identifiers or code.',
-      'Increase independently graded successes across tasks, then minimize tokens. Each task has three runs, 12 requests per run. ! marks a tool error. Isolated probes loaded no workspace files.',
-      'The next policy must improve at least two tasks, increase total passes and never drop a perfect task below 2/3. Avoid rejected policies.',
+      'Three runs per task, 12 requests per run. ! marks a tool error. Isolated probes loaded no workspace files.',
+      'Improve passes on at least two tasks without losing any on others. Neither tokens per pass nor ms per pass may rise. Count failed runs too. Avoid rejected policies.',
       JSON.stringify({ policy, training: training.runs, decisions }),
     ].join('\n')
     const result = await app.agent
@@ -171,7 +189,7 @@ async function run(target: Target, generations: number, budget: ReturnType<typeo
           for (const j of order) {
             const sample = await attempt(task, policies[j]!, target, budget.fetch)
             runs[j]![i]!.push(sample)
-            log({ stage: 'usage', requests: sample.requests, tokens: sample.tokens })
+            log({ stage: 'usage', requests: sample.requests, tokens: sample.tokens, ms: sample.ms })
           }
         }
       }),
@@ -192,10 +210,10 @@ async function run(target: Target, generations: number, budget: ReturnType<typeo
     const candidate = await propose(target, budget.fetch, policy, training, decisions)
     const key = JSON.stringify(candidate)
     const next = candidate && !seen.has(key) ? (await score(train, candidate))[0] : undefined
-    const verdict = next ? decision(training, next) : candidate ? 'duplicate' : 'invalid'
+    const verdict = next ? decision(training, next, 'train') : candidate ? 'duplicate' : 'invalid'
     const entry = { generation, candidate, verdict }
     log({ stage: 'train', ...entry, training: next })
-    decisions.push({ ...entry, scores: next?.scores, tokens: next?.tokens })
+    decisions.push({ ...entry, scores: next?.scores, tokens: next?.tokens, ms: next?.ms })
     if (next) seen.add(key)
     if (candidate && next && verdict === 'accept') {
       policy = candidate
@@ -204,15 +222,19 @@ async function run(target: Target, generations: number, budget: ReturnType<typeo
   }
   // No proposal, policy change or training decision after this point.
   log({ stage: 'frozen', policy, requests: budget.count })
-  const held = await score(test, ...(policy === initial ? [initial] : [initial, policy]))
+  if (policy === initial) {
+    log({ stage: 'held-out', verdict: 'unchanged', liftPP: null, requests: budget.count })
+    return
+  }
+  const held = await score(test, initial, policy)
   const before = held[0]!
-  const after = held[1] ?? before
+  const after = held[1]!
   const liftPP = (100 * (after.passed - before.passed)) / (test.length * repeats)
   log({
     stage: 'held-out',
+    verdict: decision(before, after, 'held-out'),
     before,
-    after: held[1],
-    reused: after === before,
+    after,
     liftPP,
     requests: budget.count,
   })

@@ -1,24 +1,34 @@
 import { z } from 'zod'
 import type { Plugin } from '../core/index.ts'
 
-// The model cannot supply executable code, tool permissions, a model or a budget.
+// A revision can narrow the tool set, never grant access or change budgets.
 export const rsiRevision = z.strictObject({
   focus: z.boolean(),
   progress: z.boolean(),
+  omit: z
+    .array(z.enum(['write', 'list', 'search']))
+    .max(3)
+    .default([])
+    .transform((names) => [...new Set(names)].sort()),
   prompt: z
     .string()
     .trim()
     .max(480)
     .regex(/^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]*$/u),
 })
-export type RsiRevision = z.output<typeof rsiRevision>
+export type RsiRevision = z.input<typeof rsiRevision>
 
 /** Apply a reviewed revision explicitly. Progress requires TS/JS checking (checkCode). */
 export function rsiOptions(input: RsiRevision) {
-  const { focus, progress, prompt } = rsiRevision.parse(input)
+  const { focus, progress, prompt, omit } = rsiRevision.parse(input)
+  if (!prompt && !progress && !omit.length) return { focus, plugins: [] }
   const plugin: Plugin = {
     name: 'rsi',
     apply(ctx) {
+      if (omit.length) {
+        const hidden = new Set<string>(omit)
+        ctx.on('tool/deny', ({ name }) => (hidden.has(name) ? true : undefined))
+      }
       if (prompt)
         ctx.on('prompt/extend', (notes) => {
           notes.push(
@@ -55,5 +65,5 @@ export function rsiOptions(input: RsiRevision) {
       ctx.on('agent/finish', clear)
     },
   }
-  return { focus, plugins: prompt || progress ? [plugin] : [] }
+  return { focus, plugins: [plugin] }
 }
