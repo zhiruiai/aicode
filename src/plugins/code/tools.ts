@@ -3,8 +3,8 @@ import { z } from 'zod'
 import { defineTool } from '../../contracts.ts'
 import { clip } from '../../shared.ts'
 import { filePosition } from '../workspace/schema.ts'
-import { diagnosticText, display, positionOf, type CodeWorkspace, type Project } from './project.ts'
-import { examples } from './examples.ts'
+import { display, positionOf, type CodeWorkspace, type Project } from './project.ts'
+import { describeIssue, examples } from './examples.ts'
 import { isPage, pageDiagnostics } from './page.ts'
 import { previewRename, registerRename } from './rename.ts'
 import { retrieve } from './retrieve.ts'
@@ -152,7 +152,8 @@ function* answers(p: Project, args: z.output<typeof schema>, file?: string) {
           ...service.getSyntacticDiagnostics(name),
           ...service.getSemanticDiagnostics(name),
         ]
-        for (const issue of issues) yield at(name, issue.start ?? 0, diagnosticText(ts, issue))
+        for (const issue of issues)
+          yield at(name, issue.start ?? 0, describeIssue(ts, program, issue))
       }
     }
   }
@@ -176,8 +177,8 @@ export async function registerTools(
     access: 'read',
     schema,
     description:
-      (checking ? 'Edits report new TS/JS errors and recheck relevant assertions. ' : 'TS/JS. ') +
-      'probe(source): group TS checks in memory. Import ./ files. Assert type T=AICodeExpect<AICodeEqual<A,B>>. query expands an alias. diagnostics(path) includes HTML scripts/assets. map(query/path), retrieve(query), impact(path). Symbols: path,line,column (1-based). rename preview: query=new name.',
+      (checking ? 'Edits report new TS/JS errors and rerun relevant checks. ' : 'TS/JS. ') +
+      'probe(source): batch TS checks in memory. Import ./ files. type T=AICodeExpect<AICodeEqual<A,B>>; put // @ts-expect-error above invalid inputs. query expands alias. diagnostics(path) covers HTML scripts/assets. map(query/path), retrieve(query), impact(path). line,column 1-based. rename preview: query=new name.',
     async run(args, { signal }) {
       if (args.op === 'probe') {
         if (!args.source || args.path || args.line || args.column)

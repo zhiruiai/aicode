@@ -9,10 +9,9 @@ import type { Outcome } from '../tools.ts'
 import { isPage, pageDiagnostics, previewAdvice } from './page.ts'
 import type { typeCases } from './cases.ts'
 import { entryReview } from './exports.ts'
-import type { examples } from './examples.ts'
+import { describeIssue, type examples } from './examples.ts'
 import { typeReview } from './probe.ts'
 import {
-  diagnosticText,
   display,
   isSource,
   newDiagnostics,
@@ -161,7 +160,7 @@ async function compare(
       let known: ReturnType<typeof resolvedBindings> | undefined
       return issues.filter((d) => {
         // Incomplete declarations can hide an array constraint or a paired type.
-        if (d.code === 2370 || d.code === 2574 || d.code === 2749) return p.complete && !missing
+        if ([2321, 2370, 2574, 2749].includes(d.code)) return p.complete && !missing
         if (localErrors.has(d.code)) return !(missing && (d.code === 2339 || d.code === 2551))
         // TS can replace "no exported member" with a spelling suggestion
         // or a named/default import hint. Require an indexed local module.
@@ -192,7 +191,7 @@ async function compare(
     // file, leaving space for problems in other files in the same batch.
     const added = newDiagnostics(p.ts, before, after)
     for (const error of added) {
-      const key = diagnosticText(p.ts, error)
+      const key = describeIssue(p.ts, current, error)
       if (contract) state.contractFailure = true
       const at = source.getLineAndCharacterOfPosition(error.start ?? 0)
       const starts = source.getLineStarts()

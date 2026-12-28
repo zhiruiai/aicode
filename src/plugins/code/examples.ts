@@ -41,19 +41,21 @@ type DeclarationHint = (type: TS.TypeNode) => string
 // operands, but assign roles only for the helpers we supplied.
 export function describeIssue(
   ts: typeof TS,
-  program: TS.Program,
+  program: TS.Program | undefined,
   issue: TS.Diagnostic,
-  length: number,
+  length?: number,
   expression?: string,
   locate?: DeclarationHint,
 ) {
-  const diagnostic = () => clip(diagnosticText(ts, issue), 300)
-  if (issue.code !== 2344 || !issue.file || issue.start === undefined) return diagnostic()
+  const diagnostic = () =>
+    length === undefined ? diagnosticText(ts, issue) : clip(diagnosticText(ts, issue), 300)
+  if (issue.code !== 2344 || !program || !issue.file || issue.start === undefined)
+    return diagnostic()
   const checker = program.getTypeChecker()
   const start = issue.start
   const unit = issue.file
   const injected = (alias: TS.TypeAliasDeclaration, name: string) =>
-    alias.name.text === name && alias.getStart() >= length
+    length !== undefined && alias.name.text === name && alias.getStart() >= length
   function visit(node: TS.Node): string | undefined {
     if (node.pos > start || start >= node.end) return
     if (
@@ -419,7 +421,10 @@ export function examples(ctx: Context, getProject: () => Project, verify: boolea
     async run(signal: AbortSignal, source: string, limit: number, query?: string) {
       const p = getProject()
       const roots = p.probeImports(source)
-      await p.refresh(signal, roots)
+      // Empty relative roots alone miss some re-exports. Refresh on any possible
+      // module syntax, path, escape or reference directive, even in comments.
+      const workspace = roots.size || /import|export|module|require|[\\/]/.test(source)
+      if (workspace) await p.refresh(signal, roots)
       signal.throwIfAborted()
       // Only reuse a verified successful assertion. Always refresh the real
       // workspace first, even for a byte-identical call in the same task.
@@ -457,7 +462,13 @@ export function examples(ctx: Context, getProject: () => Project, verify: boolea
       const review = advice(signal, result)
       const reuse =
         !review && result.reusable ? '\nReuse this result for unchanged inputs only.' : ''
-      return clip(text, 23000) + scope + review + reuse + (p.partial ? '\n[partial index]' : '')
+      return (
+        clip(text, 23000) +
+        scope +
+        review +
+        reuse +
+        (workspace && p.partial ? '\n[partial index]' : '')
+      )
     },
     roots(signal: AbortSignal) {
       const last = saved.get(signal)

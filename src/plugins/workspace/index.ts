@@ -78,7 +78,7 @@ export function workspaceTools(
     defineTool({
       name: 'write',
       description:
-        'New UTF-8 file and parents. Use edit for existing files. Split large work into usable files.',
+        'Create only (UTF-8, parents included). Replace via edit whole:true. Split large work into usable files.',
       access: 'write',
       schema: z.strictObject({ path, content: z.string() }),
       async run({ path, content }, { signal }) {
@@ -89,7 +89,7 @@ export function workspaceTools(
     defineTool({
       name: 'edit',
       description:
-        'Unique exact {path,old,new} or disjoint {path,edits:[{old,new}]}. Replace with {path,whole:true,new} after full read, attachment or version.',
+        'Batch disjoint exact matches {path,edits:[{old,new}]} or unique {path,old,new}. Full read, attachment or version allows {path,whole:true,new}.',
       access: 'write',
       schema: edit,
       async run(args, { signal }) {

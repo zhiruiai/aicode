@@ -167,9 +167,12 @@ export function workspaceEdits(root: string, journal?: Journal, approve?: FileAp
 
 function failCreate(error?: unknown): never {
   if (error !== undefined && (error as NodeJS.ErrnoException)?.code !== 'EEXIST') throw error
-  throw Object.assign(Error('File already exists. Use edit to change it or choose a new path.'), {
-    code: 'EEXIST',
-  })
+  throw Object.assign(
+    Error(
+      'File already exists. Use edit for changes or edit {path,whole:true,new} after a full read.',
+    ),
+    { code: 'EEXIST' },
+  )
 }
 
 export async function commit(
