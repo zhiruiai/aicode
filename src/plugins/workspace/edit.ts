@@ -1,8 +1,7 @@
 import { z } from 'zod'
 import type { Replacement } from './approval.ts'
-import { identity, type Snapshot } from './files.ts'
+import type { Snapshot } from './files.ts'
 import { path } from './schema.ts'
-import type { Version } from './versions.ts'
 
 const hunk = z.strictObject({ old: z.string().min(1), new: z.string() })
 export const edit = z
@@ -49,12 +48,15 @@ function mismatch(reason: string, { content, version }: Snapshot, visible = fals
   )
 }
 
-export function plan(before: Snapshot, args: z.output<typeof edit>, evidence?: Version) {
+export function plan(
+  before: Snapshot,
+  args: z.output<typeof edit>,
+  evidence?: 'current' | 'stale',
+) {
   const { old, new: replacement, edits, whole, version } = args
   const pinned = version === 'read' || (whole && version === undefined)
   const wrongHash = version !== undefined && version !== 'read' && version !== before.version
-  const current =
-    evidence?.version === before.version && evidence.identity === identity(before.stat)
+  const current = evidence === 'current'
   if (pinned && !evidence)
     throw Error(
       whole
@@ -62,7 +64,7 @@ export function plan(before: Snapshot, args: z.output<typeof edit>, evidence?: V
         : 'version:"read" needs a visible complete file. Read it first.',
     )
   function checkRevision() {
-    if (evidence && !current)
+    if (evidence === 'stale')
       throw Error(
         'Stale version. File changed since the visible revision. Read again and preserve external changes.',
       )

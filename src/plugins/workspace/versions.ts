@@ -7,11 +7,6 @@ import { confirmVersion } from '../context-reads.ts'
 import { identity, type Snapshot } from './files.ts'
 import { numberedLines } from './scan.ts'
 
-export interface Version {
-  version: string
-  identity: string
-}
-
 interface Source {
   call: ToolCall
   raw: string
@@ -21,13 +16,19 @@ interface Source {
 type Reads = WeakMap<ToolCall, { source: Source; output: string }>
 type Location = [index: number, offset: number]
 type Original = { at: Location; source: Source; ordinal: number }
-interface Evidence extends Version {
+interface Evidence {
+  file: string
+  version: string
+  identity: string
   output: string
   initial?: boolean
   submitted?: string
   source?: Source
   visible?: () => boolean
 }
+
+// On Windows a different spelling can revoke evidence, never grant it.
+const key = (file: string) => (process.platform === 'win32' ? file.toLowerCase() : file)
 
 // Check the actual pair when the next tool asks for a version. Other context
 // listeners may have redacted or replaced either message in the meantime.
@@ -78,7 +79,8 @@ function visible(
 // carries it in the arguments. Bind the actual successful transaction once:
 // providers can reuse IDs and even publish the same content more than once.
 export function visibleVersions(ctx: Context, root: string) {
-  const tasks = new WeakMap<AbortSignal, { versions: Map<string, Evidence>; reads: Reads }>()
+  // null retains only the stale verdict, without the old file or message window.
+  const tasks = new WeakMap<AbortSignal, { versions: Map<string, Evidence | null>; reads: Reads }>()
   function state(signal: AbortSignal) {
     let task = tasks.get(signal)
     if (!task) {
@@ -87,6 +89,12 @@ export function visibleVersions(ctx: Context, root: string) {
     }
     return task
   }
+  function invalidate(signal: AbortSignal, file: string) {
+    tasks.get(signal)?.versions.delete(key(file))
+  }
+  ctx.on('code/renamed', (paths, signal) => {
+    for (const path of paths) invalidate(signal, resolve(root, path))
+  })
   ctx.on('tool/end', (call, result, signal) => {
     const pending = signal && tasks.get(signal)
     if (
@@ -99,8 +107,8 @@ export function visibleVersions(ctx: Context, root: string) {
     const args = toolArgs(call)
     if (typeof args?.path !== 'string') return
     const file = resolve(root, args.path.replaceAll('\\', '/'))
-    const evidence = pending.versions.get(file)
-    if (!evidence || result.content !== evidence.output) return
+    const evidence = pending.versions.get(key(file))
+    if (evidence?.file !== file || result.content !== evidence.output) return
     if (call.name === 'edit' && (args.whole !== true || args.new !== evidence.submitted)) return
     if (call.name === 'write' && args.content !== evidence.submitted) return
     evidence.source = { call, raw: call.arguments, name: call.name, id: call.id }
@@ -142,6 +150,7 @@ export function visibleVersions(ctx: Context, root: string) {
       }
     }
     for (const [file, evidence] of versions) {
+      if (!evidence) continue
       if (evidence.initial) {
         evidence.visible = () =>
           messages[1]?.role === 'user' && messages[1].content.includes(evidence.output)
@@ -160,13 +169,15 @@ export function visibleVersions(ctx: Context, root: string) {
     prime(signal: AbortSignal, file: string, revision: Snapshot, output: string) {
       const versions = state(signal).versions
       const evidence: Evidence = {
+        file,
         initial: true,
         output: JSON.stringify(output),
         version: revision.version,
         identity: identity(revision.stat),
       }
-      versions.set(file, evidence)
-      return () => versions.get(file) === evidence
+      const path = key(file)
+      versions.set(path, evidence)
+      return () => versions.get(path) === evidence
     },
     remember(
       signal: AbortSignal,
@@ -175,17 +186,28 @@ export function visibleVersions(ctx: Context, root: string) {
       output: string,
       submitted?: string,
     ) {
-      tasks.get(signal)?.versions.set(file, {
+      tasks.get(signal)?.versions.set(key(file), {
+        file,
         output,
         submitted,
         version: revision.version,
         identity: identity(revision.stat),
       })
     },
-    get(signal: AbortSignal, file: string): Version | undefined {
-      const evidence = tasks.get(signal)?.versions.get(file)
-      return evidence?.visible?.() ? evidence : undefined
+    // A partial read can retire an obsolete attachment, never prove a full read.
+    observe(signal: AbortSignal, file: string, revision: Snapshot) {
+      const versions = tasks.get(signal)?.versions
+      const path = key(file)
+      const evidence = versions?.get(path)
+      if (evidence === null) return 'stale'
+      if (!versions || !evidence) return
+      if (evidence.version !== revision.version || evidence.identity !== identity(revision.stat)) {
+        versions.set(path, null)
+        return 'stale'
+      }
+      if (evidence.file === file && evidence.visible?.()) return 'current'
+      return
     },
-    invalidate: (signal: AbortSignal, file: string) => tasks.get(signal)?.versions.delete(file),
+    invalidate,
   }
 }

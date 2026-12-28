@@ -183,7 +183,8 @@ function transaction(
 
 export function outputReference(id: string, ordinal: number) {
   const encoded = JSON.stringify(id)
-  const label = encoded.length <= 72 ? encoded + ' ' : ''
+  // Even doubly escaped, the label and ordinal fit below minSharedOutput.
+  const label = Buffer.byteLength(encoded) <= 48 ? encoded + ' ' : ''
   return 'Same visible output as ' + label + '(#' + ordinal + ')'
 }
 
@@ -194,7 +195,7 @@ type Round = ReturnType<typeof round> & { reads?: ReturnType<typeof retainedRead
 // the new owner. The ordinal disambiguates providers that reuse tool IDs.
 function visible(blocks: readonly Round[]) {
   const revisions = olderReads(blocks)
-  const references = new Map<string, string>()
+  const references = new Map<string, { id: string; ordinal: number }>()
   const messages: Message[] = []
   let tokens = 0
   let ordinal = 0
@@ -206,13 +207,15 @@ function visible(blocks: readonly Round[]) {
         ordinal++
         if (message.content.length >= minSharedOutput) {
           const owner = references.get(message.content)
-          const revision = revisions?.get(message)
-          if (revision || (owner && estimate(owner) < estimate(message.content))) {
-            messages.push(revision ?? { ...message, content: owner! })
+          const replacement =
+            revisions?.get(message) ??
+            (owner && { ...message, content: outputReference(owner.id, owner.ordinal) })
+          if (replacement) {
+            messages.push(replacement)
             changed = true
             continue
           }
-          references.set(message.content, outputReference(message.id, ordinal))
+          references.set(message.content, { id: message.id, ordinal })
         }
       }
       messages.push(message)

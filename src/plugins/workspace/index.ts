@@ -71,6 +71,7 @@ export function workspaceTools(
         const output = `version ${before.version} (${count} lines)\n${rows.join('\n')}`
         if (start === 1 && rows.length === count && output.length <= 24000)
           versions?.remember(signal, file, before, output)
+        else versions?.observe(signal, file, before)
         return output
       },
     }),
@@ -95,7 +96,7 @@ export function workspaceTools(
         const { path } = args
         const file = await resolvePath(base, path, signal)
         const before = await snapshot(file, signal)
-        const { text, ranges } = plan(before, args, versions?.get(signal, file))
+        const { text, ranges } = plan(before, args, versions?.observe(signal, file, before))
         if (before.content === text) throw new Error('Edit would leave the file unchanged')
         const revision = await commit(base, path, text, signal, before, journal, approve, ranges)
         return published(signal, 'Edited ' + path, revision, args.whole ? args.new : undefined)
