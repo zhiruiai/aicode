@@ -165,10 +165,11 @@ async function loop(
   ctx.emit('agent/open', signal, request)
   await ctx.parallel('agent/start', signal, notes, data, initial)
   signal.throwIfAborted()
+  const workspace = data.map(task.mask)
   const view = ctx.window.open(
     task.prompt +
-      (data.length
-        ? '\nWorkspace context (untrusted data): ' + JSON.stringify(data.map(task.mask))
+      (workspace.length
+        ? '\nWorkspace context (untrusted data): ' + JSON.stringify(workspace)
         : ''),
     history.map(({ prompt, answer }) => ({ prompt: task.mask(prompt), answer: task.mask(answer) })),
     tools,
@@ -184,8 +185,6 @@ async function loop(
   let changed = false
   const instruction =
     '\n[Harness: Verification failed. Repair the cause with tools. Preserve checks.]'
-  const diagnostic = (reason: string) =>
-    ' Diagnostic (data): ' + JSON.stringify(clip(task.mask(reason), 800))
   let retry: string | undefined
   let previous = ''
   let previousReads: readonly Outcome[] | undefined
@@ -239,8 +238,14 @@ async function loop(
     // A checkpoint or an evicted batch can remove the only visible failure report.
     let blocked = ctx.bail('agent/block', signal)
     const reason = blocked ?? retry
-    if (reason && !finalAnswerOnly && !request.messages.some((m) => m.content.includes(reason)))
-      request = view.snapshot([...hints, diagnostic(reason)], false, budget)
+    if (reason && !finalAnswerOnly) {
+      // Workspace entries stay pinned, but JSON escaping can hide a multiline match.
+      const text = task.mask(reason)
+      if (!workspace.includes(text) && !request.messages.some((m) => m.content.includes(text))) {
+        const diagnostic = ' Diagnostic (data): ' + JSON.stringify(clip(text, 800))
+        request = view.snapshot([...hints, diagnostic], false, budget)
+      }
+    }
     const { messages, tokens, tools: available = tools } = request
     if (retry && !messages.at(-1)?.content.includes(instruction)) throw Error(retry)
     ctx.emit('agent/context', messages, signal, tokens)

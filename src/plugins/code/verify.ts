@@ -155,7 +155,7 @@ async function compare(
         return syntax
       }
       const issues = program.getSemanticDiagnostics(src, cancellation)
-      if (contract) return issues.filter(contractIssue)
+      if (contract) return issues
       const missing = issues.some((d) => d.code === 2307 || d.code === 2688)
       let known: ReturnType<typeof resolvedBindings> | undefined
       return issues.filter((d) => {
@@ -183,7 +183,9 @@ async function compare(
         return known.imports.has(name) || name === 'AICodeExpect' || name === 'AICodeEqual'
       })
     }
-    const after = diagnostics(current)
+    // Keep even non-blocking diagnostics when locating a misplaced directive.
+    const issues = diagnostics(current)
+    const after = contract ? issues.filter(contractIssue) : issues
     if (!after.length) continue
     const before = contract ? [] : diagnostics(state.before)
     state.diagnostics += after.length
@@ -191,7 +193,7 @@ async function compare(
     // file, leaving space for problems in other files in the same batch.
     const added = newDiagnostics(p.ts, before, after)
     for (const error of added) {
-      const key = describeIssue(p.ts, current, error)
+      const key = describeIssue(p.ts, current, error, { issues })
       if (contract) state.contractFailure = true
       const at = source.getLineAndCharacterOfPosition(error.start ?? 0)
       const starts = source.getLineStarts()

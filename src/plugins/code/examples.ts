@@ -35,20 +35,27 @@ function concreteReference(
   return undefined
 }
 
-type DeclarationHint = (type: TS.TypeNode) => string
+interface IssueContext {
+  issues?: readonly TS.Diagnostic[]
+  length?: number
+  expression?: string
+  locate?: (type: TS.TypeNode) => string
+}
 
-// TS2344 often reports only "false does not satisfy true". Show the two
-// operands, but assign roles only for the helpers we supplied.
 export function describeIssue(
   ts: typeof TS,
   program: TS.Program | undefined,
   issue: TS.Diagnostic,
-  length?: number,
-  expression?: string,
-  locate?: DeclarationHint,
+  { issues, length, expression, locate }: IssueContext = {},
 ) {
+  if (issue.code === 2578 && issue.file && issues) {
+    const detail = negativeExample(ts, issue.file, issue, issues, length)
+    if (detail) return 'TS2578 Unused @ts-expect-error' + detail
+  }
   const diagnostic = () =>
     length === undefined ? diagnosticText(ts, issue) : clip(diagnosticText(ts, issue), 300)
+  // TS2344 often reports only "false does not satisfy true". Show the two
+  // operands, but assign roles only for the helpers we supplied.
   if (issue.code !== 2344 || !program || !issue.file || issue.start === undefined)
     return diagnostic()
   const checker = program.getTypeChecker()
@@ -169,9 +176,9 @@ function negativeExample(
   unit: TS.SourceFile,
   issue: TS.Diagnostic,
   issues: readonly TS.Diagnostic[],
-  length: number,
+  length = unit.end,
 ) {
-  if (issue.code !== 2578 || issue.start === undefined) return ''
+  if (issue.start === undefined) return ''
   const pos = issue.start
   const node = unit.statements.find((s) => s.pos <= pos && s.getStart(unit) > pos)
   if (!node || node.end > length) return ''
@@ -187,11 +194,9 @@ function negativeExample(
     ts.isTypeReferenceNode(node.type) &&
     node.type.typeArguments?.length
   return (
-    ' | Compiler accepted this example. Check the intended constraint: ' +
+    ' | Compiler accepted: ' +
     clip(node.getText(unit).replace(/\s+/g, ' '), 140) +
-    (generic
-      ? '. To reject a type argument at instantiation, constrain the parameter. Returning never still permits the argument.'
-      : '')
+    (generic ? '. To reject a type argument, use a constraint. Returning never permits it.' : '')
   )
 }
 
@@ -234,9 +239,8 @@ function inspect(
     const at = unit.getLineAndCharacterOfPosition(pos)
     const report =
       `${display(file)}:${at.line + 1}:${at.character + 1} ` +
-      describeIssue(p.ts, program, issue, source.length, undefined, locate)
-    if (!syntax.length) return report + negativeExample(p.ts, unit, issue, issues, source.length)
-    return report + syntaxExcerpt(source, pos)
+      describeIssue(p.ts, program, issue, { issues, length: source.length, locate })
+    return syntax.length ? report + syntaxExcerpt(source, pos) : report
   })
   if (issues.length > rows.length) rows.push('[truncated]')
   if (!issues.length && query) rows.push(query + ' = ' + expandAlias(p.ts, program, file, query))

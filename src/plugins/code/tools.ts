@@ -153,7 +153,7 @@ function* answers(p: Project, args: z.output<typeof schema>, file?: string) {
           ...service.getSemanticDiagnostics(name),
         ]
         for (const issue of issues)
-          yield at(name, issue.start ?? 0, describeIssue(ts, program, issue))
+          yield at(name, issue.start ?? 0, describeIssue(ts, program, issue, { issues }))
       }
     }
   }

@@ -156,7 +156,10 @@ function evaluate(p: Project, signal: AbortSignal, suite: Suite, recheck: boolea
   const checker = program.getTypeChecker()
   const syntax = service.getSyntacticDiagnostics(file)[0]
   if (syntax)
-    throw Error('Invalid setup or case type. ' + describeIssue(ts, program, syntax, source.length))
+    throw Error(
+      'Invalid setup or case type. ' +
+        describeIssue(ts, program, syntax, { length: source.length }),
+    )
   const statements = unit.statements.filter(
     (node) => node.getStart(unit) < source.length && !ts.isEmptyStatement(node),
   )
@@ -219,7 +222,10 @@ function evaluate(p: Project, signal: AbortSignal, suite: Suite, recheck: boolea
       details.push(
         (index < 0 ? 'setup' : JSON.stringify(cases[index]!.name)) +
           ' ' +
-          describeIssue(ts, program, issue, source.length, cases[index]?.actual),
+          describeIssue(ts, program, issue, {
+            length: source.length,
+            expression: cases[index]?.actual,
+          }),
       )
   }
   const total = cases.length

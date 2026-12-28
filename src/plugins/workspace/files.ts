@@ -169,7 +169,7 @@ function failCreate(error?: unknown): never {
   if (error !== undefined && (error as NodeJS.ErrnoException)?.code !== 'EEXIST') throw error
   throw Object.assign(
     Error(
-      'File already exists. Use edit for changes or edit {path,whole:true,new} after a full read.',
+      'File already exists. Use edit {path,old,new} or {path,whole:true,new} with a visible full file or matching version.',
     ),
     { code: 'EEXIST' },
   )
