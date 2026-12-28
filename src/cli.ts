@@ -8,6 +8,7 @@ import {
   help,
   number,
   parse,
+  rsiPlugin,
   toolFilter,
   verifyCommand,
   workspace,
@@ -68,6 +69,7 @@ async function main() {
   if (v.exec && (v.sandbox !== undefined || v.allow))
     throw Error('Choose --exec or restricted execution with --allow / --sandbox')
   if (v.session !== undefined && !v.session.trim()) throw Error('Expected a non-empty session name')
+  const rsi = await rsiPlugin(v)
   const { createHarness } = await import('./preset.ts')
   const { modelInfo, modelFromEnv, switchableModelFromEnv } =
     await import('./plugins/model/index.ts')
@@ -92,6 +94,7 @@ async function main() {
     v.exec ? '宿主执行' : v.sandbox ? '容器' : v.allow ? '白名单' : '',
     v.verify ? '自动验证' : '',
     v['test-first'] ? '先测后改' : '',
+    rsi ? 'RSI' : '',
   ]
     .filter(Boolean)
     .join(' + ')
@@ -158,6 +161,7 @@ async function main() {
     : dialog
       ? [dialog, local?.plugin ?? ui?.plugin ?? basic.plugin]
       : [basic.plugin]
+  if (rsi) plugins.push(rsi)
   if (screen || v['acp-grants']) {
     const { approvalGrants } = await import('./plugins/grants.ts')
     plugins.push(await approvalGrants(root, dirname(path), allow))

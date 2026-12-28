@@ -15,6 +15,7 @@ export type { FileApproval, FileChange } from './approval.ts'
 declare module 'cordis' {
   interface Context {
     workspaceEdits: ReturnType<typeof workspaceEdits>
+    workspaceFocus(owner: Context): void
   }
   interface Events {
     'workspace/list'(id: string, count: number, truncated: boolean): void
@@ -26,7 +27,7 @@ export function workspaceTools(
   journal?: Journal,
   approve?: FileApproval,
   ctx?: Context,
-  focus = false,
+  focus?: boolean,
 ): Tool[] {
   const base = realpathSync.native(root)
   const versions = ctx && visibleVersions(ctx, base)
@@ -104,7 +105,13 @@ export function workspaceTools(
     }),
   ]
   const editor = tools.find((tool) => tool.name === 'edit')
-  if (focus && ctx && versions) focusFiles(ctx, base, versions)
+  if (ctx && versions) {
+    if (focus) focusFiles(ctx, base, versions)
+    // An explicit host setting wins. Otherwise bind preloading to the requesting plugin's lifetime.
+    ctx.provide('workspaceFocus', (owner: Context) => {
+      if (focus === undefined) focusFiles(owner, base, versions)
+    })
+  }
   if (editor && ctx?.get('policy')?.allows(editor))
     ctx.provide('workspaceEdits', workspaceEdits(base, journal, approve))
   return tools

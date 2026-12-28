@@ -75,6 +75,7 @@
     "dist/**/*.js",
     "dist/**/*.d.ts",
     "docs/**/*.md",
+    "examples/rsi.json",
     "dist/plugins/web/index.html",
     "dist/plugins/web/style.css"
   ]

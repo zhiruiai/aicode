@@ -67,7 +67,12 @@ const { run, npm, bin, env: consumerEnv } = commands(cwd)
 const [pack] = JSON.parse(npm('pack', '--json', root))
 assert.equal(basename(pack.filename), pack.filename)
 const files = new Set(pack.files.map((file) => file.path))
-const assets = ['assets/aicode.svg', 'dist/plugins/web/index.html', 'dist/plugins/web/style.css']
+const assets = [
+  'assets/aicode.svg',
+  'examples/rsi.json',
+  'dist/plugins/web/index.html',
+  'dist/plugins/web/style.css',
+]
 const allowed =
   /^(?:package\.json|README\.md|LICENSE(?:\.md)?|dist\/(?:[\w-]+\/)*[\w.-]+\.(?:js|d\.ts)|docs\/(?:[\w-]+\/)*[\w.-]+\.md)$/
 for (const path of files)
@@ -131,7 +136,7 @@ for (const path of files) {
   const data = await readFile(join(cwd, 'node_modules', pack.name, path), 'utf8')
   if (assets.includes(path)) {
     const source = await readFile(join(root, path.replace(/^dist\//, 'src/')), 'utf8')
-    assert(data === source, `Stale Web asset ${path}`)
+    assert(data === source, `Stale package asset ${path}`)
   }
   if (path.endsWith('.md')) {
     for (const [, code] of data.matchAll(/```ts\r?\n([\s\S]*?)\r?\n```/g)) {

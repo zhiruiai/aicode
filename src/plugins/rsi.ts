@@ -1,6 +1,12 @@
 import { z } from 'zod'
 import type { Plugin } from '../core/index.ts'
 
+declare module 'cordis' {
+  interface Context {
+    rsi: true
+  }
+}
+
 // A revision can narrow the tool set, never grant access or change budgets.
 export const rsiRevision = z.strictObject({
   focus: z.boolean(),
@@ -18,13 +24,26 @@ export const rsiRevision = z.strictObject({
 })
 export type RsiRevision = z.input<typeof rsiRevision>
 
-/** Apply a reviewed revision explicitly. Progress requires TS/JS checking (checkCode). */
+/** Compatibility for embedders that configure workspace focus separately. */
 export function rsiOptions(input: RsiRevision) {
-  const { focus, progress, prompt, omit } = rsiRevision.parse(input)
-  if (!prompt && !progress && !omit.length) return { focus, plugins: [] }
-  const plugin: Plugin = {
+  const policy = rsiRevision.parse(input)
+  const { focus, prompt, progress, omit } = policy
+  const plugins = prompt || progress || omit.length ? [workflow({ ...policy, focus: false })] : []
+  return { focus, plugins }
+}
+
+/** Mount a reviewed policy for this plugin's lifetime. Training is separate. */
+export function rsi(input: RsiRevision): Plugin {
+  return workflow(rsiRevision.parse(input))
+}
+
+function workflow({ focus, progress, prompt, omit }: z.output<typeof rsiRevision>): Plugin {
+  return {
     name: 'rsi',
+    inject: focus ? ['workspaceFocus', 'tools', 'window'] : [],
     apply(ctx) {
+      ctx.provide('rsi', true)
+      if (focus) ctx.workspaceFocus(ctx)
       if (omit.length) {
         const hidden = new Set<string>(omit)
         ctx.on('tool/deny', ({ name }) => (hidden.has(name) ? true : undefined))
@@ -65,5 +84,4 @@ export function rsiOptions(input: RsiRevision) {
       ctx.on('agent/finish', clear)
     },
   }
-  return { focus, plugins: [plugin] }
 }

@@ -6,7 +6,7 @@ import { parseArgs } from 'node:util'
 import {
   createHarness,
   modelFromEnv,
-  rsiOptions,
+  rsi,
   rsiRevision,
   type Plugin,
   type RsiRevision,
@@ -29,7 +29,6 @@ const initial = rsiRevision.parse({ focus: true, progress: false, prompt: '' })
 const log = (entry: object) => console.log(JSON.stringify(entry))
 
 async function attempt(task: Task, policy: RsiRevision, target: Target, send: typeof fetch) {
-  const { focus, plugins } = rsiOptions(policy)
   const steps: string[][] = []
   let isolated = 0
   const trace: Plugin = {
@@ -48,7 +47,7 @@ async function attempt(task: Task, policy: RsiRevision, target: Target, send: ty
       })
     },
   }
-  const r = await trial(focus ? 'focus' : 'aicode', task, target, send, [...plugins, trace])
+  const r = await trial(policy.focus ? 'focus' : 'aicode', task, target, send, [rsi(policy), trace])
   const invalid =
     r.unmetered ||
     r.incomplete === 'model' ||
@@ -132,7 +131,7 @@ async function propose(
   const app = await createHarness({
     root: dir.path,
     model,
-    ...rsiOptions(policy),
+    plugins: [rsi(policy)],
     learn: false,
     steps: 1,
     maxOutput: 1024,

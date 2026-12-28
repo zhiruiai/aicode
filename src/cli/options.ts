@@ -2,8 +2,9 @@ import { parseArgs } from 'node:util'
 import { readFile } from 'node:fs/promises'
 import { realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join, posix } from 'node:path'
+import { isAbsolute, join, posix } from 'node:path'
 import { createHash } from 'node:crypto'
+import type { RsiRevision } from '../plugins/rsi.ts'
 import { positive } from '../shared.ts'
 export const help = `aicode [options] [task]    Omit task for interactive use or pipe a prompt on stdin.
 
@@ -41,6 +42,8 @@ export const help = `aicode [options] [task]    Omit task for interactive use or
   --check-code        Enable --code and check TS/JS edits and static HTML pages
   --repo-map          Send ranked TS/JS declarations once for tasks without named files (includes --code)
   --focus             Send up to four named JS/TS, HTML, CSS/SCSS, Vue or Svelte files as context
+  --rsi FILE          Load a reviewed RSI policy JSON for this process (no training)
+  --no-rsi            Ignore AICODE_RSI_CONFIG (absolute JSON path)
   --root DIR          Workspace (current directory by default)
   --code              TS/JS symbols, references, diagnostics, imports and retrieval
   --tasks             Enable task plans and recovery drafts (--session persists drafts)
@@ -151,6 +154,8 @@ export function parse() {
       revision: value,
       'check-code': flag,
       focus: flag,
+      rsi: value,
+      'no-rsi': flag,
       'repo-map': flag,
       'test-first': flag,
       tasks: flag,
@@ -225,6 +230,31 @@ export function workspacePath(id: string) {
 }
 
 export type Flags = ReturnType<typeof parse>['v']
+
+export async function rsiPlugin(v: Flags) {
+  if (v['no-rsi']) {
+    if (v.rsi !== undefined) throw Error('Choose --rsi FILE or --no-rsi')
+    return
+  }
+  const path = v.rsi ?? process.env.AICODE_RSI_CONFIG
+  if (path === undefined) return
+  if (v.rsi === undefined && !isAbsolute(path))
+    throw Error('AICODE_RSI_CONFIG requires an absolute path')
+  const { read } = await import('../plugins/workspace/settings.ts')
+  const { rsi } = await import('../plugins/rsi.ts')
+  const text = await read(path)
+  let policy: RsiRevision
+  let plugin
+  try {
+    policy = JSON.parse(text)
+    plugin = rsi(policy)
+  } catch {
+    throw Error('Invalid RSI policy JSON. Supply the reviewed policy object only.')
+  }
+  if (policy.progress && !(v['check-code'] || v['test-first'] || v.contract))
+    throw Error('RSI progress requires --check-code, --test-first or --contract')
+  return plugin
+}
 
 // Plugins can reuse the name of an optional tool when its provider is absent.
 function builtinNames(v: Flags) {

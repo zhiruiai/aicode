@@ -2,7 +2,23 @@
 
 [RSIBench 论文](https://arxiv.org/abs/2612.41450)把递归改进定义为当前版本既解题，也参与生成下一版。这里复用 AICode 的 TypeScript 题库、工具权限、用量代理和独立判题器，做一个小规模的实现。上游的容器、六个领域、Pi 源码改写和正式排名不在本实验范围内。
 
-## 从源码运行
+## 按需启用插件
+
+RSI 默认关闭。插件只应用你选定的策略，不扫描项目配置、不启动训练，也不改变文件审批。命令验证学习由 `--no-learn` 独立控制。
+
+在仓库根目录构建后，可以先用[示例策略](../examples/rsi.json)体验。它只在多次 TypeScript 试算后提示进度，不预读文件、不附加建议、不隐藏工具。
+
+```powershell
+node dist/cli.js --check-code --rsi examples/rsi.json --doctor
+node dist/cli.js --check-code --rsi examples/rsi.json --tui
+node dist/cli.js --no-rsi --tui
+```
+
+命令行、TUI、Web、RPC 和 ACP 共享开关。`--doctor` 只做本地检查，启用且配置有效时输出 `"rsi":true`。桌面客户端可在启动前设置 `$env:AICODE_RSI_CONFIG = (Resolve-Path -LiteralPath examples/rsi.json).Path`。它对继承该环境的进程生效，建议把长期使用的策略放在可信、独立于项目的目录中。清除变量后重新启动客户端即可关闭。命令行 `--rsi FILE` 优先于环境变量，`--no-rsi` 忽略环境变量，两者互斥。
+
+策略文件只放审阅过的 `policy` 对象，不要放整份评测日志。文件须为不超过 64 KiB 的普通 UTF-8 JSON 文件。启用 `progress` 需要 `--check-code`、`--test-first` 或 `--contract`。格式错误或缺少前置条件时启动会报错。
+
+## 从源码运行训练实验
 
 ```powershell
 npm.cmd run -s rsi
@@ -28,19 +44,25 @@ npm.cmd run -s rsi -- --live --generations 2
 
 在 `stage=held-out` 中，数值型 `liftPP` 表示终版与初版通过率之差，单位为百分点。固定题库公开，样本小，耗时受网关波动影响。见[历史回放与实测](evaluation.md#递归改进的跨文件与成本筛选)。发布前仍需人工复核建议和更广范围的任务。
 
-## 明确选用与回退
+## SDK 装卸与回退
 
-实验不会自动接管日常会话。审阅 `stage=frozen` 中的 `policy` 后，可在 SDK 中显式加载。格式检查不保证建议内容可靠。保留已有插件和原有权限配置。
+SDK 不读取上述环境变量。可以在创建时将 `rsi(policy)` 加入 `plugins`，也可以在任务之间挂载或卸载。格式检查不能保证建议内容可靠。不要把密钥放入 `prompt`，这段文字会发给模型。
 
 ```ts
-import { createHarness, rsiOptions, type HarnessOptions, type RsiRevision } from 'aicode-harness'
+import { createHarness, modelFromEnv, rsi } from 'aicode-harness'
 
-function reviewedHarness(options: HarnessOptions, policy: RsiRevision) {
-  const { focus, plugins } = rsiOptions(policy)
-  return createHarness({ ...options, focus, plugins: [...(options.plugins ?? []), ...plugins] })
+const app = await createHarness({ model: modelFromEnv(), checkCode: true })
+try {
+  const handle = app.use(rsi({ focus: false, progress: true, prompt: '' }))
+  await handle
+  // 在此运行任务。app.get('rsi') 为 true 表示已启用。
+  await handle.dispose()
+  // 此后的任务沿用挂载前的配置。
+} finally {
+  await app.fiber.dispose()
 }
 ```
 
 例如在只改已有文件的任务中，`omit: ['write']` 会让当前实例不再列出或接受新建文件工具，仍可使用已授权的 `edit`。需要创建文件时不要沿用该策略。此设置只约束当前实例的对应工具，不影响独立子实例或其他写入方式，文件权限仍由宿主控制。
 
-状态提示依赖 `checkCode: true` 的 TS/JS 检查。重新使用原来的 `createHarness(options)` 即可回退。项目检查命令的学习记录和 `--rollback` 仍由原有的学习插件管理。
+宿主显式设置的 `focus: true` 或 `focus: false` 优先。未指定时，插件可在挂载期间启用[文件预读](workflows.md#聚焦指定文件)。卸载不会清除已完成的对话或撤销文件改动。旧版 `rsiOptions(policy)` 仍可使用，两种方式任选其一。
