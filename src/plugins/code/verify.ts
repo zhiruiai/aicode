@@ -300,17 +300,19 @@ export function verifyEdits(
     states.set(signal, state)
     return state.failure
   }
-  ctx.on('agent/start', async (signal, notes, data) => {
+  ctx.on('agent/start', async (signal, notes, data, initial) => {
     const resumed: readonly string[] = (await ctx.get('tasks')?.resuming(signal)) ?? []
     const tools = ctx.tools
-    if (!resumed.length && !pinned.size && tools.has('list') && tools.has('write')) {
+    if (initial && !resumed.length && !pinned.size && tools.has('list') && tools.has('write')) {
       const count = await rootFileCount(root, signal)
-      if (count === 0)
-        notes.push(
-          'Initially empty workspace. For a standalone page, write a compact, self-contained file directly. Give the main action visual priority, use desktop space deliberately, reflow at 320px and wire every control.',
-        )
-      else if (count)
-        notes.push(`Initial workspace: ${count} visible file${count === 1 ? '' : 's'} total.`)
+      if (count !== undefined)
+        initial.push({
+          transient: true,
+          text:
+            count === 0
+              ? '\nInitially empty workspace. For a standalone page, write a compact, self-contained file directly. Give the main action visual priority, use desktop space deliberately, reflow at 320px and wire every control.'
+              : `\nInitial workspace: ${count} visible file${count === 1 ? '' : 's'} total.`,
+        })
     }
     if (tools.has('read')) {
       for (const path of resumed.filter(isPage).slice(0, 4)) {

@@ -325,7 +325,11 @@ export function contextWindow(capacity = 32000): Plugin {
             // use at most a fifth of the window, including any references.
             let room = Math.floor((limit - used) / 2) - 32
             let auto = Math.floor(limit / 5) - 32
-            const fitting = initial.filter(({ text, transient, current }) => {
+            // Keep file evidence ahead of first-turn notes when space is tight.
+            const ordered = initial.toSorted(
+              (a, b) => Number(!!a.transient) - Number(!!b.transient),
+            )
+            const fitting = ordered.filter(({ text, transient, current }) => {
               if (!transient && current?.() === false) return false
               const cost = estimate(JSON.stringify(text)) + 2
               if (cost > room || ((transient || current) && cost > auto)) return false
@@ -517,10 +521,10 @@ export function contextWindow(capacity = 32000): Plugin {
                 }
               }
               if (budget && !finalAnswerOnly && budget.remaining > tokens + 128) {
+                const files = body.messages.length ? [] : sources.filter((s) => !s.transient)
                 if (
-                  !body.messages.length &&
-                  sources.length &&
-                  sources.every((s) => s.requestedFiles === sources.length && s.current?.()) &&
+                  files.length &&
+                  files.every((s) => s.requestedFiles === files.length && s.current?.()) &&
                   tools.some((tool) => tool.name === 'edit')
                 )
                   hint('\n[Harness: Files already read. Batch independent edits when ready.]')
