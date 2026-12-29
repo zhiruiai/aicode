@@ -60,7 +60,7 @@ declare module 'cordis' {
 }
 
 const toolAdvice =
-  'Use tools directly. Prefer concise, idiomatic fixes. Verify only unresolved risks against the saved code.'
+  'Use visible files directly. Skip tool preambles. Verify unresolved risks against saved code.'
 const instructions = [
   'You are a coding agent. Respect project instructions and user work.',
   'Answer questions directly. Only change files when the user wants changes.',
@@ -237,6 +237,15 @@ function visible(blocks: readonly Round[]) {
 
 // Reduce outputs together, never split a tool transaction or damage JSON arguments.
 function fit(reply: Reply, results: readonly Outcome[], limit: number, margin: number) {
+  // Replay a rejected call with valid JSON so the provider can accept its error.
+  // Execution, approval and audit events retain the original arguments.
+  if (results.some((r) => !r.ok && !r.access)) {
+    const calls = reply.calls.map((call, i) => {
+      const result = results[i]!
+      return result.ok || result.access || toolArgs(call) ? call : { ...call, arguments: '{}' }
+    })
+    reply = { ...reply, calls }
+  }
   let block = transaction(reply, results)
   const cost = () => (results.length > 1 ? visible([block]).tokens : block.tokens)
   let size = cost()
@@ -506,13 +515,8 @@ export function contextWindow(capacity = 32000): Plugin {
                   sources.length &&
                   sources.every((s) => s.requestedFiles === sources.length && s.current?.()) &&
                   tools.some((tool) => tool.name === 'edit')
-                ) {
-                  const action =
-                    sources.length > 1
-                      ? 'If ready, batch independent edits in one response.'
-                      : 'If sufficient for the requested change, apply the minimal patch directly.'
-                  hint(`\n[Harness: Files already read. Consider edge cases. ${action}]`)
-                }
+                )
+                  hint('\n[Harness: Files already read. Batch independent edits when ready.]')
                 if (budget.steps === 2 || tokens >= limit * 0.8 || budget.remaining < tokens * 2) {
                   const left =
                     budget.steps === 2

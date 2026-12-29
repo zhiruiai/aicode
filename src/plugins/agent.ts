@@ -191,7 +191,7 @@ async function loop(
   let repeats = 0
   let emptyAt = 0
   const splitHint =
-    '\n[Harness: Output limit reached. No calls from that response ran. Keep the original scope. Skip the preamble. Send just one small complete change this response. Split large files into working modules.]'
+    '\n[Harness: An earlier response hit the output limit. Its calls did not run. Keep the original scope. Skip preambles. If editing, make one small complete change at a time.]'
   let recovery:
     { before?: number; split?: boolean; error: IncompleteResponse; step: number } | undefined
   function correction() {
@@ -213,7 +213,8 @@ async function loop(
     let finalAnswerOnly = left === 1
     const hints: string[] = []
     const splitting = recovery?.step === step && recovery.split
-    if (splitting) hints.push(splitHint)
+    // A read between truncation and the first successful write does not resolve the split.
+    if (recovery?.split && !finalAnswerOnly) hints.push(splitHint)
     if (previous && repeats === 2 && !finalAnswerOnly)
       hints.push('\n[Harness: Repeated request. A third identical request stops the task.]')
     if (emptyAt === step - 1 && emptyAt)

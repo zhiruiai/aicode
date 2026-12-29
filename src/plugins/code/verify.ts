@@ -165,7 +165,7 @@ async function compare(
       let known: ReturnType<typeof resolvedBindings> | undefined
       return issues.filter((d) => {
         // Incomplete declarations can hide array constraints, index keys or paired types.
-        if ([2321, 2370, 2536, 2574, 2749].includes(d.code)) return p.complete && !missing
+        if ([2313, 2321, 2370, 2536, 2574, 2749].includes(d.code)) return p.complete && !missing
         if (localErrors.has(d.code)) return !(missing && (d.code === 2339 || d.code === 2551))
         // TS can replace "no exported member" with a spelling suggestion
         // or a named/default import hint. Require an indexed local module.

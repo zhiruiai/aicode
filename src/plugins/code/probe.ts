@@ -374,7 +374,7 @@ export function typeReview(
     }
     if (remaining < 0 || (boundary && compare && sample)) break
   }
-  let review = conditional && !sample?.callback ? advice : undefined
+  let review: string | undefined
   let candidate: Candidate | undefined
   try {
     const observed = observe(p, signal, compare ?? fallback, sample)
@@ -389,6 +389,7 @@ export function typeReview(
     // Optional type exploration must not invalidate a completed edit.
     signal.throwIfAborted()
   }
+  if (!review && conditional && !sample?.callback) review = advice
   const message = [boundary, review].filter(Boolean).join('\n')
   // A silent trial still consumes one review slot.
   if (!message && !compare && !fallback && !sample) return
