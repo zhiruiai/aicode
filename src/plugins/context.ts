@@ -174,8 +174,10 @@ function transaction(
   results: readonly { id: string; content: string }[],
   cap = Infinity,
 ) {
+  // Limit replayed commentary only. Provider reasoning may encode exact text offsets.
+  const content = reply.reasoning == null ? clip(reply.content, 1024) : reply.content
   return round([
-    { role: 'assistant', ...reply },
+    { role: 'assistant', ...reply, content },
     ...results.map(({ id, content }): Message => ({
       role: 'tool',
       id,

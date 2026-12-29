@@ -295,11 +295,6 @@ export function typeCases(ctx: Context, getProject: () => Project) {
     },
   })
   ctx.effect(() => ctx.tools.add(tool))
-  // A failed command may already have changed files. Invalidate before
-  // dispatch, then refresh once after this batch has settled.
-  ctx.on('tool/dispatch', (_, access, signal) => {
-    if (access === 'exec' && active.has(signal)) pending.add(signal)
-  })
   ctx.on('prompt/extend', (notes, tools) => {
     if (tools.some((t) => t.name === tool.name)) notes.push(instruction)
   })

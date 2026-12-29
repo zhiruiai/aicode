@@ -77,20 +77,9 @@ export function workspaceTools(
       },
     }),
     defineTool({
-      name: 'write',
-      description:
-        'Create only (UTF-8, parents included). Replace via edit whole:true. Split large work into usable files.',
-      access: 'write',
-      schema: z.strictObject({ path, content: z.string() }),
-      async run({ path, content }, { signal }) {
-        const revision = await commit(base, path, content, signal, undefined, journal, approve)
-        return published(signal, 'Created ' + path, revision, content)
-      },
-    }),
-    defineTool({
       name: 'edit',
       description:
-        'Batch disjoint exact matches {path,edits:[{old,new}]} or unique {path,old,new}. Full read, attachment or version allows {path,whole:true,new}.',
+        'Existing files. Replace {path,whole:true,new} after full read, attachment or with version. Exact unique {path,old,new} or disjoint {path,edits:[{old,new}]}.',
       access: 'write',
       schema: edit,
       async run(args, { signal }) {
@@ -101,6 +90,16 @@ export function workspaceTools(
         if (before.content === text) throw new Error('Edit would leave the file unchanged')
         const revision = await commit(base, path, text, signal, before, journal, approve, ranges)
         return published(signal, 'Edited ' + path, revision, args.whole ? args.new : undefined)
+      },
+    }),
+    defineTool({
+      name: 'write',
+      description: 'New files only (UTF-8, creates parents). Split large work into usable files.',
+      access: 'write',
+      schema: z.strictObject({ path, content: z.string() }),
+      async run({ path, content }, { signal }) {
+        const revision = await commit(base, path, content, signal, undefined, journal, approve)
+        return published(signal, 'Created ' + path, revision, content)
       },
     }),
   ]

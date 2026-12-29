@@ -24,19 +24,21 @@ import {
 
 interface Pending {
   diagnostics?: number
+  warning?: string
   contractFailure?: boolean
   before?: TS.Program
   resumed?: boolean
   files: Set<string>
   last?: Outcome
   failure?: string
+  dirty?: boolean
 }
 
 // The virtual host excludes dependencies, ambient packages and tsconfig. Only
 // gate on concrete local assignment, signature, member and generic errors.
 const localErrors = new Set([
-  1354, 2305, 2314, 2315, 2322, 2339, 2344, 2345, 2349, 2351, 2353, 2365, 2367, 2416, 2420, 2456,
-  2459, 2493, 2538, 2551, 2554, 2558, 2589, 2693, 2707, 2739, 2740, 2741, 2769,
+  1009, 1335, 1354, 2305, 2314, 2315, 2322, 2339, 2344, 2345, 2349, 2351, 2353, 2365, 2367, 2416,
+  2420, 2456, 2459, 2493, 2538, 2551, 2554, 2558, 2589, 2693, 2707, 2739, 2740, 2741, 2769,
 ])
 
 // Contract assertions include unused @ts-expect-error directives and unresolved
@@ -123,6 +125,7 @@ async function compare(
   visible: ReturnType<typeof examples>['visible'],
 ) {
   state.diagnostics = 0
+  state.warning = undefined
   state.contractFailure = false
   await p.refresh(signal, roots)
   signal.throwIfAborted()
@@ -147,6 +150,7 @@ async function compare(
       throw new Error('File unavailable in bounded TypeScript index: ' + display(file))
     if (!source || !current) continue
     let showSyntax = false
+    const uncertain = new Set<TS.Diagnostic>()
     function diagnostics(program?: TS.Program) {
       const src = program?.getSourceFile(file)
       if (!program || !src) return []
@@ -181,7 +185,19 @@ async function compare(
         known ??= resolvedBindings(p, state.before, src)
         if (d.code === 2307 || d.code === 2792) return known.paths.has(d.start)
         const name = src.text.slice(d.start, d.start + (d.length ?? 0))
-        return known.imports.has(name) || name === 'AICodeExpect' || name === 'AICodeEqual'
+        if (known.imports.has(name) || name === 'AICodeExpect' || name === 'AICodeEqual')
+          return true
+        // Ambient types may be outside this index. Surface new unknown names
+        // in edited files as a hint without blocking delivery.
+        if (
+          missing ||
+          !state.files.has(file) ||
+          ![2304, 2552].includes(d.code) ||
+          !contractIssue(d)
+        )
+          return false
+        uncertain.add(d)
+        return true
       })
     }
     // Keep even non-blocking diagnostics when locating a misplaced directive.
@@ -197,6 +213,11 @@ async function compare(
       const key = describeIssue(p.ts, current, error, { issues })
       if (contract) state.contractFailure = true
       const at = source.getLineAndCharacterOfPosition(error.start ?? 0)
+      const message = `${display(file)}:${at.line + 1}:${at.character + 1} ${clip(key, 240)}`
+      if (uncertain.has(error)) {
+        state.warning ??= 'Check this name (ambient types excluded): ' + message
+        continue
+      }
       const starts = source.getLineStarts()
       let line = contract
         ? ' | ' + clip(source.text.slice(starts[at.line], starts[at.line + 1]).trim(), 180)
@@ -212,7 +233,7 @@ async function compare(
         }
         if (more.size) line += ' [also check lines ' + [...more].join(', ') + ']'
       }
-      rows.push(`${display(file)}:${at.line + 1}:${at.character + 1} ${clip(key, 240)}${line}`)
+      rows.push(message + line)
       if (
         !explainedIndex &&
         error.code === 2344 &&
@@ -355,7 +376,17 @@ export function verifyEdits(
     cases?.markChanged(signal)
     states.set(signal, state)
   })
-  ctx.on('process/exit', (signal) => cases?.markChanged(signal))
+  // Even a failed command can repair a file. Revisit outstanding failures
+  // against the original baseline once the batch has settled.
+  function invalidate(signal: AbortSignal) {
+    const state = states.get(signal)
+    if (state?.failure) state.dirty = true
+    cases?.markChanged(signal)
+  }
+  ctx.on('tool/dispatch', (_, access, signal) => {
+    if (access === 'exec') invalidate(signal)
+  })
+  ctx.on('process/exit', invalidate)
   ctx.on('tools/complete', async (results, signal) => {
     const entries = pages.get(signal)
     const lastWrite = entries?.size && results.findLast((r) => r.ok && r.access === 'write')
@@ -370,11 +401,12 @@ export function verifyEdits(
     }
     const state: Pending = states.get(signal) ?? { files: new Set() }
     const changed = state.last !== undefined
-    const refresh = changed || pinned.size > 0
+    const refresh = changed || pinned.size > 0 || !!state.dirty
     if (!refresh && !cases) return
     const result = state.last ?? results.at(-1)
     const previous = state.failure
     state.last = undefined
+    state.dirty = false
     const failure = refresh ? await check(signal, state) : previous
     if (signal.aborted) return
     const summary = await cases?.recheck(signal, refresh)
@@ -384,7 +416,9 @@ export function verifyEdits(
       const existing = state.diagnostics ? ' Existing: ' + state.diagnostics + '.' : ''
       result.content +=
         '\n' +
-        (failure ?? contracts + 'No new errors in bounded TS/JS check of saved files.' + existing)
+        (failure ??
+          contracts +
+            (state.warning ?? 'No new errors in bounded TS/JS check of saved files.' + existing))
     }
     if (summary) result.content += '\n' + summary
     const shown = advised.get(signal) ?? []

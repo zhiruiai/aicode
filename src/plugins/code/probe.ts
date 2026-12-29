@@ -1,7 +1,7 @@
 import type TS from 'typescript'
 import type { Candidate } from './candidate.ts'
 import { clip } from '../../shared.ts'
-import { expandAlias, type Project } from './project.ts'
+import { expandAlias, referencedAlias, type Project } from './project.ts'
 import { keyOf, samples } from './samples.ts'
 import { callbackTrial } from './callbacks.ts'
 import { correlation } from './correlation.ts'
@@ -315,14 +315,23 @@ export function typeReview(
     signal.throwIfAborted()
     const source = program.getSourceFile(file)
     const prior = before?.getSourceFile(file)
-    if (source === prior) continue
+    if (!source || source === prior) continue
     const original = new Set(
       prior?.statements.filter(ts.isTypeAliasDeclaration).map((node) => node.getText(prior)),
     )
-    for (const alias of source?.statements ?? []) {
+    for (const alias of source.statements) {
       if (--remaining < 0) break
-      if (!ts.isTypeAliasDeclaration(alias) || original.has(alias.getText(source))) continue
+      if (!ts.isTypeAliasDeclaration(alias)) continue
       try {
+        if (original.has(alias.getText(source))) {
+          // A public alias can forward to a changed helper without changing its own text.
+          if (!sample && alias.typeParameters && ts.isTypeReferenceNode(alias.type)) {
+            const target = referencedAlias(ts, program.getTypeChecker(), alias.type)
+            if (target?.getSourceFile() === source && !original.has(target.getText(source)))
+              sample = samples(p, program, alias)
+          }
+          continue
+        }
         sample ??= samples(p, program, alias)
         boundary ??= specialization(ts, program, alias)
         // A mapped callback can supply concrete keys that a generic helper

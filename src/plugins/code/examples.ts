@@ -42,6 +42,10 @@ interface IssueContext {
   locate?: (type: TS.TypeNode) => string
 }
 
+function injected(alias: TS.TypeAliasDeclaration, name: string, length?: number) {
+  return length !== undefined && alias.name.text === name && alias.getStart() >= length
+}
+
 export function describeIssue(
   ts: typeof TS,
   program: TS.Program | undefined,
@@ -61,8 +65,6 @@ export function describeIssue(
   const checker = program.getTypeChecker()
   const start = issue.start
   const unit = issue.file
-  const injected = (alias: TS.TypeAliasDeclaration, name: string) =>
-    length !== undefined && alias.name.text === name && alias.getStart() >= length
   function visit(node: TS.Node): string | undefined {
     if (node.pos > start || start >= node.end) return
     if (
@@ -82,7 +84,7 @@ export function describeIssue(
       ),
     )
     if (actual === expected) return
-    if (!injected(assertion, 'AICodeExpect') || !injected(ref.alias, 'AICodeEqual'))
+    if (!injected(assertion, 'AICodeExpect', length) || !injected(ref.alias, 'AICodeEqual', length))
       return `${diagnostic()} | ${clip(ref.alias.name.text, 60)}<${actual}, ${expected}>`
     const location = locate?.(ref.type.typeArguments[0]!) ?? ''
     const label = expression ? clip(expression, 160) : 'TS' + issue.code
@@ -97,6 +99,7 @@ function assertions(
   p: Project,
   program: TS.Program,
   unit: TS.SourceFile,
+  length: number,
   edited?: ReadonlySet<string>,
 ) {
   const { ts } = p
@@ -141,7 +144,14 @@ function assertions(
   let found = false
   function check(node: TS.Node) {
     found = true
-    return !!edited?.size && touchesEdit(node)
+    if (!edited?.size) return false
+    // Only our comparator is known to use both arguments of a named comparison.
+    if (ts.isTypeReferenceNode(node) && !node.typeArguments) {
+      const ref = concreteReference(ts, checker, unit, node)
+      if (ref?.alias.getSourceFile() === unit && injected(ref.alias, 'AICodeEqual', length))
+        return touchesEdit(ref.type)
+    }
+    return touchesEdit(node)
   }
   const consumer = unit.statements.some((node) =>
     ts.isTypeAliasDeclaration(node)
@@ -223,7 +233,7 @@ function inspect(
   const unit = program.getSourceFile(file)!
   // Syntax errors are local to the disposable example. Editing imports
   // cannot repair them, so never replay a malformed probe.
-  const tests = syntax.length ? undefined : assertions(p, program, unit, edited)
+  const tests = syntax.length ? undefined : assertions(p, program, unit, source.length, edited)
   const watchable = !syntax.length && (negative || !!tests?.found)
   const shown = new Set<TS.TypeAliasDeclaration>()
   function locate(type: TS.TypeNode) {
