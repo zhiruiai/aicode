@@ -51,18 +51,21 @@ export function numberedLines(text: string, limit: number, start = 1, search?: S
   return { rows, count }
 }
 
-// A fresh project needs no recursive list round-trip. Disclose no names.
-export async function emptyRoot(root: string, signal: AbortSignal) {
+// Report an exact count only for small, flat workspaces. Never disclose names.
+export async function rootFileCount(root: string, signal: AbortSignal) {
   try {
     const dir = await opendir(await resolvePath(root, '.', signal))
+    let count = 0
     for await (const entry of dir) {
       signal.throwIfAborted()
-      if (!blocked(entry.name)) return false
+      if (blocked(entry.name)) continue
+      if (!entry.isFile() || count === 4) return
+      count++
     }
-    return true
+    return count
   } catch {
     signal.throwIfAborted()
-    return false
+    return undefined
   }
 }
 

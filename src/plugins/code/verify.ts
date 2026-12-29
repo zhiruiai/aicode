@@ -5,7 +5,7 @@ import type TS from 'typescript'
 import type { ToolCall } from '../../contracts.ts'
 import { clip, toolArgs } from '../../shared.ts'
 import { transientReads } from '../context-reads.ts'
-import { emptyRoot } from '../workspace/scan.ts'
+import { rootFileCount } from '../workspace/scan.ts'
 import type { Outcome } from '../tools.ts'
 import { isPage, pageDiagnostics, previewAdvice } from './page.ts'
 import type { typeCases } from './cases.ts'
@@ -303,16 +303,15 @@ export function verifyEdits(
   ctx.on('agent/start', async (signal, notes, data) => {
     const resumed: readonly string[] = (await ctx.get('tasks')?.resuming(signal)) ?? []
     const tools = ctx.tools
-    if (
-      !resumed.length &&
-      !pinned.size &&
-      tools.has('list') &&
-      tools.has('write') &&
-      (await emptyRoot(root, signal))
-    )
-      notes.push(
-        'Initially empty workspace. For a standalone page, write a compact, self-contained file directly. Give the main action visual priority, use desktop space deliberately, reflow at 320px and wire every control.',
-      )
+    if (!resumed.length && !pinned.size && tools.has('list') && tools.has('write')) {
+      const count = await rootFileCount(root, signal)
+      if (count === 0)
+        notes.push(
+          'Initially empty workspace. For a standalone page, write a compact, self-contained file directly. Give the main action visual priority, use desktop space deliberately, reflow at 320px and wire every control.',
+        )
+      else if (count)
+        notes.push(`Initial workspace: ${count} visible file${count === 1 ? '' : 's'} total.`)
+    }
     if (tools.has('read')) {
       for (const path of resumed.filter(isPage).slice(0, 4)) {
         const report = await pageDiagnostics(workspace, path, signal)

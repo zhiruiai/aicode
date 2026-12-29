@@ -180,12 +180,13 @@ export async function registerTools(
       (checking
         ? 'TS/JS edits automatically report new errors and recheck examples. '
         : 'TS/JS. ') +
-      'map(query/path), retrieve(query), impact(path), diagnostics(path) incl. HTML assets. line,column 1-based. rename preview: query=new name. probe(source): check saved code via ./ imports. Batch AICodeExpect<AICodeEqual<A,B>> assertions. query expands alias.',
+      'map(query/path), retrieve(query), impact(path), diagnostics(path) incl. HTML assets. Locations: path,line,column (1-based). rename preview: query=new name. probe(source): ./ imports must load any specified path. Batch AICodeExpect<AICodeEqual<A,B>> assertions. query expands alias.',
     async run(args, { signal }) {
       if (args.op === 'probe') {
-        if (!args.source || args.path || args.line || args.column)
-          throw new Error('Probe expects source with optional query and limit')
-        return checks.run(signal, args.source, args.limit, args.query)
+        if (!args.source || args.line || args.column)
+          throw new Error('Use {op:"probe",source:"..."} with ./ imports. Omit line and column.')
+        const target = args.path ? await getProject().sourceName(args.path, signal) : undefined
+        return checks.run(signal, args.source, args.limit, args.query, target)
       } else if (args.source !== undefined)
         throw new Error('Use op="probe" for source or diagnostics(path) for a file.')
       if (args.op === 'diagnostics' && args.path && isPage(args.path))

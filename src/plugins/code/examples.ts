@@ -215,12 +215,17 @@ function negativeExample(
   )
 }
 
+interface Probe {
+  source: string
+  roots: ReadonlySet<string>
+  limit: number
+  target?: string
+}
+
 function inspect(
   p: Project,
   signal: AbortSignal,
-  source: string,
-  roots: ReadonlySet<string>,
-  limit: number,
+  { source, roots, limit, target }: Probe,
   query?: string,
   edited?: ReadonlySet<string>,
 ) {
@@ -298,6 +303,9 @@ function inspect(
     const version = p.files.get(entry.fileName)?.version
     if (version) versions.set(entry.fileName, version)
   }
+  // A path asserts coverage. It must never add an unrelated file to the example.
+  if (target && !versions.has(target))
+    throw Error('Probe did not load the requested path. Import it from the workspace root using ./')
   // Resolution can change without the importing file changing (e.g. a new
   // part.ts taking precedence over part/index.ts). Keep only path metadata.
   const imports = new Map<string, ReturnType<Project['imports']>>()
@@ -314,6 +322,7 @@ function inspect(
   return {
     source,
     roots,
+    target,
     versions,
     watchable,
     candidates,
@@ -396,9 +405,7 @@ export function examples(ctx: Context, getProject: () => Project, verify: boolea
     const result = inspect(
       getProject(),
       signal,
-      previous.source,
-      previous.roots,
-      earlier ? 1 : previous.limit,
+      earlier ? { ...previous, limit: 1 } : previous,
       undefined,
       edited.get(signal),
     )
@@ -441,7 +448,7 @@ export function examples(ctx: Context, getProject: () => Project, verify: boolea
     rememberCandidate(signal: AbortSignal, candidate: Candidate) {
       candidates.set(signal, { candidate, sampled: false })
     },
-    async run(signal: AbortSignal, source: string, limit: number, query?: string) {
+    async run(signal: AbortSignal, source: string, limit: number, query?: string, target?: string) {
       const p = getProject()
       const roots = p.probeImports(source)
       // Empty relative roots alone miss some re-exports. Refresh on any possible
@@ -456,6 +463,7 @@ export function examples(ctx: Context, getProject: () => Project, verify: boolea
         last?.reusable &&
         !query &&
         last.source === source &&
+        last.target === target &&
         last.limit === limit &&
         p.complete &&
         last.revision === p.revision
@@ -463,7 +471,7 @@ export function examples(ctx: Context, getProject: () => Project, verify: boolea
         ctx.emit('code/probe', { passed: true, recheck: false, cached: true }, signal)
         return 'TypeScript probe passed (reused, unchanged inputs).'
       }
-      const result = inspect(p, signal, source, roots, limit, query, edited.get(signal))
+      const result = inspect(p, signal, { source, roots, limit, target }, query, edited.get(signal))
       if (verify && roots.size && result.watchable) {
         if (last?.reusable && last.source !== source) prior.set(signal, last)
         if (prior.get(signal)?.source === source) prior.delete(signal)

@@ -1,10 +1,12 @@
-import type { Message } from '../contracts.ts'
+import type { Message, ToolCall } from '../contracts.ts'
 import type { Outcome } from './tools.ts'
 
 export const minSharedOutput = 160
 
 // A verification plugin may append a durable receipt after the read finishes.
 export const transientReads = new WeakMap<Outcome, string>()
+// Only the tool that verified the receipt can shorten its model-facing call.
+export const replayCalls = new WeakMap<Outcome, (call: ToolCall) => ToolCall>()
 
 interface Read {
   file: string

@@ -11,7 +11,13 @@ import type { Plugin } from '../core/index.ts'
 import { clip, positive, estimate, toolArgs } from '../shared.ts'
 export { estimate } from '../shared.ts'
 import type { Outcome } from './tools.ts'
-import { minSharedOutput, olderReads, retainedReads, transientReads } from './context-reads.ts'
+import {
+  minSharedOutput,
+  olderReads,
+  replayCalls,
+  retainedReads,
+  transientReads,
+} from './context-reads.ts'
 
 export interface Exchange {
   prompt: string
@@ -239,10 +245,11 @@ function visible(blocks: readonly Round[]) {
 function fit(reply: Reply, results: readonly Outcome[], limit: number, margin: number) {
   // Replay a rejected call with valid JSON so the provider can accept its error.
   // Execution, approval and audit events retain the original arguments.
-  if (results.some((r) => !r.ok && !r.access)) {
+  if (results.some((r) => replayCalls.has(r) || (!r.ok && !r.access))) {
     const calls = reply.calls.map((call, i) => {
       const result = results[i]!
-      return result.ok || result.access || toolArgs(call) ? call : { ...call, arguments: '{}' }
+      if (result.ok) return replayCalls.get(result)?.(call) ?? call
+      return result.access || toolArgs(call) ? call : { ...call, arguments: '{}' }
     })
     reply = { ...reply, calls }
   }

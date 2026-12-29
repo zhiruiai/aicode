@@ -17,12 +17,7 @@ export const edit = z
     if (edits) {
       if (old !== undefined || text !== undefined || whole)
         reject('Use {path,edits:[{old,new}]}. Omit top-level old, new and whole.')
-    } else if (whole) {
-      if (old !== undefined || text === undefined)
-        reject(
-          'Use {path,whole:true,new} without old for a complete file. For a partial edit remove whole.',
-        )
-    } else if (old === undefined || text === undefined)
+    } else if (text === undefined || (!whole && old === undefined))
       reject('Use {path,old,new} for a unique match, or {path,whole:true,new} for a complete file.')
   })
 
@@ -81,6 +76,9 @@ export function plan(
   const mixed = crlf && /(?<!\r)\n/.test(content)
   const normalize = (text: string) => (mixed ? text : text.replace(/\r?\n/g, crlf ? '\r\n' : '\n'))
   if (whole) {
+    // A supplied old body is an additional guard, never permission to replace a fragment.
+    if (old !== undefined && normalize(old) !== content)
+      throw Error('Whole edit requires the complete old file. For a partial edit omit whole.')
     let text = normalize(replacement!)
     if (content.startsWith('\uFEFF') && !text.startsWith('\uFEFF')) text = '\uFEFF' + text
     return { text, ranges: undefined }

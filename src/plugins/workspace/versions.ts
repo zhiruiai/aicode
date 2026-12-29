@@ -3,16 +3,21 @@ import type { Context } from 'cordis'
 import type { Message, ToolCall } from '../../contracts.ts'
 import { toolArgs } from '../../shared.ts'
 import { outputReference } from '../context.ts'
-import { confirmVersion } from '../context-reads.ts'
+import { confirmVersion, replayCalls } from '../context-reads.ts'
 import { identity, type Snapshot } from './files.ts'
 import { numberedLines } from './scan.ts'
 
-interface Source {
-  call: ToolCall
-  raw: string
-  name: string
-  id: string
+function capture(call: ToolCall) {
+  const { arguments: raw, name, id } = call
+  return {
+    call,
+    name,
+    id,
+    matches: (other?: ToolCall) =>
+      other === call && call.arguments === raw && call.name === name && call.id === id,
+  }
 }
+type Source = ReturnType<typeof capture>
 type Reads = WeakMap<ToolCall, { source: Source; output: string }>
 type Location = [index: number, offset: number]
 type Original = { at: Location; source: Source; ordinal: number }
@@ -36,15 +41,7 @@ function receipt(messages: readonly Message[], index: number, offset: number, so
   const assistant = messages[index]
   const result = messages[index + offset + 1]
   if (assistant?.role !== 'assistant' || result?.role !== 'tool') return
-  const call = assistant.calls[offset]
-  if (
-    call !== source.call ||
-    call.arguments !== source.raw ||
-    call.name !== source.name ||
-    call.id !== source.id ||
-    result.id !== source.id
-  )
-    return
+  if (result.id !== source.id || !source.matches(assistant.calls[offset])) return
   return result.content
 }
 
@@ -111,7 +108,14 @@ export function visibleVersions(ctx: Context, root: string) {
     if (evidence?.file !== file || result.content !== evidence.output) return
     if (call.name === 'edit' && (args.whole !== true || args.new !== evidence.submitted)) return
     if (call.name === 'write' && args.content !== evidence.submitted) return
-    evidence.source = { call, raw: call.arguments, name: call.name, id: call.id }
+    if (call.name === 'edit' && args.old !== undefined) {
+      // Bind the visible revision to the compact call, leaving the audit record intact.
+      const original = capture(call)
+      const compact = { ...call, arguments: JSON.stringify({ ...args, old: undefined }) }
+      replayCalls.set(result, (c) => (original.matches(c) ? compact : c))
+      call = compact
+    }
+    evidence.source = capture(call)
     if (call.name === 'read') {
       pending.reads.set(call, { source: evidence.source, output: evidence.output })
       confirmVersion(result, file, evidence.version)
