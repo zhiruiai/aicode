@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import { defineTool, type Tool } from '../../contracts.ts'
 import { resolvePath, readText } from '../workspace/files.ts'
-import { numberedLines } from '../workspace/scan.ts'
+import { readPage } from '../workspace/scan.ts'
 import { path, readRange } from '../workspace/schema.ts'
 import type { turn } from './turn.ts'
 
@@ -45,10 +45,9 @@ export function bufferTools(
       description:
         'Read an existing file from the editor, including unsaved changes. Separate from disk.',
       schema: readRange,
-      async run({ path, start, limit }, { signal }) {
-        const { version, content } = await snapshot(path, signal)
-        const { rows, count } = numberedLines(content, limit, start)
-        return 'buffer ' + version + ' (' + count + ' lines)\n' + rows.join('\n')
+      async run({ path, start, limit }, context) {
+        const { version, content } = await snapshot(path, context.signal)
+        return readPage(context, 'buffer ' + version, content, start, limit).output
       },
     }),
   ]

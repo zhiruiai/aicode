@@ -1,5 +1,8 @@
 import { lstat, opendir } from 'node:fs/promises'
 import { basename, join, posix, relative, sep } from 'node:path'
+import type { ToolContext } from '../../contracts.ts'
+import { clip } from '../../shared.ts'
+import { maxToolOutput, pagedRead } from '../tools.ts'
 import { blocked, readText, resolvePath } from './files.ts'
 import type { Scan } from './schema.ts'
 
@@ -49,6 +52,40 @@ export function numberedLines(text: string, limit: number, start = 1, search?: S
     if (query && rows.length === limit) break
   }
   return { rows, count }
+}
+
+export function readPage(
+  context: ToolContext,
+  label: string,
+  text: string,
+  start: number,
+  limit: number,
+) {
+  const { rows, count } = numberedLines(text, limit, start)
+  if (start > Math.max(1, count))
+    throw Error(`start=${start} exceeds file length (${count} lines).`)
+  const header = `${label} (${count} lines)\n`
+  const sizes: number[] = []
+  let size = header.length
+  for (const row of rows) {
+    size += row.length + (sizes.length ? 1 : 0)
+    if (size > maxToolOutput) break
+    sizes.push(size)
+  }
+  const complete = start === 1 && sizes.length === count
+  // Recompute the cursor even when the context window imposes a second, smaller cap.
+  const output = pagedRead(context, (cap) => {
+    for (let n = sizes.length; n > 0; n--) {
+      const next = start + n
+      const more = next <= count ? `\n[next start=${next}]` : ''
+      if (sizes[n - 1]! + more.length <= cap) return header + rows.slice(0, n).join('\n') + more
+    }
+    if (!count) return clip(header, cap)
+    const note = `\n[line ${start} clipped${start < count ? ', next start=' + (start + 1) : ''}]`
+    if (cap <= header.length + note.length) return clip('[read truncated]', cap)
+    return header + clip(rows[0]!, cap - header.length - note.length) + note
+  })
+  return { output, complete }
 }
 
 // Report an exact count only for small, flat workspaces. Never disclose names.

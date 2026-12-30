@@ -10,14 +10,14 @@ function revision(path: string, version: string) {
   return file + '\0' + version
 }
 
-// Successful reads have already passed schema validation. Count the effective
-// line range, including the default limit and requests clipped by end of file.
+// Count the actual tool page, including reads shortened by the character budget.
 function readKey(call: ToolCall, content: string) {
   const header = /^version ([a-f0-9]{16}) \((\d+) lines\)/.exec(content)
   if (!header) return
   const { path, start = 1, limit = 120 } = JSON.parse(call.arguments)
   const file = revision(path, header[1]!)
-  const end = Math.min(start + limit - 1, Number(header[2]))
+  const next = /\n\[(?:line \d+ clipped, )?next start=(\d+)\]$/.exec(content)
+  const end = next ? Number(next[1]) - 1 : Math.min(start + limit - 1, Number(header[2]))
   return { file, range: JSON.stringify([file, start, end]), hasLines: start <= end }
 }
 

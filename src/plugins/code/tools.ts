@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { defineTool, toolParameters, type ToolSpec } from '../../contracts.ts'
 import { clip } from '../../shared.ts'
 import { confirmGroup } from '../context-reads.ts'
+import { fitOutput, maxToolOutput, pagedRead } from '../tools.ts'
 import { filePosition, probeSource } from '../workspace/schema.ts'
 import { display, positionOf, type CodeWorkspace, type Project } from './project.ts'
 import { describeIssue, examples } from './examples.ts'
@@ -228,13 +229,25 @@ export async function registerTools(
           signal,
         )
         if (results.length && results.every((r) => !r.ok)) throw Error(results[0]!.content)
-        const content = results
-          .map((r, i) => paths[i] + '\n' + clip(r.content, 1000))
-          .concat(notes)
-          .join('\n')
-        if (!notes.length && results.every((r) => r.content.length <= 1000))
-          confirmGroup(context, results, paths, content)
-        return content || '(none)'
+        if (!results.length) return notes.join('\n') || '(none)'
+        const labels = paths.concat(notes).join('\n')
+        const budget = (cap: number) =>
+          Math.min(1000, Math.floor((cap - labels.length) / paths.length) - 1)
+        return pagedRead(
+          context,
+          (cap) => {
+            const size = budget(cap)
+            if (size <= 0) return clip(labels + '\n[truncated]', cap)
+            return results
+              .map((r, i) => paths[i] + '\n' + fitOutput(r, size))
+              .concat(notes)
+              .join('\n')
+          },
+          (result) => {
+            if (!notes.length && results.every((r) => r.content.length <= budget(maxToolOutput)))
+              confirmGroup(result, results, paths)
+          },
+        )
       }
       if (args.op === 'map')
         return repositoryMap(p, signal, { file, query, limit: args.limit }) || '(none)'

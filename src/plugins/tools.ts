@@ -20,7 +20,36 @@ export interface Outcome {
 }
 
 // Bind metadata to the actual receipt, never a model-supplied call ID.
-export const onReadResult = new WeakMap<ToolContext, (result: Outcome) => void>()
+const onReadResult = new WeakMap<ToolContext, (result: Outcome) => void>()
+export const maxToolOutput = 24000
+type Output = Pick<Outcome, 'content'>
+const pages = new WeakMap<Output, { content: string; render: (cap: number) => string }>()
+
+// Let a read shorten its own receipt without undoing redactions or dropping diagnostics.
+export function pagedRead(
+  context: ToolContext,
+  render: (cap: number) => string,
+  confirm?: (result: Outcome) => void,
+) {
+  const content = render(maxToolOutput)
+  onReadResult.set(context, (result) => {
+    if (result.content !== content) return
+    pages.set(result, { content, render })
+    confirm?.(result)
+  })
+  return content
+}
+
+export function fitOutput(result: Output, cap: number) {
+  if (result.content.length <= cap) return result.content
+  const page = pages.get(result)
+  if (page && (page.content === result.content || result.content.startsWith(page.content + '\n'))) {
+    const notes = clip(result.content.slice(page.content.length), Math.floor(cap / 2))
+    return page.render(cap - notes.length) + notes
+  }
+  return clip(result.content, cap)
+}
+
 // A saved file and its optional check have independent outcomes.
 export const inlineChecks = new WeakMap<Outcome, Outcome | null>()
 // A projected input can fail validation before it has any native calls.
@@ -159,7 +188,7 @@ export function toolkit(
           }
           if (!nested && !needsApproval(tool)) outer.set(context, name)
           const content = await invoke(context)
-          result = { id, ok: true, content: clip(content, 24000), access: tool.access }
+          result = { id, ok: true, content: clip(content, maxToolOutput), access: tool.access }
         } catch (error) {
           result = { id, ok: false, content: 'Error: ' + clip(errorText(error), 6000) }
           if (dispatched) result.access = tool.access
@@ -176,7 +205,7 @@ export function toolkit(
           result.ok &&
           result.access === 'read'
         ) {
-          result.content = clip(text, 24000)
+          result.content = clip(text, maxToolOutput)
           result.transformed = true
         }
         if (result.ok && result.access === 'read' && !result.transformed)
@@ -298,7 +327,14 @@ export function toolkit(
           const key = call.name + ':' + call.arguments
           const cached = pending.get(key)
           if (cached) {
-            queue.push(cached.then((value) => ({ ...value, id: call.id })))
+            queue.push(
+              cached.then((value) => {
+                const copy = { ...value, id: call.id }
+                const page = pages.get(value)
+                if (page) pages.set(copy, page)
+                return copy
+              }),
+            )
           } else {
             const task = execute(call, signal, meter, nested)
             pending.set(key, task)

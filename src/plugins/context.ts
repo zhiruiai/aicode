@@ -10,7 +10,7 @@ import {
 import type { Plugin } from '../core/index.ts'
 import { clip, positive, estimate, toolArgs } from '../shared.ts'
 export { estimate } from '../shared.ts'
-import type { Outcome } from './tools.ts'
+import { fitOutput, type Outcome } from './tools.ts'
 import {
   checkedWrites,
   coveredReads,
@@ -203,10 +203,10 @@ function transaction(
   const content = reply.reasoning == null ? clip(reply.content, 1024) : reply.content
   return round([
     { role: 'assistant', ...reply, content },
-    ...results.map(({ id, content }): Message => ({
+    ...results.map((result): Message => ({
       role: 'tool',
-      id,
-      content: clip(content, cap),
+      id: result.id,
+      content: fitOutput(result, cap),
     })),
   ])
 }

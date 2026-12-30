@@ -103,7 +103,8 @@ export function plan(
 
   const changes = edits ?? [{ old: old!, new: replacement! }]
   // Resolve every literal against the same input, including overlapping matches.
-  const ranges = changes.map((change, index) => {
+  const ranges: (Replacement & { index: number })[] = []
+  for (const [index, change] of changes.entries()) {
     const original = normalize(change.old)
     const text = normalize(change.new)
     const start = content.indexOf(original)
@@ -111,7 +112,14 @@ export function plan(
     const second = start < 0 ? -1 : content.indexOf(original, start + 1)
     if (start < 0 || second >= 0) {
       checkRevision()
-      if (start < 0) throw mismatch(label + ' not found.', before, current)
+      if (start < 0) {
+        const prior = ranges.find((range) => range.text === original)
+        if (prior)
+          throw Error(
+            `${label} not found. Match the original file or merge with edit ${prior.index} that creates this text.`,
+          )
+        throw mismatch(label + ' not found.', before, current)
+      }
       let line = 1
       let firstLine = 1
       for (let i = 0; i < second; i++) {
@@ -121,15 +129,11 @@ export function plan(
       }
       const where =
         firstLine === line ? `twice on line ${line}` : `on lines ${firstLine} and ${line}`
-      throw mismatch(
-        `${label} must be unique. Matches ${where}. Include more surrounding text.`,
-        before,
-        current,
-      )
+      throw Error(`${label} must be unique. Matches ${where}. Include adjacent text in old.`)
     }
     if (original === text) throw Error(label + ' would leave the file unchanged.')
-    return { start, end: start + original.length, text, index: index + 1 }
-  })
+    ranges.push({ start, end: start + original.length, text, index: index + 1 })
+  }
   return combine(content, ranges)
 }
 

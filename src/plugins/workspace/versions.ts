@@ -4,7 +4,7 @@ import type { Message, ToolCall } from '../../contracts.ts'
 import { toolArgs } from '../../shared.ts'
 import { outputReference } from '../context.ts'
 import { confirmVersion, replayCalls, replayGroups } from '../context-reads.ts'
-import type { Outcome } from '../tools.ts'
+import { maxToolOutput, type Outcome } from '../tools.ts'
 import { identity, type Snapshot } from './files.ts'
 import { numberedLines } from './scan.ts'
 
@@ -155,7 +155,7 @@ export function visibleVersions(ctx: Context, root: string) {
     } else if (
       call.name === 'edit' &&
       evidence.submitted !== undefined &&
-      evidence.submitted.length <= 24000
+      evidence.submitted.length <= maxToolOutput
     ) {
       const { source, submitted } = evidence
       confirmVersion(result, file, evidence.version, {

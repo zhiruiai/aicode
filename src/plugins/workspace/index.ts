@@ -10,7 +10,7 @@ import { edit, editList, plan } from './edit.ts'
 import { bindGroup, visibleVersions } from './versions.ts'
 import { focusFiles } from './focus.ts'
 import { commit, type Journal, resolvePath, snapshot, workspaceEdits } from './files.ts'
-import { numberedLines, scan } from './scan.ts'
+import { readPage, scan } from './scan.ts'
 import { listing, path, probeSource, readRange, search } from './schema.ts'
 
 const probe = z.union([z.array(probeSource).length(2), probeSource]).optional()
@@ -135,13 +135,18 @@ export function workspaceTools(
       description: '1-based UTF-8 lines and version. Batch known paths once.',
       access: 'read',
       schema: readRange,
-      async run({ path, start, limit }, { signal }) {
+      async run({ path, start, limit }, context) {
+        const { signal } = context
         const file = await resolvePath(base, path, signal)
         const before = await snapshot(file, signal)
-        const { rows, count } = numberedLines(before.content, limit, start)
-        const output = `version ${before.version} (${count} lines)\n${rows.join('\n')}`
-        if (start === 1 && rows.length === count && output.length <= 24000)
-          versions?.remember(signal, file, before, output)
+        const { output, complete } = readPage(
+          context,
+          'version ' + before.version,
+          before.content,
+          start,
+          limit,
+        )
+        if (complete) versions?.remember(signal, file, before, output)
         else versions?.observe(signal, file, before)
         return output
       },

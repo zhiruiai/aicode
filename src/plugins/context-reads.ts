@@ -1,6 +1,6 @@
-import type { Message, ToolCall, ToolContext } from '../contracts.ts'
+import type { Message, ToolCall } from '../contracts.ts'
 import { toolArgs } from '../shared.ts'
-import { inlineChecks, onReadResult, type Outcome } from './tools.ts'
+import { inlineChecks, type Outcome } from './tools.ts'
 
 export const minSharedOutput = 160
 
@@ -46,21 +46,14 @@ const confirmed = new WeakMap<Outcome, Read>()
 const groups = new WeakMap<Outcome, { content: string; paths: string[] }>()
 const sources = new WeakMap<Message, readonly string[]>()
 
-export function confirmGroup(
-  context: ToolContext,
-  results: Outcome[],
-  paths: string[],
-  content: string,
-) {
+export function confirmGroup(result: Outcome, results: Outcome[], paths: string[]) {
   if (
     !paths.length ||
     results.length !== paths.length ||
     results.some((r) => !r.ok || r.transformed || confirmed.get(r)?.output !== r.content)
   )
     return
-  onReadResult.set(context, (result) => {
-    if (result.content === content) groups.set(result, { content, paths })
-  })
+  groups.set(result, { content: result.content, paths })
 }
 
 export function confirmVersion(
