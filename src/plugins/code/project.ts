@@ -42,6 +42,26 @@ export function missingModule(issue: TS.Diagnostic) {
   return /^['"]\.{1,2}(?:\/|['"])/.test(diagnosticToken(issue)) ? 'local' : 'external'
 }
 
+// Missing exports can surface as spelling suggestions or named/default hints.
+// Only trust binding errors for modules in the indexed workspace.
+export function localBindingError(p: Project, program: TS.Program, d: TS.Diagnostic) {
+  const { file, start, code } = d
+  if (
+    !file ||
+    start === undefined ||
+    ![1192, 2305, 2306, 2459, 2460, 2613, 2614, 2724].includes(code)
+  )
+    return false
+  const node = file.statements.find((s) => s.pos <= start && start < s.end)
+  if (!node || !(p.ts.isImportDeclaration(node) || p.ts.isExportDeclaration(node))) return false
+  const path = node.moduleSpecifier
+  if (!path || !p.ts.isStringLiteral(path) || !p.ts.isExternalModuleNameRelative(path.text))
+    return false
+  if (code === 2306) return !!p.imports(file.fileName).get(path.text)
+  const module = program.getTypeChecker().getSymbolAtLocation(path)
+  return !!module?.declarations?.some((s) => p.files.has(s.getSourceFile().fileName))
+}
+
 export function syntaxExcerpt(text: string, pos: number) {
   const left = text.slice(Math.max(0, pos - 60), pos)
   return ' | ' + JSON.stringify(left + '▏' + text.slice(pos, pos + 32))

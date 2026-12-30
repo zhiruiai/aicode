@@ -1,5 +1,4 @@
 import { spawn } from 'node:child_process'
-import { once } from 'node:events'
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { maxOutput, svgName, type ReferenceOptions } from './options.ts'
@@ -105,6 +104,13 @@ export async function pi({
     },
   )
   child.stderr.resume()
-  const [status] = await once(child, 'close')
+  // An abort emits error before close. Wait for the writer to exit before
+  // inspecting or disposing its workspace.
+  const status = await new Promise<number | null>((resolve, reject) => {
+    child.once('error', (error) => {
+      if (!signal.aborted) reject(error)
+    })
+    child.once('close', resolve)
+  })
   return status === 0
 }

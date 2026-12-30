@@ -18,6 +18,7 @@ import {
   diagnosticToken,
   display,
   isSource,
+  localBindingError,
   missingModule,
   newDiagnostics,
   syntaxExcerpt,
@@ -171,21 +172,10 @@ async function compare(
       let known: ReturnType<typeof resolvedBindings> | undefined
       return issues.filter((d) => {
         // Incomplete declarations can hide array constraints, index keys or paired types.
-        if ([2313, 2321, 2370, 2536, 2574, 2749].includes(d.code)) return p.complete && !missing
+        if ([2313, 2321, 2370, 2536, 2574, 2578, 2749].includes(d.code))
+          return p.complete && !missing
         if (localErrors.has(d.code)) return !(missing && (d.code === 2339 || d.code === 2551))
-        // TS can replace "no exported member" with a spelling suggestion
-        // or a named/default import hint. Require an indexed local module.
-        if (d.start !== undefined && [1192, 2460, 2613, 2614, 2724].includes(d.code)) {
-          const at = d.start
-          const node = src.statements.find((s) => s.pos <= at && at < s.end)
-          if (!node || !(p.ts.isImportDeclaration(node) || p.ts.isExportDeclaration(node)))
-            return false
-          const path = node.moduleSpecifier
-          if (!path || !p.ts.isStringLiteral(path) || !p.ts.isExternalModuleNameRelative(path.text))
-            return false
-          const module = program.getTypeChecker().getSymbolAtLocation(path)
-          return !!module?.declarations?.some((s) => p.files.has(s.getSourceFile().fileName))
-        }
+        if (localBindingError(p, program, d)) return true
         if (d.start === undefined || ![2304, 2307, 2503, 2552, 2792, 18004].includes(d.code))
           return false
         known ??= resolvedBindings(p, state.before, src)

@@ -7,6 +7,7 @@ import {
   diagnosticText,
   display,
   expandAlias,
+  localBindingError,
   missingModule,
   referencedAlias,
   syntaxExcerpt,
@@ -223,6 +224,23 @@ interface Probe {
   target?: string
 }
 
+// An imported type can silently become any even when the file resolves.
+// Inspect only the workspace sources actually loaded by this example.
+export function dependencyIssue(p: Project, service: TS.LanguageService, signal: AbortSignal) {
+  const program = service.getProgram()!
+  for (const { fileName } of program.getSourceFiles()) {
+    if (!p.files.has(fileName)) continue
+    signal.throwIfAborted()
+    let issue: TS.Diagnostic | undefined = service.getSyntacticDiagnostics(fileName)[0]
+    if (!issue && Array.from(p.imports(fileName).keys()).some(p.ts.isExternalModuleNameRelative))
+      issue = service
+        .getSemanticDiagnostics(fileName)
+        .find((d) => missingModule(d) === 'local' || localBindingError(p, program, d))
+    if (issue) return display(fileName) + ': ' + clip(diagnosticText(p.ts, issue), 200)
+  }
+  return undefined
+}
+
 function inspect(
   p: Project,
   signal: AbortSignal,
@@ -309,25 +327,16 @@ function inspect(
     throw Error('Probe did not load the requested path. Import it from the workspace root using ./')
   // Resolution can change without the importing file changing (e.g. a new
   // part.ts taking precedence over part/index.ts). Keep only path metadata.
-  const imports = new Map<string, ReturnType<Project['imports']>>()
-  let missing = issues.some((issue) => missingModule(issue) !== undefined)
-  let resolved = p.complete && versions.size > 0 && roots.size > 0 && !missing
-  for (const name of versions.keys()) {
-    const edges = p.imports(name)
-    imports.set(name, edges)
-    const unresolved = Array.from(edges).filter(([, target]) => !target)
-    if (!unresolved.length) continue
-    resolved = false
-    // A missing local type can silently become any in a downstream assertion.
-    // Confirm a compiler diagnostic before flagging assets or ambient modules.
-    if (missing || !unresolved.some(([path]) => p.ts.isExternalModuleNameRelative(path))) continue
-    const issue = service.getSemanticDiagnostics(name).find((d) => missingModule(d) === 'local')
-    if (!issue) continue
-    missing = true
-    rows.unshift(
-      'Probe inconclusive. ' + display(name) + ': ' + clip(diagnosticText(p.ts, issue), 200),
-    )
-  }
+  const imports = new Map(Array.from(versions.keys(), (name) => [name, p.imports(name)]))
+  const dependency = syntax.length ? undefined : dependencyIssue(p, service, signal)
+  if (dependency) rows.unshift('Probe inconclusive. ' + dependency)
+  const missing = !!dependency || issues.some((issue) => missingModule(issue) !== undefined)
+  const resolved =
+    p.complete &&
+    versions.size > 0 &&
+    roots.size > 0 &&
+    !missing &&
+    Array.from(imports.values()).every((edges) => !Array.from(edges.values()).includes(undefined))
   const candidates = new Map(Array.from(roots, (name) => [name, p.files.get(name)?.version]))
   const reusable = !!tests?.consumer && !query && !negative && !issues.length && resolved
   return {
@@ -501,7 +510,9 @@ export function examples(ctx: Context, getProject: () => Project, verify: boolea
         ? 'Inferred only, no assertion checked.\n' + result.detail
         : result.passed
           ? ('TypeScript probe passed. ' + result.detail).trimEnd()
-          : 'TypeScript probe failed.\n' + result.detail
+          : result.missing
+            ? result.detail
+            : 'TypeScript probe failed.\n' + result.detail
       // Keep the scope visible even if a long diagnostic is clipped.
       const scope = result.versions.size
         ? ''

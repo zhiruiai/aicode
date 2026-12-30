@@ -203,7 +203,7 @@ export async function trial(
     failure = error
   }
   const ms = Math.round(performance.now() - started)
-  const timedOut = signal.aborted && !completed
+  const timedOut = signal.aborted
   const stats = service.stats
   if (!stats.requests)
     throw Error('No model requests. Check ' + agent + ' installation and configuration.')
@@ -212,18 +212,22 @@ export async function trial(
   // next request closes the last one. An interrupted write has no such boundary.
   if (watchPi && !timedOut && (completed || stats.denied)) await capture(stats.requests, final)
   const { changed, invalid, files } = final
+  // The code may already be correct when the agent runs out of replies.
+  // Never score a possibly interrupted write or feed hidden checks back.
+  const errors = timedOut || invalid ? undefined : await gradeDiagnostics(task, root)
+  const finalCode = timedOut ? null : invalid ? 'files' : errors ? 'assertions' : 'passed'
   let status: 'files' | 'agent' | 'assertions' | 'passed'
   let diagnostics: Diagnostic[] | undefined
-  if (invalid) {
+  if (invalid && !timedOut) {
     status = 'files'
     diagnostics = [{ location: 'workspace', kind: invalid, count: 1 }]
-  } else if (!completed || !stats.answered || stats.denied) {
+  } else if (!finalCode || !completed || !stats.answered || stats.denied) {
     status = 'agent'
     const kind = stats.denied ? 'request-limit' : !completed ? 'incomplete' : 'unanswered'
     diagnostics = [{ location: 'agent', kind, count: 1 }]
   } else {
-    diagnostics = await gradeDiagnostics(task, root)
-    status = diagnostics ? 'assertions' : 'passed'
+    diagnostics = errors
+    status = finalCode
   }
   const observed = observations.report(failure, completed, stats.answered, stats.denied)
   let firstEdit: 'passed' | 'assertions' | 'files' | null = null
@@ -231,11 +235,12 @@ export async function trial(
   if (initial) {
     if (initial.invalid) firstEdit = 'files'
     else if (
-      (status === 'passed' || status === 'assertions') &&
+      finalCode &&
+      finalCode !== 'files' &&
       paths.every((name) => initial.files[name] === files[name])
     ) {
       // A byte-identical final submission already has a hidden verdict.
-      firstEdit = status
+      firstEdit = finalCode
     } else {
       const separate = join(dir.path, 'first-edit')
       await populate(separate, initial.files)
@@ -246,6 +251,7 @@ export async function trial(
     agent,
     task: task.name,
     status,
+    finalCode,
     ...(diagnostics && { diagnostics }),
     ms,
     changed,

@@ -18,11 +18,12 @@ import { limit } from './eval/runner.ts'
 
 const agents = ['focus', 'pi'] as const
 const defaultRounds = 2
+type Result = Awaited<ReturnType<typeof trial>>
 type Runner = (
   agent: (typeof agents)[number],
   task: Task,
   target: Target,
-) => ReturnType<typeof trial>
+) => Promise<Omit<Result, 'finalCode'> & { finalCode?: Result['finalCode'] }>
 
 function validateRounds(rounds: number) {
   if (!Number.isInteger(rounds) || rounds < 1 || rounds > 3) throw Error('Use 1..3 rounds')
@@ -266,6 +267,7 @@ async function main() {
 }
 
 const count = z.int().nonnegative()
+const verdict = z.enum(['passed', 'assertions', 'files']).nullish()
 const digest = z.string().regex(/^[0-9a-f]{64}$/)
 const sdkVersion = z.string().regex(/^\d+\.\d+\.\d+(?:-rc\.\d+)?$/)
 const attempt = z.object({
@@ -282,7 +284,8 @@ const attempt = z.object({
   currentVersion: sdkVersion.optional(),
   baselineVersion: sdkVersion.optional(),
   firstMutationOk: z.boolean().nullish(),
-  firstEdit: z.enum(['passed', 'assertions', 'files']).nullish(),
+  firstEdit: verdict,
+  finalCode: verdict,
   firstEditRequest: z.int().min(1).max(limit).nullish(),
   focusedFiles: count.max(4).optional(),
   focusReadsBeforeWrite: count.optional(),
@@ -358,6 +361,8 @@ function totals(rows: Attempt[]) {
       attemptsWithRepoMap: mapRows.filter((row) => row.repoMapSent).length,
     }),
     passed,
+    codePassed: rows.filter((row) => row.finalCode === 'passed').length,
+    codeUngraded: rows.filter((row) => row.finalCode === null).length,
     input,
     output,
     tokens,
@@ -404,6 +409,15 @@ function analyze(records: readonly unknown[]) {
   const subject = !baseline && rows.some((r) => r.agent === 'aicode') ? 'aicode' : 'focus'
   const hashes = new Map<string, string>()
   for (const row of rows) {
+    // Legacy incomplete attempts have no final code grade. The first edit
+    // alone says nothing about what survived later tool calls.
+    if (row.finalCode === undefined)
+      row.finalCode = row.status === 'agent' || row.incomplete === 'timeout' ? null : row.status
+    if (
+      (row.incomplete === 'timeout' && (row.finalCode !== null || row.status === 'passed')) ||
+      (row.incomplete !== 'timeout' && row.status !== 'agent' && row.finalCode !== row.status)
+    )
+      throw Error('Inconsistent final code verdict')
     if (row.maxRequests !== rows[0]?.maxRequests || row.requests > row.maxRequests)
       throw Error('Inconsistent request limit')
     if (
@@ -537,6 +551,10 @@ function analyze(records: readonly unknown[]) {
   }
   const pi = other
   const outcomes = { both, focusOnly: focus.passed - both, piOnly: pi.passed - both, neither }
+  const codeGainPp =
+    focus.codeUngraded || pi.codeUngraded
+      ? null
+      : (100 * (focus.codePassed - pi.codePassed)) / pairs
   const passGainPp = (100 * (focus.passed - pi.passed)) / pairs
   const timeSavingsPct = pi.ms ? (100 * (pi.ms - focus.ms)) / pi.ms : null
   const tokenSavingsPct =
@@ -544,6 +562,8 @@ function analyze(records: readonly unknown[]) {
       ? null
       : (100 * (pi.tokens * focus.passed - focus.tokens * pi.passed)) / (pi.tokens * focus.passed)
   const developmentGate =
+    codeGainPp !== null &&
+    codeGainPp > 0 &&
     passGainPp >= 10 &&
     tokenSavingsPct !== null &&
     tokenSavingsPct >= 20 &&
@@ -555,6 +575,7 @@ function analyze(records: readonly unknown[]) {
     shared: { focus: shared.current, pi: shared.baseline },
     focus,
     pi,
+    codeGainPp,
     passGainPp,
     tokenSavingsPct,
     timeSavingsPct,

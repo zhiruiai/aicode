@@ -162,7 +162,7 @@
       }
       .progress {
         display: grid;
-        grid-template-columns: 1.4fr repeat(6, 1fr);
+        grid-template-columns: 1.4fr repeat(8, 1fr);
         align-items: center;
         gap: 10px;
         padding: 12px 0;
@@ -363,7 +363,7 @@
         </div>
         <div id="progress"></div>
         <p class="muted">
-          首次写入成功后，等同批工具执行完再取样。首改未通过、最终通过的任务计入后续修复。首改通过后未交付也计入转失败。首批中断表示文件有变动或异常，但没能取得首改成绩。
+          首改按首批工具完成后的文件评分。最终代码通过且正常回复才算完整交付。超时或旧记录缺少最终代码成绩时单列为未评分。首改通过后未能交付的任务可能只缺回复。
         </p>
       </section>
       <section class="panel">
@@ -470,7 +470,7 @@
         s.planMatched ? '计划完整' : '历史计划未核实',
       ].join('  ·  ')
       for (const [label, get] of [
-        [versions ? '最终通过次数' : '通过次数', (r) => r.passed + ' / ' + s.pairs],
+        ['完整交付次数', (r) => r.passed + ' / ' + s.pairs],
         versions
           ? ['模型请求次数', (r) => fmt(r.requests)]
           : ['每次成功 Token', (r) => fmt(r.tokensPerSuccess)],
@@ -500,10 +500,12 @@
       const stages = [
         ['firstEditPassed', '首改通过', (r) => r.firstEdit === 'passed'],
         ['repaired', '后续修复', (r) => r.firstEdit && r.firstEdit !== 'passed' && wins(r)],
-        ['lostAfterPass', '转失败', (r) => r.firstEdit === 'passed' && !wins(r)],
+        ['lostAfterPass', '首改通过后未交付', (r) => r.firstEdit === 'passed' && !wins(r)],
         ['noEdit', '未改', (r) => r.firstEdit === null && !interrupted(r)],
         ['interrupted', '首批中断', interrupted],
-        ['passed', '最终通过', wins],
+        ['codePassed', '最终代码通过', (r) => r.finalCode === 'passed'],
+        ['codeUngraded', '代码未评分', (r) => r.finalCode === null],
+        ['passed', '完整交付', wins],
       ]
       if (versions || s.subject === 'aicode') {
         $('changes').hidden = $('stageLabel').hidden = false
@@ -537,17 +539,19 @@
           '两项通过率均以全部尝试为分母。首改旁的 # 表示完成首改的请求序号，包括重试。结果按最终状态筛选，进展筛选匹配任一版本。'
       } else {
         $('goal').textContent =
-          '与 Pi 相比，AICode 通过率' +
+          '与 Pi 相比，AICode 的最终代码通过率' +
+          diff(s.codeGainPp, '高', '低', ' 个百分点') +
+          '，完整交付率' +
           diff(s.passGainPp, '高', '低', ' 个百分点') +
           '，累计耗时' +
           diff(s.timeSavingsPct, '少', '多', '%') +
           '。每次成功的 Token ' +
           diff(s.tokenSavingsPct, '少', '多', '%') +
           '。' +
-          (s.developmentGate ? '三项指标达标。' : '三项指标未同时达标。') +
+          (s.developmentGate ? '开发目标达标。' : '开发目标未全部达标。') +
           (s.sampleFloorMet ? '样本量达标。' : '样本量不足。')
         $('method').textContent =
-          '开发目标为通过率领先至少 10 个百分点，每次成功 Token 至少节省 20%，累计耗时至少缩短 15%。样本目标为至少 30 题、每题至少 3 轮。'
+          '全部最终代码可评分且通过率领先，完整交付率领先至少 10 个百分点，每次成功 Token 至少节省 20%，累计耗时至少缩短 15%。样本目标为至少 30 题、每题至少 3 轮。'
       }
       const missing = s[left].unmetered + s[right].unmetered
       const lines = []
@@ -739,7 +743,14 @@
                 : r.diagnostics?.some((d) => d.location === 'protected')
                   ? '改动受保护文件'
                   : statuses[r.status]
-            const final = hasFirst ? '最终 · ' : ''
+            if (r.status === 'agent')
+              add(
+                el,
+                'small',
+                '最终代码 · ' + (r.finalCode ? statuses[r.finalCode] : '未评分'),
+                'first',
+              )
+            const final = hasFirst ? '交付 · ' : ''
             if (!diagnostics.length) add(el, 'small', final + reason, wins(r) ? cls : 'bad')
             else {
               const expand = add(el, 'details', '', 'bad')

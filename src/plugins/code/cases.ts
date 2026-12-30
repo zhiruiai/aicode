@@ -3,7 +3,7 @@ import type TS from 'typescript'
 import { z } from 'zod'
 import { defineTool } from '../../contracts.ts'
 import { clip } from '../../shared.ts'
-import { describeIssue } from './examples.ts'
+import { dependencyIssue, describeIssue } from './examples.ts'
 import type { TypeCaseReport } from './index.ts'
 import { typeAssertion, type Project } from './project.ts'
 
@@ -211,6 +211,11 @@ function evaluate(p: Project, signal: AbortSignal, suite: Suite, recheck: boolea
       if (!decl || decl.getSourceFile() !== unit || decl.getStart(unit) < source.length)
         throw Error('Reserved type helper must remain private.')
     }
+  }
+  const dependency = dependencyIssue(p, service, signal)
+  if (dependency) {
+    cases.forEach((_, i) => failed.add(i))
+    details.unshift('Inconclusive. ' + dependency)
   }
   for (const issue of service.getSemanticDiagnostics(file)) {
     const pos = issue.start ?? 0
