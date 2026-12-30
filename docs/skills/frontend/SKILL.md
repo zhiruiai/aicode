@@ -13,4 +13,4 @@ Deliver a working path from first visit to a saved result. Give every visible co
 
 Write complete files. Keep the entry point and its imports consistent. For a large page, separate structure, styles and behavior at natural boundaries. Reuse existing assets and dependencies.
 
-Use available project checks. With an authorized browser, inspect the actual page on a narrow phone and a wide screen. Try the primary action with the keyboard, a long label and a reload. Check for clipped controls, failed assets, console errors and unintended horizontal scrolling. Fix the element forcing overflow. Report what ran and what still needs visual or interaction review.
+Use available project checks. With an authorized browser, inspect the actual page on a narrow phone and a wide screen. Follow the primary action through completion, verify its effect and try it again. Check keyboard access, long labels, reloads, clipped controls, failed assets, console errors and unintended horizontal scrolling. Fix the element forcing overflow. Report what ran and what still needs visual or interaction review.

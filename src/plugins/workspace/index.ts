@@ -27,7 +27,7 @@ export function batchEdits(): Plugin {
   const batch = z.strictObject({ files: editList(edit) })
   const checkedBatch = batch.extend({
     probe: probe.describe(
-      'One check after saving: [actual,expected] (M=last file) or TS importing the last file via ./',
+      'Optional edge case beyond auto-checks: [actual,expected] (M=last file) or TS importing it via ./',
     ),
   })
   const legacyBatch = z.strictObject({ files: editList(checkedEdit) })

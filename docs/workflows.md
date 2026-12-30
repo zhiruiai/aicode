@@ -77,7 +77,7 @@ node dist/cli.js --root D:\project --history
 node dist/cli.js --root ./site --skills ./docs/skills/frontend --check-code --write --snapshots "使用 frontend 技能改善首页的布局和键盘交互"
 ```
 
-要检查真实渲染，可在可信的静态项目中选择[浏览器验证器](https://github.com/zhiruiai/aicode/tree/main/extensions/preview)，通过 `--verify` 将页面异常和横向溢出反馈给模型。此操作会运行页面脚本。默认只检查首屏。在验证命令中加上 `msedge --click mainBtn mainBtn resetBtn` 可按按钮 ID 检查每一步之后的布局。业务结果仍需另外确认。
+要检查真实渲染，可在可信的静态项目中选择[浏览器验证器](https://github.com/zhiruiai/aicode/tree/main/extensions/preview)，通过 `--verify` 将页面异常和横向溢出反馈给模型。此操作会运行页面脚本。默认只检查首屏。按实际元素 ID 加上 `msedge --click mainBtn=time +1500000=time mainBtn=time` 可检查启动、经过 25 分钟、重新启动时计时文字是否发生变化。数值是否正确仍需另行确认。
 
 ### 仓库地图
 

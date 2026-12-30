@@ -435,13 +435,14 @@ export function verifyEdits(
     if (changed || previous !== failure) {
       const contracts = pinned.size ? 'TypeScript contracts passed. ' : ''
       const existing = state.diagnostics ? ' Existing: ' + state.diagnostics + '.' : ''
+      const project = getProject()
+      const scope = `${state.checked}/${project.files.size} indexed${project.complete ? '' : ', partial'}`
       result.content +=
         '\n' +
         (failure ??
           contracts +
             (state.warning ??
-              `No new errors in bounded TS/JS check of edits and indexed importers (files checked: ${state.checked}).` +
-                existing))
+              `No new errors in bounded TS/JS check (${scope}, edits + importers).` + existing))
     }
     if (summary) result.content += '\n' + summary
     const shown = advised.get(signal) ?? []

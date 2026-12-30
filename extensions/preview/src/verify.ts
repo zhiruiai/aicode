@@ -1,5 +1,5 @@
 import { extname } from 'node:path'
-import type { Browser } from 'playwright-core'
+import type { Browser, CDPSession, Page } from 'playwright-core'
 import { inspectPage } from '../../../dist/plugins/code/html.js'
 import { readBytes, resolvePath } from '../../../dist/plugins/workspace/files.js'
 
@@ -34,6 +34,41 @@ async function layout(listeners?: (target: EventTarget) => object) {
   const issues = new Set<string>()
   const colors = new Set<string>()
   let shortHeading = false
+  let placeholderOnly = false
+  let clippedPlaceholder = false
+  let measure: CanvasRenderingContext2D | null | undefined
+  function sampleInput(
+    el: HTMLInputElement | HTMLTextAreaElement,
+    style: CSSStyleDeclaration,
+    text: CSSStyleDeclaration,
+  ) {
+    if (
+      !el.labels?.length &&
+      !el.title.trim() &&
+      !el.ariaLabel?.trim() &&
+      !el
+        .getAttribute('aria-labelledby')
+        ?.trim()
+        .split(/\s+/)
+        .some((id) => document.getElementById(id))
+    )
+      placeholderOnly = true
+    if (
+      clippedPlaceholder ||
+      !(el instanceof HTMLInputElement) ||
+      el.type !== 'text' ||
+      el.placeholder.length > 256 ||
+      style.writingMode !== 'horizontal-tb'
+    )
+      return
+    if (text.textTransform !== 'none' || text.letterSpacing !== 'normal') return
+    measure ??= document.createElement('canvas').getContext('2d')
+    if (!measure) return
+    measure.font =
+      text.font || `${text.fontStyle} ${text.fontWeight} ${text.fontSize} ${text.fontFamily}`
+    const space = el.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
+    clippedPlaceholder = measure.measureText(el.placeholder.trim()).width > space + 2
+  }
   function sampleHeading(el: Element, style: CSSStyleDeclaration) {
     if (
       shortHeading ||
@@ -57,7 +92,6 @@ async function layout(listeners?: (target: EventTarget) => object) {
     shortHeading = width <= 1.5 * em && rects.some((r) => r.bottom < y && r.width >= 2 * em)
   }
   function sampleText(el: Element, style: CSSStyleDeclaration) {
-    if (colors.size >= 32) return
     let text = style
     if (el instanceof HTMLButtonElement) {
       if (el.childNodes.length !== 1 || el.firstChild?.nodeType !== Node.TEXT_NODE) return
@@ -67,6 +101,8 @@ async function layout(listeners?: (target: EventTarget) => object) {
     } else {
       if (!el.matches(':placeholder-shown') || !el.getAttribute('placeholder')?.trim()) return
       text = getComputedStyle(el, '::placeholder')
+      if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement)
+        sampleInput(el, style, text)
       if (
         text.opacity !== '1' ||
         text.backgroundImage !== 'none' ||
@@ -76,6 +112,7 @@ async function layout(listeners?: (target: EventTarget) => object) {
     }
     const pair = text.color + '|' + style.backgroundColor
     if (
+      colors.size >= 32 ||
       colors.has(pair) ||
       !text.color.startsWith('rgb(') ||
       !style.backgroundColor.startsWith('rgb(') ||
@@ -264,7 +301,7 @@ async function layout(listeners?: (target: EventTarget) => object) {
       `Horizontal overflow · content ${content}px exceeds viewport ${viewport}px` +
         (outside.size ? ' · inspect ' + (container || [...outside].join(', ')) : ''),
     )
-  return { issues: result, colors: [...colors], shortHeading }
+  return { issues: result, colors: [...colors], shortHeading, placeholderOnly, clippedPlaceholder }
 }
 
 // Compute the ratio outside the page. Only opaque, byte-valued sRGB is accepted.
@@ -297,6 +334,76 @@ function pageError(error: Error, sources: Map<string, string>) {
   return message
 }
 
+// Keep both rendered strings in the page. Report only the caller-supplied ID.
+function observeText(id: string) {
+  const read = () => {
+    const nodes = document.querySelectorAll(`[id="${id}"]`)
+    const el = nodes[0]
+    if (
+      nodes.length === 1 &&
+      el instanceof HTMLElement &&
+      el.checkVisibility({ visibilityProperty: true, opacityProperty: true })
+    )
+      return el.innerText.trim()
+  }
+  const before = read()
+  if (before === undefined) throw Error('Output unavailable')
+  return () => {
+    const after = read()
+    return after !== undefined && after !== before
+  }
+}
+
+async function press(page: Page, id: string, touch: boolean) {
+  const button = page.locator(
+    `:is(button,input[type=button],input[type=submit],[role=button])[id="${id}"]`,
+  )
+  // Playwright call logs can include DOM excerpts and form values.
+  try {
+    if (touch) await button.tap({ timeout: 2000 })
+    else await button.click({ timeout: 2000 })
+  } catch (error) {
+    throw Error(
+      error instanceof Error && error.name === 'TimeoutError'
+        ? 'Button not actionable within 2s'
+        : 'Expected a unique, actionable button',
+    )
+  }
+}
+
+// Let Chromium run every due timer, then pause until the next explicit advance.
+async function advance(session: CDPSession, budget: number) {
+  await Promise.all([
+    new Promise<void>((done, reject) => {
+      session.once('Emulation.virtualTimeBudgetExpired', done)
+      session.once('close', () => reject(Error('Clock advance interrupted')))
+    }),
+    session.send('Emulation.setVirtualTimePolicy', { policy: 'advance', budget }),
+  ])
+}
+
+async function interact(page: Page, session: CDPSession, action: string, touch: boolean) {
+  const [id, output] = action.split('=')
+  const changed =
+    output &&
+    (await page.evaluateHandle(observeText, output).catch(() => {
+      throw Error(`Expected a unique visible output #${output}`)
+    }))
+  try {
+    if (id!.startsWith('+')) await advance(session, Number(id))
+    else await press(page, id!, touch)
+    if (changed) {
+      await page
+        .waitForFunction((check) => check(), changed, { timeout: 2000 })
+        .catch(() => {
+          throw Error(`No visible text change in #${output} within 2s`)
+        })
+    }
+  } finally {
+    if (changed) await changed.dispose().catch(() => {})
+  }
+}
+
 async function check(browser: Browser, url: string, width: number, clicks: string[]) {
   const context = await browser.newContext({
     viewport: { width, height: 800 },
@@ -306,7 +413,7 @@ async function check(browser: Browser, url: string, width: number, clicks: strin
   })
   const errors = new Set<string>()
   const colors = new Set<string>()
-  let shortHeading = false
+  const advice = new Set<string>()
   let phase = ''
   const sources = new Map<string, string>()
   function report(message: string) {
@@ -383,24 +490,9 @@ async function check(browser: Browser, url: string, width: number, clicks: strin
     for (let step = 0; step <= clicks.length; step++) {
       if (step) {
         if (errors.size) break
-        const id = clicks[step - 1]!
-        phase = `Step ${step} #${id} · `
-        const button = page.locator(
-          `:is(button,input[type=button],input[type=submit],[role=button])[id="${id}"]`,
-        )
-        try {
-          if (width === 320) await button.tap({ timeout: 2000 })
-          else await button.click({ timeout: 2000 })
-        } catch (error) {
-          // Playwright call logs can include DOM excerpts and form values.
-          if (!errors.size)
-            report(
-              error instanceof Error && error.name === 'TimeoutError'
-                ? 'Button not actionable within 2s'
-                : 'Expected a unique, actionable button',
-            )
-          break
-        }
+        const action = clicks[step - 1]!
+        phase = `Step ${step} ${action.startsWith('+') ? '' : '#'}${action} · `
+        await interact(page, session, action, width === 320)
         if (errors.size) break
       }
       const { result, exceptionDetails } = await session.send('Runtime.evaluate', {
@@ -412,7 +504,9 @@ async function check(browser: Browser, url: string, width: number, clicks: strin
       if (exceptionDetails || !Array.isArray(result.value?.issues))
         throw Error('Page inspection failed')
       for (const issue of result.value.issues) report(issue)
-      shortHeading ||= result.value.shortHeading === true
+      if (result.value.shortHeading === true) advice.add('AICODE_HEADING')
+      if (result.value.placeholderOnly === true) advice.add('AICODE_LABEL')
+      if (result.value.clippedPlaceholder === true) advice.add('AICODE_PLACEHOLDER')
       if (Array.isArray(result.value.colors))
         for (const pair of result.value.colors.slice(0, 32)) colors.add(pair)
     }
@@ -424,7 +518,7 @@ async function check(browser: Browser, url: string, width: number, clicks: strin
   if (errors.size) process.exitCode = 1
   const ok = clicks.length ? `OK · ${clicks.length} steps` : 'OK'
   const reportText = width + 'px · ' + (errors.size ? [...errors].join('\n').slice(0, 1200) : ok)
-  return { reportText, colors: [...colors], shortHeading, width }
+  return { reportText, colors: [...colors], advice, width }
 }
 
 async function main([entry, channel = 'chrome', option, ...clicks]: string[]) {
@@ -433,9 +527,15 @@ async function main([entry, channel = 'chrome', option, ...clicks]: string[]) {
     !['chrome', 'msedge'].includes(channel) ||
     (option !== undefined && (option !== '--click' || !clicks.length)) ||
     clicks.length > 4 ||
-    clicks.some((id) => !/^[\p{L}\p{N}_:.-]{1,80}$/u.test(id))
+    clicks.some(
+      (step) =>
+        !/^(?:[\p{L}\p{N}_:.-]{1,80}|\+[1-9]\d{0,6})(?:=[\p{L}\p{N}_:.-]{1,80})?$/u.test(step) ||
+        (step.startsWith('+') && parseInt(step, 10) > 3600000),
+    )
   )
-    throw Error('Usage: node verify.ts index.html [chrome|msedge [--click buttonId ...]]')
+    throw Error(
+      'Usage: node verify.ts index.html [chrome|msedge [--click (buttonId|+ms)[=outputId] ...]]',
+    )
   const page = await inspectPage(process.cwd(), entry, AbortSignal.timeout(2000))
   if (page?.missing.length) {
     console.log('Missing local files · ' + page.missing.join(', ') + ' · browser not started')
@@ -460,8 +560,7 @@ async function main([entry, channel = 'chrome', option, ...clicks]: string[]) {
       [320, 1280].map((width) => check(browser, url, width, clicks)),
     )
     console.log(reports.map((r) => r.reportText).join('\n'))
-    for (const report of reports)
-      if (report.shortHeading) console.log('AICODE_HEADING', report.width)
+    for (const report of reports) for (const note of report.advice) console.log(note, report.width)
     const hints = new Set<string>()
     for (const pair of reports.flatMap((r) => r.colors)) {
       if (typeof pair !== 'string' || pair.length > 40) continue

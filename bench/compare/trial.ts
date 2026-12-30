@@ -155,7 +155,12 @@ export async function trial(
   target: Target,
   send?: typeof fetch,
   plugins?: readonly local.Plugin[],
-  options: { observePiFirstEdit?: boolean; pluginFocus?: boolean } = {},
+  options: {
+    observePiFirstEdit?: boolean
+    pluginFocus?: boolean
+    /** Local review only. Keep submitted source out of trial records. */
+    onSubmission?: (sample: { first?: Task['files']; final: Task['files'] }) => void | Promise<void>
+  } = {},
 ) {
   await using dir = await mkdtempDisposable(join(tmpdir(), 'aicode-compare-'))
   const root = join(dir.path, 'project')
@@ -258,6 +263,16 @@ export async function trial(
       await populate(separate, initial.files)
       firstEdit = (await gradeDiagnostics(task, separate)) ? 'assertions' : 'passed'
     }
+  }
+  if (options.onSubmission && !timedOut && !invalid) {
+    const changes = (sample: Snapshot) =>
+      Object.fromEntries(
+        Object.entries(sample.files).filter(([name, text]) => text !== task.files[name]),
+      )
+    await options.onSubmission({
+      ...(initial && !initial.invalid && { first: changes(initial) }),
+      final: changes(final),
+    })
   }
   return {
     agent,

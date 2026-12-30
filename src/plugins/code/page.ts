@@ -34,6 +34,13 @@ export function previewAdvice([program, script]: readonly string[]) {
       notes.push(
         `Very short last line in h1 at ${width}px (advisory). Consider text-wrap:balance or wrapping its siblings.`,
       )
+    if (/^AICODE_LABEL (320|1280)$/m.test(output))
+      notes.push('A field relies on its placeholder. Add a persistent label (advisory).')
+    const clipped = /^AICODE_PLACEHOLDER (320|1280)$/m.exec(output)?.[1]
+    if (clipped)
+      notes.push(
+        `Placeholder may be clipped at ${clipped}px. Shorten it or widen the input (advisory).`,
+      )
     return notes.join('\n') || undefined
   }
 }
