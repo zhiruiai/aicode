@@ -23,6 +23,8 @@ export class TokenBudgetError extends RangeError {
   }
 }
 
+export class AnswerReserved extends RangeError {}
+
 /** Each worker receives a separate bounded share. Settlement includes failed requests. */
 export class RunMeter {
   readonly usage: Usage = { input: 0, output: 0, cached: 0 }
@@ -66,25 +68,50 @@ export class RunMeter {
       this.steps += child.steps
     }
   }
-  async complete(model: Model, request: ModelRequest, input: number) {
-    if (!this.stepsLeft) throw new RangeError('Step limit reached before model request')
+  async complete(model: Model, request: ModelRequest, input: number, steps = this.stepsLeft) {
+    if (steps < 1 || this.stepsLeft < 1)
+      throw new RangeError('Step limit reached before model request')
     const maxTokens = Math.min(request.maxTokens, this.remaining - input)
     if (maxTokens < 1) throw new TokenBudgetError('exhausted before model request', this)
-    this.steps++
-    const observer = this.observe?.(false)
-    let response: ModelResponse
-    try {
-      const options = { ...request, maxTokens }
+    let observer: ReturnType<ObserveRequest> | undefined
+    let pending = false
+    const unmetered = { input, output: maxTokens, cached: 0 }
+    const fail = (reported?: Usage) => {
+      if (!pending) return
+      pending = false
+      this.estimated ||= !reported
+      this.debit(reported ?? unmetered)
+      observer?.finish(reported, 'failed')
+    }
+    const options = { ...request, maxTokens }
+    const start = () => {
+      if (this.remaining < input + maxTokens)
+        throw new TokenBudgetError('insufficient for retry', this)
+      this.steps++
+      pending = true
+      observer = this.observe?.(false)
       if (observer?.onResponse) options.onResponse = observer.onResponse
       if (observer?.onToolStart && !request.finalAnswerOnly)
         options.onToolStart = observer.onToolStart
       if (observer?.onToolInput) options.onToolInput = observer.onToolInput
+    }
+    options.retryBudget = {
+      remaining: Math.min(steps, this.stepsLeft) - 1,
+      dispatch(reason) {
+        fail()
+        if (!this.remaining) throw new RangeError('Step limit reached before retry')
+        if (!request.finalAnswerOnly && this.remaining === 1)
+          throw new AnswerReserved('Step limit reserved for final answer after ' + reason)
+        this.remaining--
+        start()
+      },
+    }
+    let response: ModelResponse
+    try {
+      start()
       response = await model.complete(options)
     } catch (error) {
-      const reported = error instanceof IncompleteResponse ? error.usage : undefined
-      this.estimated ||= !reported
-      this.debit(reported ?? { input, output: maxTokens, cached: 0 })
-      observer?.finish(reported, 'failed')
+      fail(error instanceof IncompleteResponse ? error.usage : undefined)
       throw error
     }
     const { usage, ...reply } = response

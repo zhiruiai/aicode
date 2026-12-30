@@ -66,7 +66,7 @@ export function workspaceTools(
     defineTool({
       name: 'search',
       description: checkCode
-        ? 'Literal text. For TS symbols across files start with code map(query).'
+        ? 'Literal line search. For TS callers use code readImpact(path).'
         : 'Literal line search. Limit counts matches.',
       access: 'read',
       schema: search,

@@ -112,9 +112,9 @@ export function coveredReads(block: Block, edits: Message) {
   const paths = new Set<string>()
   for (const call of edits.calls) {
     const args = toolArgs(call)
-    if (call.name !== 'edit' || typeof args?.path !== 'string') return false
-    if (!args.whole && (typeof args.old === 'string' || Array.isArray(args.edits)))
-      paths.add(args.path)
+    if (call.name !== 'edit' || typeof args?.path !== 'string' || args.whole) return false
+    if (typeof args.old !== 'string' && !Array.isArray(args.edits)) return false
+    paths.add(args.path)
   }
   return read.calls.every((c) => {
     const path = toolArgs(c)?.path

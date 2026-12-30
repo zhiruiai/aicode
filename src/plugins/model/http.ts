@@ -5,7 +5,6 @@ import {
   type Model,
   type ModelRequest,
   type ModelResponse,
-  type ModelRetry,
 } from '../../contracts.ts'
 import { validate } from './config.ts'
 import { effort, wireProvider } from './thinking.ts'
@@ -175,9 +174,9 @@ async function send(
   post: () => Promise<Response>,
   signal: AbortSignal,
   read: (response: Response) => Promise<ModelResponse>,
-  retry?: ModelRetry,
+  { retry, retryBudget }: ModelRequest,
 ) {
-  const maxAttempts = 2
+  const maxAttempts = Math.min(2, retryBudget?.remaining ?? 2)
   let attempt = 0
   let success = false
   let finalError = 'Model request failed'
@@ -223,7 +222,9 @@ async function send(
       retry?.onStart?.({ attempt, maxAttempts, delayMs, errorMessage }, () => cancel.abort())
       finalError = 'Retry cancelled'
       await delay(delayMs, undefined, { signal: AbortSignal.any([signal, cancel.signal]) })
-      finalError = 'Model request failed'
+      signal.throwIfAborted()
+      finalError = errorMessage
+      retryBudget?.dispatch(errorMessage)
     }
   } finally {
     if (attempt) retry?.onEnd?.({ attempt, success, ...(!success && { finalError }) })
@@ -276,7 +277,7 @@ export function httpModel(options: HttpOptions, protocol: Protocol): Model {
           request.onResponse?.()
           return protocol.read(response, request, signal)
         },
-        request.retry,
+        request,
       )
     },
   }

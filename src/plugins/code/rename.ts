@@ -158,7 +158,19 @@ function plan(p: Project, file: string | undefined, args: Request, signal: Abort
   const old = source.text.slice(start, start + length)
   if (!identifier(p, old) || name === old || offset < start || offset >= start + length)
     throw Error('Select an identifier and provide a different name')
-  const locations = sites(service, file, offset, follow, signal)
+  // Starting at a bare import or barrel can make TS preserve the old API.
+  // Use a unique same-name declaration only if its migration includes this site.
+  const defs = follow ? service.getDefinitionAtPosition(file, offset) : undefined
+  const origin = defs?.length === 1 && defs[0]!.fileName !== file ? defs[0] : undefined
+  const anchor = origin?.fileName ?? file
+  const position = origin?.textSpan.start ?? start
+  const locations = sites(service, anchor, position, follow, signal)
+  if (
+    origin &&
+    (!locations.some((r) => r.fileName === file && r.textSpan.start === start) ||
+      p.files.get(anchor)?.text.slice(position, position + origin.textSpan.length) !== old)
+  )
+    throw Error('Explicit alias. Preview renamePublic at the original declaration.')
   const groups = new Map<string, Span[]>()
   for (const { fileName, textSpan, prefixText, suffixText } of locations) {
     if (!p.files.has(fileName)) throw Error('Rename would touch a file outside the source index')
@@ -181,7 +193,7 @@ function plan(p: Project, file: string | undefined, args: Request, signal: Abort
       throw Error('Ambiguous rename locations')
     return { key, path: display(key), original, content: combine(original, ranges).text, ranges }
   })
-  checkPlan(p, edits, file, start, follow, signal)
+  checkPlan(p, edits, anchor, position, follow, signal)
   const aliases = edits
     .filter((edit) => edit.ranges.some((range) => range.text.includes(' as ')))
     .map((edit) => edit.path)

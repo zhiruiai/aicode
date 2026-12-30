@@ -131,6 +131,8 @@ export interface ModelRequest {
   /** Tools on the last step describe prior calls only. Return an answer without new calls. */
   finalAnswerOnly?: boolean
   retry?: ModelRetry
+  /** Shared run budget. Charge a retry only after its cancellable wait. */
+  retryBudget?: { remaining: number; dispatch(reason: string): void }
   signal: AbortSignal
   /** Successful HTTP response headers arrived. No body or headers are exposed. */
   onResponse?(): void

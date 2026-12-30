@@ -16,7 +16,7 @@ import { clip, positive } from '../shared.ts'
 import { checkReferences } from './context-reads.ts'
 import type { ContextSource, Exchange } from './context.ts'
 import type { Outcome } from './tools.ts'
-import { RunMeter, TokenBudgetError, type ObserveRequest } from '../meter.ts'
+import { AnswerReserved, RunMeter, TokenBudgetError, type ObserveRequest } from '../meter.ts'
 import { redactor } from './redaction.ts'
 import { validateImages, validateAudio } from './images.ts'
 import { recording } from './sessions/records.ts'
@@ -151,6 +151,7 @@ async function loop(
   const { signal, session, meter } = task
   const emit = (event: AgentEvent) => ctx.emit('agent/event', event, session)
   const steps = Math.min(limits.steps, meter.stepsLeft)
+  const end = meter.steps + steps
   const tools = steps === 1 ? [] : ctx.tools.specs()
   const notes: string[] = []
   const data: string[] = []
@@ -189,6 +190,7 @@ async function loop(
   task.prompt = request.archived ?? request.prompt
   const repairs = new Set<string>()
   let changed = false
+  let reportOnly = false
   const instruction =
     '\n[Harness: Verification failed. Repair the cause with tools. Preserve checks.]'
   let retry: string | undefined
@@ -212,12 +214,15 @@ async function loop(
     task.prompt += '\n\n' + update
     previous = ''
   }
-  for (let step = 1; step <= limits.steps; step++) {
+  for (let step = 1; meter.steps < end; step++) {
     signal.throwIfAborted()
-    if (meter.stepsLeft <= 0) break
-    const left = Math.min(limits.steps - step + 1, meter.stepsLeft)
-    let finalAnswerOnly = left === 1
+    const left = end - meter.steps
+    let finalAnswerOnly = reportOnly || left === 1
     const hints: string[] = []
+    if (reportOnly)
+      hints.push(
+        '\n[Harness: Transport failed. Report only confirmed results and any remaining work.]',
+      )
     const splitting = recovery?.step === step && recovery.split
     // A read between truncation and the first successful write does not resolve the split.
     if (recovery?.split && !finalAnswerOnly) hints.push(splitHint)
@@ -309,14 +314,27 @@ async function loop(
           },
         },
         tokens,
+        left,
       )
     } catch (error) {
       signal.throwIfAborted()
+      if (
+        error instanceof AnswerReserved &&
+        (previous || changed) &&
+        !blocked &&
+        !streamed &&
+        !finalAnswerOnly
+      ) {
+        reportOnly = true
+        const update = correction()
+        if (update) steer(update)
+        continue
+      }
       if (!(error instanceof IncompleteResponse)) throw error
       const length = error.reason === 'length' || error.reason === 'max_tokens'
       const capped = length && error.usage && error.usage.output >= maxTokens
       if (capped && maxTokens < cap) throw new TokenBudgetError('limited model output', meter)
-      if (recovery || finalAnswerOnly || (blocked && left === 2)) throw error
+      if (recovery || finalAnswerOnly || (blocked && end - meter.steps < 2)) throw error
       // A preamble can precede a truncated tool batch. Never retry a visible
       // answer or a dropped stream, or execute any part of the aborted batch.
       if (streamed && !(capped && error.endedInTool)) throw error
@@ -324,7 +342,7 @@ async function loop(
       if (interrupted || capped) {
         // Only the uncommitted model step may be retried. Neither a disconnect
         // nor a full completion budget warrants deleting confirmed tool history.
-        if (left < 3 || meter.remaining < tokens + maxTokens) throw error
+        if (end - meter.steps < 2 || meter.remaining < tokens + maxTokens) throw error
         recovery = { error, step: step + 1, split: !interrupted }
       } else {
         if ((!length || !error.usage) && error.reason !== 'model_context_window_exceeded')
@@ -376,7 +394,7 @@ async function loop(
           !changed ||
           repairs.has(blocked) ||
           repairs.size >= 2 ||
-          Math.min(limits.steps - step, meter.stepsLeft) < 2 ||
+          end - meter.steps < 2 ||
           meter.remaining <= tokens + 512
         )
           throw new Error(blocked)
@@ -393,7 +411,7 @@ async function loop(
         estimated: meter.estimated,
       }
     }
-    if (finalAnswerOnly || meter.stepsLeft <= 0) break
+    if (finalAnswerOnly || meter.steps >= end) break
     meter.beforeTool()
     // Omit volatile call IDs so a stuck model cannot loop by changing IDs.
     const key = JSON.stringify(reply.calls.map((c) => [c.name, c.arguments]))

@@ -26,6 +26,7 @@ const schema = z.strictObject({
     'diagnostics',
     'graph',
     'impact',
+    'readImpact',
     'retrieve',
     'map',
     'probe',
@@ -179,7 +180,7 @@ export async function registerTools(
   }
   const description =
     (checking ? 'TS/JS edits auto-check errors and recheck examples. ' : 'TS/JS. ') +
-    'map(query/path) traces exports and imports. retrieve(query), impact(path), diagnostics(path) incl. HTML assets. 1-based line,column. Preview renamePublic for API + re-exports + callers, rename to preserve re-exports. query=new name.'
+    'readImpact(path) reads direct and indirect importers together (direct tool only). impact lists paths. map(query/path), retrieve(query), diagnostics(path) incl. HTML. Preview renamePublic for API + callers, rename preserves re-exports. 1-based line,column. query=new name.'
   const tool = defineTool({
     name: 'code',
     access: 'read',
@@ -187,7 +188,8 @@ export async function registerTools(
     description:
       description +
       ' probe(source): import path via ./. AICodeExpect<AICodeEqual<A,B>>. query expands alias.',
-    async run(args, { signal }) {
+    async run(args, context) {
+      const { signal } = context
       if (args.op === 'probe') {
         if (!args.source || args.line || args.column)
           throw new Error('Use {op:"probe",source:"..."} with ./ imports. Omit line and column.')
@@ -208,6 +210,30 @@ export async function registerTools(
       await p.focus(signal, { file, query })
       signal.throwIfAborted()
       if (file && !p.files.has(file)) throw new Error('File not in bounded JS/TS index')
+      if (args.op === 'readImpact') {
+        if (!file) throw new Error('Provide path for readImpact')
+        const paths: string[] = []
+        const notes: string[] = []
+        for (const { name } of p.impact(file)) {
+          if (paths.length === Math.min(8, args.limit)) {
+            notes.push('[truncated]')
+            break
+          }
+          paths.push(display(name))
+        }
+        if (p.partial || p.incompleteImpact) notes.push('[partial index]')
+        const results = await ctx.tools.reads(context).batch(
+          paths.map((path) => ({ name: 'read', args: JSON.stringify({ path, limit: 30 }) })),
+          signal,
+        )
+        if (results.length && results.every((r) => !r.ok)) throw Error(results[0]!.content)
+        return (
+          results
+            .map((r, i) => paths[i] + '\n' + clip(r.content, 1000))
+            .concat(notes)
+            .join('\n') || '(none)'
+        )
+      }
       if (args.op === 'map')
         return repositoryMap(p, signal, { file, query, limit: args.limit }) || '(none)'
       if (args.op === 'rename' || args.op === 'renamePublic')
