@@ -13,7 +13,7 @@ import {
 } from '../contracts.ts'
 import type { Plugin } from '../core/index.ts'
 import { clip, positive } from '../shared.ts'
-import { checkReferences } from './context-reads.ts'
+import { checkReferences, replayGroups } from './context-reads.ts'
 import type { ContextSource, Exchange } from './context.ts'
 import type { Outcome } from './tools.ts'
 import { AnswerReserved, RunMeter, TokenBudgetError, type ObserveRequest } from '../meter.ts'
@@ -130,6 +130,20 @@ declare module 'cordis' {
   }
 }
 
+function groupReceipt(id: string, parts: Outcome[]): Outcome {
+  if (parts.length === 1) return parts[0]!
+  const failed = parts.flatMap((r, i) => (r.ok ? [] : [i + 1]))
+  return {
+    id,
+    ok: !failed.length,
+    access: parts.find((r) => r.access)?.access,
+    content: failed.length
+      ? `Error: failed items ${failed.join(', ')}.\n` +
+        parts.map((r, i) => `${i + 1}. ${r.content}`).join('\n')
+      : parts.map((r) => r.content).join('\n'),
+  }
+}
+
 // Replay the provider's original calls and reasoning layout. Approvals, events
 // and the session log still see each native call and its individual outcome.
 function groupedResults(reply: Reply, groups: ToolCall[][], results: Outcome[]): Outcome[] {
@@ -137,17 +151,14 @@ function groupedResults(reply: Reply, groups: ToolCall[][], results: Outcome[]):
   return groups.map((group, index) => {
     const parts = results.slice(offset, offset + group.length)
     offset += group.length
-    if (parts.length === 1) return parts[0]!
-    const failed = parts.flatMap((r, i) => (r.ok ? [] : [i + 1]))
-    return {
-      id: reply.calls[index]!.id,
-      ok: !failed.length,
-      access: parts.find((r) => r.access)?.access,
-      content: failed.length
-        ? `Error: failed items ${failed.join(', ')}.\n` +
-          parts.map((r, i) => `${i + 1}. ${r.content}`).join('\n')
-        : parts.map((r) => r.content).join('\n'),
+    const call = reply.calls[index]!
+    const receipt = groupReceipt(call.id, parts)
+    const bind = replayGroups.get(call)
+    if (bind) {
+      replayGroups.delete(call)
+      if (receipt.ok) bind(receipt, parts)
     }
+    return receipt
   })
 }
 

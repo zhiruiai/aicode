@@ -3,7 +3,8 @@ import type { Context } from 'cordis'
 import type { Message, ToolCall } from '../../contracts.ts'
 import { toolArgs } from '../../shared.ts'
 import { outputReference } from '../context.ts'
-import { confirmVersion, replayCalls } from '../context-reads.ts'
+import { confirmVersion, replayCalls, replayGroups } from '../context-reads.ts'
+import type { Outcome } from '../tools.ts'
 import { identity, type Snapshot } from './files.ts'
 import { numberedLines } from './scan.ts'
 
@@ -32,6 +33,28 @@ interface Evidence {
   visible?: () => boolean
 }
 
+const publications = new WeakMap<Outcome, { call: ToolCall; evidence: Evidence }>()
+const includesReceipt = (text: string, output: string) =>
+  text === output || (text.startsWith(output) && text[output.length] === '\n')
+
+// The model retains the group, not the expanded calls. Bind only the exact
+// submitted members and complete receipts, never a reused ID or a partial write.
+export function bindGroup(parent: ToolCall, calls: ToolCall[]) {
+  const source = capture(parent)
+  const members = calls.map(capture)
+  replayGroups.set(parent, (receipt, parts) => {
+    if (!source.matches(parent) || parts.length !== members.length) return
+    for (const [i, part] of parts.entries()) {
+      const publication = publications.get(part)
+      if (!publication || !members[i]!.matches(publication.call)) continue
+      const { evidence } = publication
+      if (!includesReceipt(part.content, evidence.output)) continue
+      evidence.source = source
+      evidence.output = receipt.content
+    }
+  })
+}
+
 // On Windows a different spelling can revoke evidence, never grant it.
 const key = (file: string) => (process.platform === 'win32' ? file.toLowerCase() : file)
 
@@ -57,7 +80,7 @@ function visible(
   const text = receipt(messages, index, offset, source)
   if (text === undefined) return false
   // Appended diagnostics are allowed only after the entire body or receipt.
-  if (text === output || (text.startsWith(output) && text[output.length] === '\n')) return true
+  if (includesReceipt(text, output)) return true
   if (source.name !== 'read') return false
   // A reference by itself proves nothing. Require the earlier, successful
   // read's actual call and exact uncompressed bytes in this same window.
@@ -108,6 +131,7 @@ export function visibleVersions(ctx: Context, root: string) {
     if (evidence?.file !== file || result.content !== evidence.output) return
     if (call.name === 'edit' && (args.new === undefined || args.new !== evidence.submitted)) return
     if (call.name === 'write' && args.content !== evidence.submitted) return
+    if (call.name === 'edit' && args.whole === true) publications.set(result, { call, evidence })
     if (call.name === 'edit' && args.old !== undefined) {
       // Bind the visible revision to the compact call, leaving the audit record intact.
       const original = capture(call)

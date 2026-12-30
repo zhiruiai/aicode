@@ -9,6 +9,8 @@ export const transientReads = new WeakMap<Outcome, { content: string; verified: 
 export const checkedWrites = new WeakSet<Outcome>()
 // Only the tool that verified the receipt can shorten its model-facing call.
 export const replayCalls = new WeakMap<Outcome, (call: ToolCall) => ToolCall>()
+// A projected call can certify its individual edits only against this exact group receipt.
+export const replayGroups = new WeakMap<ToolCall, (receipt: Outcome, parts: Outcome[]) => void>()
 
 interface Read {
   file: string

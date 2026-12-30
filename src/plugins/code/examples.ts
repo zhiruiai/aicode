@@ -499,11 +499,14 @@ export function examples(ctx: Context, getProject: () => Project, verify: boolea
         last?.reusable &&
         !query &&
         last.source === source &&
-        last.target === target &&
+        (!target || last.versions.has(target)) &&
         last.limit === limit &&
         p.complete &&
         last.revision === p.revision
       ) {
+        // A target asserts coverage, not a different program. Rechecks must
+        // enforce the latest requested path even when the assertion is cached.
+        last.target = target
         ctx.emit('code/probe', { passed: true, recheck: false, cached: true }, signal)
         return reusedProbe
       }

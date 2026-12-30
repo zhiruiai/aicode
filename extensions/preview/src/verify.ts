@@ -334,10 +334,21 @@ function pageError(error: Error, sources: Map<string, string>) {
   return message
 }
 
-// Keep both rendered strings in the page. Report only the caller-supplied ID.
-function observeText(id: string) {
+function parseStep(raw: string) {
+  const match =
+    /^([\p{L}\p{N}_:.-]{1,80}|\+[1-9]\d{0,6})(?:=([\p{L}\p{N}_:.-]{1,80})(?:=([^\p{Cc}\p{Zl}\p{Zp}]{1,160}))?)?$/u.exec(
+      raw,
+    )
+  if (!match || (raw.startsWith('+') && Number(match[1]) > 3600000) || match[3]?.trim() === '')
+    throw Error('Expected (buttonId|+ms)[=outputId[=expected text]]')
+  return { action: match[1]!, output: match[2], expected: match[3]?.trim() }
+}
+type Step = ReturnType<typeof parseStep>
+
+// Compare inside the page. Never interpolate the expected or rendered text into the report.
+function observeText({ output, expected }: Step) {
   const read = () => {
-    const nodes = document.querySelectorAll(`[id="${id}"]`)
+    const nodes = document.querySelectorAll(`[id="${output}"]`)
     const el = nodes[0]
     if (
       nodes.length === 1 &&
@@ -346,6 +357,7 @@ function observeText(id: string) {
     )
       return el.innerText.trim()
   }
+  if (expected !== undefined) return () => read() === expected
   const before = read()
   if (before === undefined) throw Error('Output unavailable')
   return () => {
@@ -382,29 +394,31 @@ async function advance(session: CDPSession, budget: number) {
   ])
 }
 
-async function interact(page: Page, session: CDPSession, action: string, touch: boolean) {
-  const [id, output] = action.split('=')
-  const changed =
+async function interact(page: Page, session: CDPSession, step: Step, touch: boolean) {
+  const { action, output, expected } = step
+  const check =
     output &&
-    (await page.evaluateHandle(observeText, output).catch(() => {
+    (await page.evaluateHandle(observeText, step).catch(() => {
       throw Error(`Expected a unique visible output #${output}`)
     }))
   try {
-    if (id!.startsWith('+')) await advance(session, Number(id))
-    else await press(page, id!, touch)
-    if (changed) {
+    if (action.startsWith('+')) await advance(session, Number(action))
+    else await press(page, action, touch)
+    if (check) {
       await page
-        .waitForFunction((check) => check(), changed, { timeout: 2000 })
+        .waitForFunction((matches) => matches(), check, { timeout: 2000 })
         .catch(() => {
-          throw Error(`No visible text change in #${output} within 2s`)
+          const issue =
+            expected === undefined ? 'No visible text change' : 'Expected text not observed'
+          throw Error(`${issue} in #${output} within 2s`)
         })
     }
   } finally {
-    if (changed) await changed.dispose().catch(() => {})
+    if (check) await check.dispose().catch(() => {})
   }
 }
 
-async function check(browser: Browser, url: string, width: number, clicks: string[]) {
+async function check(browser: Browser, url: string, width: number, clicks: Step[]) {
   const context = await browser.newContext({
     viewport: { width, height: 800 },
     hasTouch: width === 320,
@@ -490,9 +504,10 @@ async function check(browser: Browser, url: string, width: number, clicks: strin
     for (let step = 0; step <= clicks.length; step++) {
       if (step) {
         if (errors.size) break
-        const action = clicks[step - 1]!
-        phase = `Step ${step} ${action.startsWith('+') ? '' : '#'}${action} · `
-        await interact(page, session, action, width === 320)
+        const current = clicks[step - 1]!
+        const { action, output } = current
+        phase = `Step ${step} ${action.startsWith('+') ? '' : '#'}${action}${output ? '=' + output : ''} · `
+        await interact(page, session, current, width === 320)
         if (errors.size) break
       }
       const { result, exceptionDetails } = await session.send('Runtime.evaluate', {
@@ -521,21 +536,17 @@ async function check(browser: Browser, url: string, width: number, clicks: strin
   return { reportText, colors: [...colors], advice, width }
 }
 
-async function main([entry, channel = 'chrome', option, ...clicks]: string[]) {
+async function main([entry, channel = 'chrome', option, ...steps]: string[]) {
   if (
     !entry?.endsWith('.html') ||
     !['chrome', 'msedge'].includes(channel) ||
-    (option !== undefined && (option !== '--click' || !clicks.length)) ||
-    clicks.length > 4 ||
-    clicks.some(
-      (step) =>
-        !/^(?:[\p{L}\p{N}_:.-]{1,80}|\+[1-9]\d{0,6})(?:=[\p{L}\p{N}_:.-]{1,80})?$/u.test(step) ||
-        (step.startsWith('+') && parseInt(step, 10) > 3600000),
-    )
+    (option !== undefined && (option !== '--click' || !steps.length)) ||
+    steps.length > 4
   )
     throw Error(
-      'Usage: node verify.ts index.html [chrome|msedge [--click (buttonId|+ms)[=outputId] ...]]',
+      'Usage: node verify.ts index.html [chrome|msedge [--click (buttonId|+ms)[=outputId[=expected text]] ...]]',
     )
+  const clicks = steps.map(parseStep)
   const page = await inspectPage(process.cwd(), entry, AbortSignal.timeout(2000))
   if (page?.missing.length) {
     console.log('Missing local files · ' + page.missing.join(', ') + ' · browser not started')

@@ -7,7 +7,7 @@ import { toolArgs } from '../../shared.ts'
 import { inputErrors } from '../tools.ts'
 import type { FileApproval } from './approval.ts'
 import { edit, editList, plan } from './edit.ts'
-import { visibleVersions } from './versions.ts'
+import { bindGroup, visibleVersions } from './versions.ts'
 import { focusFiles } from './focus.ts'
 import { commit, type Journal, resolvePath, snapshot, workspaceEdits } from './files.ts'
 import { numberedLines, scan } from './scan.ts'
@@ -61,13 +61,15 @@ export function batchEdits(): Plugin {
             }
             const { files } = result.data
             const check = 'probe' in result.data && result.data.probe
-            return files.map((file, i) => ({
+            const calls = files.map((file, i) => ({
               name: editor.name,
               id: i ? call.id + '_' + i : call.id,
               arguments: JSON.stringify(
                 check && i === files.length - 1 ? { ...file, probe: check } : file,
               ),
             }))
+            if (files.some((file) => file.whole)) bindGroup(call, calls)
+            return calls
           },
         }
       })

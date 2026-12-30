@@ -25,11 +25,11 @@ aicode --write --check-code --verify "node D:/aicode-client/extensions/preview/s
 
 如果声明 `hidden` 的元素仍在首屏占据可见区域，检查会失败并给出元素及位置。跳过 `hidden="until-found"`。也会检查 SVG 上赋值 `.hidden = true` 却仍然可见的情况。
 
-需要验证交互时，在浏览器名称后加 `--click` 并指定 1 到 4 步。使用页面里的实际 ID，无需井号。第一条命令检查启动、暂停和重置。第二条要求开始后计时文字发生变化，模拟经过 25 分钟，再检查重启及随后两秒的变化。
+需要验证交互时，在浏览器名称后加 `--click` 并指定 1 到 4 步。使用页面里的实际 ID，无需井号。第一条命令检查启动、暂停和重置。第二条要求开始后计时文字发生变化，模拟经过 25 分钟后确认归零，再检查重启及随后两秒的变化。
 
 ```sh
 node D:/aicode-client/extensions/preview/src/verify.ts index.html msedge --click mainBtn mainBtn resetBtn
-node D:/aicode-client/extensions/preview/src/verify.ts index.html msedge --click mainBtn=time +1500000=time mainBtn=time +2000=time
+node D:/aicode-client/extensions/preview/src/verify.ts index.html msedge --click mainBtn=time +1501000=time=00:00 mainBtn=time +2000=time
 ```
 
 只用于可信页面。每个视口在同一个临时页面中按顺序操作，窄屏使用触摸，桌面使用鼠标。每步都重新检查布局、可见性和页面异常，发生错误会停止该视口的后续操作。
@@ -37,6 +37,7 @@ node D:/aicode-client/extensions/preview/src/verify.ts index.html msedge --click
 - `mainBtn` 点击唯一且可操作的原生按钮、按钮型输入或 `role="button"` 元素。最多等待 2 秒。
 - `+1500000` 用 Chromium 虚拟时钟推进页面计时器，单位毫秒，每次 1 至 3,600,000。首次推进后虚拟时间会暂停，等待下一次显式推进。涉及延时回调的后续操作可再加一步 `+毫秒数`。整个预览仍受 18 秒实际时间限制。
 - 任一步末尾加 `=time` 会在页面内比较指定元素操作前后的可见文字，忽略首尾空白。元素须唯一且可见，操作后 2 秒内未观察到变化则失败。报告只标出步骤和 ID，省略比较的文字。文字变化可能来自其他事件。计时是否准确、刷新后是否保留数据仍需另行确认。
+- 加 `=time=00:00` 则要求操作后 2 秒内能观察到指定文字，适用于计数、完成提示或重置状态。忽略首尾空白，按纯文本匹配，可检查操作后才出现的元素。预期文字限 1 至 160 字符，不能包含换行。含空格时把整步作为一个参数传入，例如 `"+1501000=state=Session complete"`。接入 `--verify` 时可使用 JSON 参数数组。预期文字会出现在命令行中，请勿填入敏感信息。
 
 交互检查限于初始主文档。页面重载或跳转到其他文档会停止该视口的操作，同页锚点切换不受影响。浏览器策略拦截原生表单提交时会报告失败。按钮操作超时或目标不唯一时只报告简短原因，省略可能含页面正文或表单值的调用日志。
 
