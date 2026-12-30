@@ -4,27 +4,33 @@ import { z } from 'zod'
 import { defineTool, toolParameters, type Tool } from '../../contracts.ts'
 import type { Plugin } from '../../core/index.ts'
 import { toolArgs } from '../../shared.ts'
+import { inputErrors } from '../tools.ts'
 import type { FileApproval } from './approval.ts'
-import { edit, plan } from './edit.ts'
+import { edit, editList, plan } from './edit.ts'
 import { visibleVersions } from './versions.ts'
 import { focusFiles } from './focus.ts'
 import { commit, type Journal, resolvePath, snapshot, workspaceEdits } from './files.ts'
 import { numberedLines, scan } from './scan.ts'
 import { listing, path, probeSource, readRange, search } from './schema.ts'
 
+const probe = z.union([z.array(probeSource).length(2), probeSource]).optional()
 const checkedEdit = edit.safeExtend({
-  probe: z
-    .union([z.array(probeSource).length(2), probeSource])
-    .optional()
-    .describe(
-      'For types, include edge cases with the last edit. [actual,expected] (M=this module) or TS importing this file via ./ for valid and invalid calls.',
-    ),
+  probe: probe.describe(
+    'Type edge case on last edit: [actual,expected] (M=this module) or TS importing it via ./',
+  ),
 })
 
 // Only offer a group for a registered workspace editor. Native calls, file
 // approvals, version checks and the batch verifier all stay on the usual path.
 const editors = new WeakMap<object, typeof edit | typeof checkedEdit>()
 export function batchEdits(): Plugin {
+  const batch = z.strictObject({ files: editList(edit) })
+  const checkedBatch = batch.extend({
+    probe: probe.describe(
+      'One check after saving: [actual,expected] (M=last file) or TS importing the last file via ./',
+    ),
+  })
+  const legacyBatch = z.strictObject({ files: editList(checkedEdit) })
   return {
     name: 'batch-edits',
     apply(ctx) {
@@ -32,24 +38,35 @@ export function batchEdits(): Plugin {
         const editor = tools.find((t) => t.name === 'edit')
         const schema = editor && editors.get(editor.parameters)
         if (!editor || !schema) return
-        const batch = z.strictObject({ files: z.array(schema).min(1).max(32) })
+        const checked = schema === checkedEdit
+        const input = checked ? checkedBatch : batch
         const spec = {
           name: editor.name,
-          description:
-            'Include all related files in one call. Files save independently, in order. ' +
-            editor.description,
-          parameters: toolParameters(batch),
+          description: 'Group related files. Saves independently in order. ' + editor.description,
+          parameters: toolParameters(input),
         }
         return {
           tools: tools.map((t) => (t === editor ? spec : t)),
           expand(call) {
             if (call.name !== editor.name) return [call]
-            const result = batch.safeParse(toolArgs(call))
-            if (!result.success) return [call]
-            return result.data.files.map((file, i) => ({
+            const args = toolArgs(call)
+            if (!args || !('files' in args)) return [call]
+            // Old calls may check individual files. Never mix the two forms.
+            const parser = checked && !('probe' in args) ? legacyBatch : input
+            const result = parser.safeParse(args)
+            if (!result.success) {
+              const invalid = { ...call }
+              inputErrors.set(invalid, z.prettifyError(result.error))
+              return [invalid]
+            }
+            const { files } = result.data
+            const check = 'probe' in result.data && result.data.probe
+            return files.map((file, i) => ({
               name: editor.name,
               id: i ? call.id + '_' + i : call.id,
-              arguments: JSON.stringify(file),
+              arguments: JSON.stringify(
+                check && i === files.length - 1 ? { ...file, probe: check } : file,
+              ),
             }))
           },
         }
@@ -130,7 +147,7 @@ export function workspaceTools(
     defineTool({
       name: 'edit',
       description:
-        'Shortest unique {old,new} or disjoint edits. Whole file needs full read, attachment or version.',
+        'Short unique {old,new} or disjoint edits against the original. Whole needs full read, attachment or version.',
       access: 'write',
       schema: checkCode ? checkedEdit : edit,
       async run(args, { signal }) {

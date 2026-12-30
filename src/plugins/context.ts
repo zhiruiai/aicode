@@ -60,7 +60,13 @@ interface Window {
     shrink(): boolean
     steer(update: string, previousAnswer?: string): void
     reserve(reply: Reply): void
-    append(reply: Reply, results: readonly Outcome[], pendingUpdate?: string, step?: number): void
+    append(
+      reply: Reply,
+      results: readonly Outcome[],
+      pendingUpdate?: string,
+      step?: number,
+      replay?: { reply: Reply; results: readonly Outcome[] },
+    ): void
   }
 }
 
@@ -362,7 +368,7 @@ export function contextWindow(capacity = 32000): Plugin {
           }
           type Block = Round & {
             facts: string[]
-            allWritten?: boolean
+            coversPrevious?: boolean
             checked?: boolean
             changed?: boolean
             attemptedChange?: boolean
@@ -454,12 +460,11 @@ export function contextWindow(capacity = 32000): Plugin {
                 const prior = rounds.at(-2)!
                 const last = rounds.at(-1)!
                 if (
-                  last.allWritten &&
+                  last.coversPrevious &&
                   prior.step &&
                   last.step === prior.step + 1 &&
                   (finalAnswerOnly ||
-                    (last.checked && budget.signal && !ctx.bail('agent/block', budget.signal))) &&
-                  coveredReads(prior, last.messages[0]!)
+                    (last.checked && budget.signal && !ctx.bail('agent/block', budget.signal)))
                 )
                   drop(rounds.length - 2)
                 // Once two working sets have been billed, prefer recent evidence
@@ -623,7 +628,11 @@ export function contextWindow(capacity = 32000): Plugin {
               if (available(min.tokens) < min.tokens)
                 throw new RangeError('Tool transaction exceeds context capacity')
             },
-            append(reply, results, pendingUpdate, step) {
+            append(executed, outcomes, pendingUpdate, step, replay) {
+              // The provider sees its own calls. Track changes and checks from
+              // the individual outcomes, even when only one receipt goes back.
+              const reply = replay?.reply ?? executed
+              const results = replay?.results ?? outcomes
               if (
                 !results.length ||
                 reply.calls.length !== results.length ||
@@ -678,13 +687,20 @@ export function contextWindow(capacity = 32000): Plugin {
                 const receipt = transientReads.get(r)
                 return !r.transformed && receipt?.content === r.content ? receipt : undefined
               })
-              const sideEffects = results.filter((r) => r.access === 'write' || r.access === 'exec')
+              const sideEffects = outcomes.filter(
+                (r) => r.access === 'write' || r.access === 'exec',
+              )
+              const prior = rounds.at(-1)
+              const edit = next.messages[0]
               add({
                 ...next,
                 step,
-                facts: facts(reply, results),
-                allWritten: results.every((r) => r.ok && r.access === 'write' && !r.transformed),
-                checked: checkedWrites.has(results.at(-1)!),
+                facts: facts(executed, outcomes),
+                coversPrevious:
+                  !!prior &&
+                  edit?.role === 'assistant' &&
+                  coveredReads(prior, replay ? executed.calls : edit.calls, outcomes),
+                checked: checkedWrites.has(outcomes.at(-1)!),
                 attemptedChange: sideEffects.length > 0,
                 changed: sideEffects.some((r) => r.ok),
                 reads: retainedReads(results, next.messages),

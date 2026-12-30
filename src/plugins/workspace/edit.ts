@@ -4,12 +4,28 @@ import type { Snapshot } from './files.ts'
 import { path } from './schema.ts'
 
 const hunk = z.strictObject({ old: z.string().min(1), new: z.string() })
+
+// Like Pi's prepareEditArguments, unwrap a serialized list or a singleton
+// before validation. Never guess missing fields or relax the item schema.
+export function editList<T extends z.ZodObject>(item: T) {
+  return z.preprocess((value) => {
+    if (typeof value === 'string') {
+      try {
+        value = JSON.parse(value)
+      } catch {
+        return value
+      }
+    }
+    return value && typeof value === 'object' && !Array.isArray(value) ? [value] : value
+  }, z.array(item).min(1).max(32))
+}
+
 export const edit = z
   .strictObject({
     path,
     whole: z.boolean().optional().describe('True for a complete file in new. Omit old.'),
     ...hunk.partial().shape,
-    edits: z.array(hunk).min(1).max(32).optional(),
+    edits: editList(hunk).optional(),
     version: z.string().optional(),
   })
   .superRefine(({ edits, old, new: text, whole }, ctx) => {

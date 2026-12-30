@@ -138,14 +138,15 @@ function groupedResults(reply: Reply, groups: ToolCall[][], results: Outcome[]):
     const parts = results.slice(offset, offset + group.length)
     offset += group.length
     if (parts.length === 1) return parts[0]!
-    const ok = parts.every((r) => r.ok)
+    const failed = parts.flatMap((r, i) => (r.ok ? [] : [i + 1]))
     return {
       id: reply.calls[index]!.id,
-      ok,
+      ok: !failed.length,
       access: parts.find((r) => r.access)?.access,
-      content:
-        (ok ? '' : 'Error: some operations failed.\n') +
-        parts.map((r, i) => `${i + 1}. ${r.content}`).join('\n'),
+      content: failed.length
+        ? `Error: failed items ${failed.join(', ')}.\n` +
+          parts.map((r, i) => `${i + 1}. ${r.content}`).join('\n')
+        : parts.map((r) => r.content).join('\n'),
     }
   })
 }
@@ -442,7 +443,7 @@ async function loop(
     if (finalAnswerOnly || meter.steps >= end) break
     const original = reply
     const groups = presentation && reply.calls.map(presentation.expand)
-    if (groups) {
+    if (groups?.some((group, i) => group.length !== 1 || group[0] !== original.calls[i])) {
       if (groups.some((group, i) => group[0]?.id !== original.calls[i]!.id))
         throw Error('Tool expansion must preserve the original call ID')
       reply = { ...reply, calls: groups.flat() }
@@ -471,12 +472,11 @@ async function loop(
     ctx.emit('agent/batch', signal, step, reply.calls, results)
     emit({ type: 'results', ok: results.map((r) => r.ok) })
     const update = correction()
-    view.append(
-      original,
-      groups ? groupedResults(original, groups, results) : results,
-      update,
-      step,
-    )
+    const replay =
+      groups && reply !== original
+        ? { reply: original, results: groupedResults(original, groups, results) }
+        : undefined
+    view.append(reply, results, update, step, replay)
     if (update) steer(update)
   }
   throw new RangeError('Step limit reached before final answer')

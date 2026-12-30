@@ -1,6 +1,6 @@
 import type { Message, ToolCall, ToolContext } from '../contracts.ts'
 import { toolArgs } from '../shared.ts'
-import { onReadResult, type Outcome } from './tools.ts'
+import { inlineChecks, onReadResult, type Outcome } from './tools.ts'
 
 export const minSharedOutput = 160
 
@@ -128,18 +128,24 @@ interface Block {
 
 // Only a silent batch of complete, unmodified workspace reads is disposable.
 // Exact edits carry both sides of the change. Whole rewrites still need the old rows.
-export function coveredReads(block: Block, edits: Message) {
+export function coveredReads(
+  block: Block,
+  edits: readonly ToolCall[],
+  results: readonly Outcome[],
+) {
   const read = block.messages[0]
-  if (
-    read?.role !== 'assistant' ||
-    read.content ||
-    read.reasoning ||
-    !read.calls.length ||
-    edits.role !== 'assistant'
-  )
+  if (read?.role !== 'assistant' || read.content || read.reasoning || !read.calls.length)
     return false
   const paths = new Set<string>()
-  for (const call of edits.calls) {
+  for (const [index, call] of edits.entries()) {
+    const result = results[index]
+    if (!result?.ok || result.access !== 'write' || result.transformed) return false
+    const check = inlineChecks.get(result)
+    if (
+      check !== undefined &&
+      (!check || check.transformed || !transientReads.get(check)?.verified)
+    )
+      return false
     const args = toolArgs(call)
     if (call.name !== 'edit' || typeof args?.path !== 'string' || args.whole) return false
     if (typeof args.old !== 'string' && !Array.isArray(args.edits)) return false

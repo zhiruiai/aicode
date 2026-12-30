@@ -21,6 +21,10 @@ export interface Outcome {
 
 // Bind metadata to the actual receipt, never a model-supplied call ID.
 export const onReadResult = new WeakMap<ToolContext, (result: Outcome) => void>()
+// A saved file and its optional check have independent outcomes.
+export const inlineChecks = new WeakMap<Outcome, Outcome | null>()
+// A projected input can fail validation before it has any native calls.
+export const inputErrors = new WeakMap<ToolCall, string>()
 
 interface Toolkit {
   add(tool: Tool): () => void
@@ -121,6 +125,8 @@ export function toolkit(
         let followUp: { call: ToolCall; tools: Map<string, Tool> } | undefined
         let dispatched = false
         try {
+          const error = inputErrors.get(call)
+          if (error) throw Error(error)
           const args = JSON.parse(call.arguments)
           const invoke = prepareTool(tool, args)
           // Pin the read before any approval wait. execute rechecks policy and identity after saving.
@@ -180,9 +186,11 @@ export function toolkit(
           try {
             meter?.beforeTool()
             const receipt = await execute(followUp.call, signal, meter, followUp.tools)
+            inlineChecks.set(result, receipt)
             result.content += '\n' + (receipt.ok ? '' : 'Saved, check failed. ') + receipt.content
           } catch {
             signal.throwIfAborted()
+            inlineChecks.set(result, null)
             result.content += '\nSaved, check unavailable.'
           }
         }

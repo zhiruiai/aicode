@@ -2,6 +2,19 @@
 
 以下为本机开发期间的观测。目标是区分工具是否顺利执行、模型是否完成任务、最终类型是否满足独立约束。这些练习覆盖的范围很窄，无法据此判断生产代码成功率、费用优势或产品排名。
 
+## 批量编辑的离线回放
+
+本机 Pi 1.12.0 的 `edit` 接收一个路径和多段替换。它在校验前处理单个对象或经过序列化的数组，执行后把简短回执与界面差异分开。追加组的六次 Pi 运行都在第三个请求里同时发出三个单文件编辑。AICode 借鉴了参数整理和回执分离，继续逐文件授权和保存。批量插件现在只向模型提供一次组合试算的入口。实际是否少发试算仍取决于模型的选择。
+
+沿用下文九道题、[评测流程](../bench/compare/trial.ts)和[原判分器](../bench/eval/grade.ts)，关闭 RSI，在 [5e320d2](https://github.com/zhiruiai/aicode/commit/5e320d2) 和修改版上均启用 `batchEdits()`。本地回放固定的参考解，把每个待改文件的原文和新内容作为一次精确替换提交，随后返回固定短答。两种调用顺序下，两版的首批和最终判分都为 9/9，每组共修改 30 个目标文件。下表统计发给本地模拟服务的 UTF-8 请求体字节数，包含工具定义。
+
+| 固定调用顺序 | 原版末轮 | 修改版末轮 | 末轮减少 | 原版全程 | 修改版全程 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 批量读文件、批量编辑、答复 | 75,753 | 65,651 | 13.3% | 186,005 | 174,751 |
+| 开启 focus、直接批量编辑、答复 | 67,338 | 66,672 | 1.0% | 122,251 | 121,009 |
+
+收益主要来自省去已由成功编辑覆盖的上一批读取。直接编辑本来就没有这批读取，节省较少。试算失败、部分写入失败或读取包含未修改文件时，仍保留修复所需的读取记录。回放只验证编辑、检查和上下文处理。没有调用在线模型，无法据此推算真实首改率、计费 Token 或相对 Pi 的耗时。
+
 ## 关闭 RSI 的两组新题 · 2026-12-30
 
 两组各自冻结题目和模型行为。主组检验正常交付，追加组专门观察类型任务的关联修改。追加组同时换了题目和引导，无法把组间差异归因于某一句提示。两个版本的成绩分开计算。
@@ -761,7 +774,7 @@ node bench/paired.ts --list --full --repeat 1 --jobs 1 --requests 4 --task split
 
 [Typed Holes](https://arxiv.org/abs/2409.00921) 研究了如何选择与补全位置有关的类型信息，[Aider 的仓库地图](https://github.com/Aider-AI/aider/blob/main/aider/repomap.py) 按关联程度和预算选择上下文。[SWE-agent 的编辑实验](https://arxiv.org/pdf/2405.15793#page=7) 考察了编辑时静态检查对最终修复的帮助。这里的两道高消耗题各只有一个已附带的源码文件，继续扩展仓库地图不能补充信息。因此重点检查编辑后的反馈，单独记录首次写入和最终判分。
 
-对照本机 Pi 1.12.0 及其 [edit](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/src/core/tools/edit.ts) 和 [write](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/src/core/tools/write.ts) 源码，Pi 支持在同一调用中批量编辑，也允许用 write 覆盖文件。AICode 的 write 仅用于新建，替换已有文件用 edit。本次保持审批和版本检查，评测只允许编辑题内已有文件。上两批难题对照共 32 次 AICode 尝试，出现 10 次工具错误，其中 7 次是此权限下必然失败的 write。
+对照本机 Pi 1.12.0 及其 [edit](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/src/core/tools/edit.ts) 和 [write](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/src/core/tools/write.ts) 源码，Pi 支持在同一调用中替换单个文件的多个片段，也允许用 write 覆盖文件。AICode 的 write 仅用于新建，替换已有文件用 edit。本次保持审批和版本检查，评测只允许编辑题内已有文件。上两批难题对照共 32 次 AICode 尝试，出现 10 次工具错误，其中 7 次是此权限下必然失败的 write。
 
 **实验**　沿用上批两道高消耗题，另选历史上常见 TS2578 的 `decode-record` 和 `optional-config`。每题三方各跑两轮，四题并行，题内串行，第二轮反转各题的出场顺序。使用同一 `sodu-prd-medium` 网关，每次最多 12 个请求，单次输出上限 8,192。AICode 走开启文件预读和代码检查的 SDK，Pi 走 CLI 的 read、edit、write、ls。累计耗时包含 CLI 启动，代理收齐完整回复再转发。24 次尝试共 206 个请求、616,870 Token，用量齐全。
 
