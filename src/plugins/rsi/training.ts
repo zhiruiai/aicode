@@ -100,13 +100,16 @@ function canImprove(sample: RsiSample) {
   )
 }
 
-function costIssue(before: Evaluation, after: Evaluation) {
-  if (!after.passed) return 'no-gain'
+function costIssue(before: Evaluation, after: Evaluation, remaining = 0) {
+  // The most optimistic continuation passes every remaining attempt for free.
+  const best = after.passed + remaining
+  if (!best) return 'no-gain'
   if (![before, after].every((e) => Number.isFinite(e.ms) && Number.isFinite(e.tokens)))
     return 'unmeasured'
   // Count failed attempts too. A zero-pass baseline has no comparable unit cost.
-  if (after.tokens * before.passed > before.tokens * after.passed) return 'more-tokens'
-  if (after.ms * before.passed > before.ms * after.passed) return 'slower'
+  if (after.tokens * before.passed > before.tokens * best) return 'more-tokens'
+  if (after.ms * before.passed > before.ms * best) return 'slower'
+  if (remaining) return
   if (after.passed === before.passed && after.tokens === before.tokens && after.ms === before.ms)
     return 'no-gain'
   return undefined
@@ -118,23 +121,37 @@ export function decision(before: Evaluation, after: Evaluation, stage: 'train' |
     before.runs.some((row, i) => row.length !== after.runs[i]!.length)
   )
     throw Error('Unmatched RSI attempts')
+  return assess(before, after, stage)
+}
+
+// An incomplete training run can only be rejected or allowed to keep running.
+function assess(before: Evaluation, after: Evaluation, stage: 'train' | 'held-out') {
+  const remaining = before.attempts - after.attempts
   const active = (r: RsiSample) => r.rules && Object.keys(r.rules).length
-  if (!after.runs.flat().some(active)) return 'inactive'
-  if (after.scores.some((n, i) => n < before.scores[i]!)) return 'regression'
+  if (!remaining && !after.runs.flat().some(active)) return 'inactive'
   if (!consistentEvidence([...before.runs, ...after.runs].flat())) return 'unmeasured'
   let gains = 0
   for (const [i, row] of after.runs.entries()) {
     const prior = before.runs[i]!
+    const left = prior.length - row.length
+    if (after.scores[i]! + left < before.scores[i]!) return 'regression'
     const a = objectives(prior)
     const b = objectives(row)
     if (a.repeats === null || b.repeats === null) return 'unmeasured'
-    if (a.code !== null && b.code !== null && b.code < a.code) return 'code-regression'
-    if (b.first < a.first) return 'first-edit-regression'
+    if (a.code !== null && b.code !== null && b.code + left < a.code) return 'code-regression'
+    if (b.first + left < a.first) return 'first-edit-regression'
     if (b.repeats > a.repeats) return 'more-repeated-probes'
-    if ((b.checked ?? 0) < (a.checked ?? 0) || (b.confirmed ?? 0) < (a.confirmed ?? 0))
+    if (
+      (b.checked ?? 0) + left < (a.checked ?? 0) ||
+      (!left && (b.confirmed ?? 0) < (a.confirmed ?? 0))
+    )
       return 'less-evidence'
     const saved = (a.standalone ?? 0) - (b.standalone ?? 0)
     if (saved < 0) return 'more-standalone-probes'
+    if (left) {
+      if (prior.some(canImprove)) gains++
+      continue
+    }
     // Require the rule and the gain on the same repeat. Moving a probe into
     // another batch only counts with fresh evidence on the delivered code.
     const improved = row.some((current, j) => {
@@ -157,6 +174,7 @@ export function decision(before: Evaluation, after: Evaluation, stage: 'train' |
   }
   if (!gains) return 'no-target-gain'
   if (stage === 'train' && gains < 2) return 'too-narrow'
+  if (remaining) return costIssue(before, after, remaining)
   const issue = costIssue(before, after)
   if (issue) return issue
   const verdict = stage === 'train' ? 'accept' : 'review'
@@ -180,7 +198,11 @@ declare module 'cordis' {
 interface Training {
   initial: RsiRevision
   generations: number
-  measure(policy: RsiRevision, generation: number): Promise<RsiSample[][]>
+  measure(
+    policy: RsiRevision,
+    generation: number,
+    stop?: (runs: RsiSample[][]) => boolean,
+  ): Promise<RsiSample[][]>
   propose(policy: RsiRevision, training: Evaluation, feedback: object[]): Promise<unknown>
   log?(entry: object): void
 }
@@ -196,14 +218,13 @@ export function rsiTrainer({
 }: Training): Plugin {
   if (!Number.isInteger(generations) || generations < 1 || generations > 5)
     throw Error('Use 1..5 generations')
-  async function score(policy: RsiRevision, generation: number) {
-    const runs = await measure(structuredClone(policy), generation)
+  function score(runs: RsiSample[][], partial = false) {
     if (
       runs.length < 2 ||
       !consistentEvidence(runs.flat()) ||
       runs.some(
         (row) =>
-          !row.length ||
+          (!partial && !row.length) ||
           row.some(
             (s) =>
               s.unmetered !== 0 ||
@@ -220,7 +241,7 @@ export function rsiTrainer({
   }
   return provide('trainRsi', async () => {
     let policy = rsiRevision.parse(initial)
-    let training = await score(policy, 0)
+    let training = score(await measure(structuredClone(policy), 0))
     const decisions: object[] = []
     const seen = new Set([digest(policy)])
     log({ stage: 'train', generation: 0, policy, training })
@@ -240,14 +261,32 @@ export function rsiTrainer({
         structuredClone(decisions),
       )
       const candidate = proposalRevision.safeParse(proposed).data
-      const next =
-        candidate && !seen.has(digest(candidate)) ? await score(candidate, generation) : undefined
-      const verdict = next ? decision(training, next, 'train') : candidate ? 'duplicate' : 'invalid'
-      const entry = { generation, parent: digest(policy), candidate, verdict }
+      let stopped: string | undefined
+      let next: Evaluation | undefined
+      let partialAttempts: number | undefined
+      if (candidate && !seen.has(digest(candidate))) {
+        seen.add(digest(candidate))
+        const runs = await measure(structuredClone(candidate), generation, (rows) => {
+          if (
+            rows.length !== training.runs.length ||
+            rows.some((row, i) => row.length > training.runs[i]!.length)
+          )
+            throw Error('Unmatched RSI attempts')
+          const progress = score(rows, true)
+          if (progress.attempts < training.attempts) stopped ??= assess(training, progress, 'train')
+          return !!stopped
+        })
+        if (stopped) partialAttempts = runs.flat().length
+        else next = score(runs)
+      }
+      const verdict =
+        stopped ?? (next ? decision(training, next, 'train') : candidate ? 'duplicate' : 'invalid')
+      const entry = { generation, parent: digest(policy), candidate, verdict, partialAttempts }
       log({ stage: 'train', ...entry, training: next })
       decisions.push({
         generation,
         verdict,
+        partialAttempts,
         // Describe rejected actions without putting a complete rejected answer back in context.
         actions: candidate?.program.map((r) => [r.when, r.prefer, !!r.deferProbe]),
         scores: next?.scores,
@@ -260,12 +299,9 @@ export function rsiTrainer({
         tokens: next?.tokens,
         ms: next?.ms,
       })
-      if (candidate && next) {
-        seen.add(digest(candidate))
-        if (verdict === 'accept') {
-          policy = candidate
-          training = next
-        }
+      if (candidate && next && verdict === 'accept') {
+        policy = candidate
+        training = next
       }
     }
 

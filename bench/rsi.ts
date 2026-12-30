@@ -79,7 +79,8 @@ async function run(target: Target, budget: ReturnType<typeof limitedFetch>) {
     tasks: Task[],
     count: number,
     generation: number | 'frozen',
-    ...policies: (RsiRevision | undefined)[]
+    policies: (RsiRevision | undefined)[],
+    stop?: (runs: Sample[][]) => boolean,
   ) {
     const runs = policies.map(() => tasks.map((): Sample[] => []))
     const queue = tasks.entries()
@@ -106,6 +107,7 @@ async function run(target: Target, budget: ReturnType<typeof limitedFetch>) {
               )
                 throw Error('Incomplete infrastructure or usage data. No selection.')
               runs[j]![i]!.push(sample)
+              if (stop?.(runs[j]!)) stopped = true
               if (generation === 'frozen' && j >= policies.length - 2) {
                 // Keep Pi disk observations separate from SDK-only metadata in paired reports.
                 paired.push(
@@ -131,7 +133,8 @@ async function run(target: Target, budget: ReturnType<typeof limitedFetch>) {
       initial,
       generations,
       log,
-      measure: async (policy, generation) => (await score(train, repeats, generation, policy))[0]!,
+      measure: async (policy, generation, stop) =>
+        (await score(train, repeats, generation, [policy], stop))[0]!,
       propose: (policy, training, feedback) =>
         propose(proposer, budget.fetch, policy, training, feedback, log),
     }),
@@ -152,7 +155,7 @@ async function run(target: Target, budget: ReturnType<typeof limitedFetch>) {
     })
     return
   }
-  const held = (await score(test, rounds, 'frozen', initial, policy, undefined)).map(evaluate)
+  const held = (await score(test, rounds, 'frozen', [initial, policy, undefined])).map(evaluate)
   if (digest(policy) !== frozen) throw Error('Frozen revision changed')
   const before = held[0]!,
     after = held.at(-2)!,
