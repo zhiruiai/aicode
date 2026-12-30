@@ -85,6 +85,21 @@ export function evaluate(runs: RsiSample[][]) {
 }
 export type Evaluation = ReturnType<typeof evaluate>
 
+// An edit and the final answer already require two requests. A separate
+// check need not have been reusable for the replacement to improve on it.
+function canFold(sample: RsiSample) {
+  return !!sample.standalone && sample.requests > 2
+}
+
+function canImprove(sample: RsiSample) {
+  return (
+    sample.status !== 'passed' ||
+    sample.firstEdit !== 'passed' ||
+    !!sample.repeatedProbes ||
+    canFold(sample)
+  )
+}
+
 function costIssue(before: Evaluation, after: Evaluation) {
   if (!after.passed) return 'no-gain'
   if (![before, after].every((e) => Number.isFinite(e.ms) && Number.isFinite(e.tokens)))
@@ -120,9 +135,25 @@ export function decision(before: Evaluation, after: Evaluation, stage: 'train' |
       return 'less-evidence'
     const saved = (a.standalone ?? 0) - (b.standalone ?? 0)
     if (saved < 0) return 'more-standalone-probes'
-    const fewerRequests =
-      saved > 0 && b.requests < a.requests && prior.some((r) => r.standalone && r.confirmed)
-    if (row.some(active) && (b.first > a.first || b.repeats < a.repeats || fewerRequests)) gains++
+    // Require the rule and the gain on the same repeat. Moving a probe into
+    // another batch only counts with fresh evidence on the delivered code.
+    const improved = row.some((current, j) => {
+      const old = prior[j]!
+      if (!active(current) || current.status !== 'passed' || !canImprove(old)) return false
+      if (old.standalone && !current.standalone && !current.confirmed) return false
+      if (after.scores[i]! > before.scores[i]! && old.status !== 'passed') return true
+      if (b.first > a.first && old.firstEdit !== 'passed' && current.firstEdit === 'passed')
+        return true
+      if (b.repeats! < a.repeats! && current.repeatedProbes! < old.repeatedProbes!) return true
+      return (
+        saved > 0 &&
+        b.requests < a.requests &&
+        canFold(old) &&
+        current.requests < old.requests &&
+        !current.standalone
+      )
+    })
+    if (improved) gains++
   }
   if (!gains) return 'no-target-gain'
   if (stage === 'train' && gains < 2) return 'too-narrow'
@@ -194,16 +225,12 @@ export function rsiTrainer({
     const seen = new Set([digest(policy)])
     log({ stage: 'train', generation: 0, policy, training })
     for (let generation = 1; generation <= generations; generation++) {
-      const improvable = training.runs.filter((row) =>
-        row.some(
-          (r) => r.firstEdit !== 'passed' || r.repeatedProbes || (r.standalone && r.confirmed),
-        ),
-      )
+      const improvable = training.runs.filter((row) => row.some(canImprove))
       if (improvable.length < 2) {
         log({
           stage: 'stop',
           improvable: improvable.length,
-          reason: 'fewer than two tasks with room for first-edit or probe gains',
+          reason: 'fewer than two tasks with room for delivery, first-edit or probe gains',
         })
         break
       }

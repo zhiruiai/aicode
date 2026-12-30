@@ -1,5 +1,7 @@
 import { rsi, type Plugin, type RsiRevision } from '../../src/index.ts'
 import { verifiedProbe } from '../../src/plugins/code/examples.ts'
+import { codeOperation } from '../../src/plugins/code/tools.ts'
+import { toolArgs } from '../../src/shared.ts'
 import type { Target } from '../compare/broker.ts'
 import { trial } from '../compare/trial.ts'
 import type { Task } from '../eval/cases.ts'
@@ -32,9 +34,12 @@ export async function attempt(
       })
       ctx.on('agent/batch', (_, _step, calls, results) => {
         steps.push(
-          calls.map(
-            ({ name }, i) => (ctx.tools.has(name) ? name : 'other') + (results[i]?.ok ? '' : '!'),
-          ),
+          calls.map((call, i) => {
+            const name = ctx.tools.has(call.name) ? call.name : 'other'
+            // Only a schema-defined operation may enter the anonymous trajectory.
+            const op = name === 'code' && codeOperation.safeParse(toolArgs(call)?.op).data
+            return (op ? 'code.' + op : name) + (results[i]?.ok ? '' : '!')
+          }),
         )
       })
     },
@@ -66,6 +71,7 @@ export async function attempt(
     stop: incomplete,
     firstMutationOk,
     firstEdit,
+    firstEditRequest: row.firstEditRequest,
     files: Object.keys(task.files).length,
     finalReply: row.answered ? row.usageByRequest?.at(-1) : undefined,
     focused: focusedFiles,

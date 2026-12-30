@@ -6,6 +6,9 @@ import { navigation } from '../compare/navigation.ts'
 import { projects } from '../compare/projects.ts'
 import { utilities } from '../compare/utilities.ts'
 import type { Task } from '../eval/cases.ts'
+import { refactor } from '../eval/refactor.ts'
+
+export { refactor }
 
 const pool = [...exercises, ...utilities]
 const training = ['bounded-flatten', 'path-params', 'domain-ids']
@@ -33,7 +36,7 @@ export const holdout: Task[] = [...pilot, ...projects, ...contracts, ...pool].fi
   (t) => !excluded.has(t.name),
 )
 
-const tasks = [...train, ...holdout]
+const tasks = [...train, ...refactor, ...holdout]
 const inputs = tasks.map(({ prompt, files }) => {
   const sorted = Object.keys(files)
     .sort()

@@ -37,6 +37,8 @@ const schema = z.strictObject({
   limit: z.int().min(1).max(50).default(12),
 })
 
+export const codeOperation = schema.shape.op
+
 // Return declarations that can be fed into the next hierarchy query. An
 // incoming call's first use site is also useful when opening the caller.
 function* calls(p: Project, file: string, offset: number, direction: 'callers' | 'callees') {

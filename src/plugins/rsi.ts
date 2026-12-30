@@ -31,7 +31,7 @@ const condition = z.tuple([counter, z.enum(['=', '>=', '<=']), z.int().min(0).ma
 const rule = z
   .strictObject({
     when: z.array(condition).min(1).max(4),
-    prefer: z.enum(['edit', 'code', 'read']).optional(),
+    prefer: z.enum(['edit', 'code', 'read', 'search']).optional(),
     deferProbe: z.literal(true).optional(),
     hint: advice.min(1).max(200).optional(),
   })

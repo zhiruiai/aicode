@@ -10,13 +10,14 @@ import { summarize } from './paired.ts'
 import { propose } from './rsi/propose.ts'
 import { decision, evaluate } from '../src/plugins/rsi/training.ts'
 import { attempt, type Sample } from './rsi/scoring.ts'
-import { holdout, train } from './rsi/split.ts'
+import { holdout, refactor, train as types } from './rsi/split.ts'
 
 const { values } = parseArgs({
   options: {
     live: { type: 'boolean' },
     local: { type: 'string' },
     full: { type: 'boolean' },
+    refactor: { type: 'boolean' },
     out: { type: 'string' },
     generations: { type: 'string', default: '2' },
     requests: { type: 'string' },
@@ -30,6 +31,7 @@ if (!Number.isInteger(generations) || generations < 1 || generations > 5)
 if (values.local !== undefined && (!values.local || values.live))
   throw Error('Choose --local MODEL or --live')
 const repeats = 3
+const train = values.refactor ? refactor : types
 const test = values.full ? holdout : holdout.slice(0, 6)
 const rounds = values.full ? 3 : 1
 const jobs = values.local || values.serial ? 1 : 3
@@ -41,6 +43,7 @@ const digest = (data: unknown) => hash('sha256', JSON.stringify(data))
 const log = (entry: object) => console.log(JSON.stringify(entry))
 const plan = {
   split: digest([train, test]),
+  training: values.refactor ? 'refactor' : 'types',
   train: train.length,
   test: test.length,
   repeats,
