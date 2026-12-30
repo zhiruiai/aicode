@@ -441,8 +441,7 @@ export function verifyEdits(
         '\n' +
         (failure ??
           contracts +
-            (state.warning ??
-              `No new errors in bounded TS/JS check (${scope}, edits + importers).` + existing))
+            (state.warning ?? `No new errors (TS/JS edits + importers, ${scope}).` + existing))
     }
     if (summary) result.content += '\n' + summary
     const shown = advised.get(signal) ?? []

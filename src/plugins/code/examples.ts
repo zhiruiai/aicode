@@ -511,7 +511,8 @@ export function examples(ctx: Context, getProject: () => Project, verify: boolea
         return reusedProbe
       }
       const result = inspect(p, signal, { source, roots, limit, target }, query, edited.get(signal))
-      if (verify && roots.size && result.watchable) {
+      const tracked = verify && roots.size && result.watchable
+      if (tracked) {
         if (last?.reusable && last.source !== source) prior.set(signal, last)
         if (prior.get(signal)?.source === source) prior.delete(signal)
         saved.set(signal, result)
@@ -528,7 +529,10 @@ export function examples(ctx: Context, getProject: () => Project, verify: boolea
           ? ('TypeScript probe passed. ' + result.detail).trimEnd()
           : result.inconclusive
             ? result.detail
-            : 'TypeScript probe failed.\n' + result.detail
+            : 'TypeScript probe failed.' +
+              (tracked ? ' Related edits recheck the latest probe.' : '') +
+              '\n' +
+              result.detail
       // Keep the scope visible even if a long diagnostic is clipped.
       const scope = result.versions.size
         ? ''
