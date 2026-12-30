@@ -14,7 +14,9 @@ const checkedEdit = edit.safeExtend({
   probe: z
     .union([z.array(probeSource).length(2), probeSource])
     .optional()
-    .describe('Last edit: [actual,expected] (M=this module) or TS with ./ imports.'),
+    .describe(
+      'For types, include edge cases with the last edit. [actual,expected] (M=this module) or TS importing this file via ./ for valid and invalid calls.',
+    ),
 })
 
 export type { FileApproval, FileChange } from './approval.ts'

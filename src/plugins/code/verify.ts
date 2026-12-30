@@ -30,6 +30,7 @@ import {
 
 interface Pending {
   diagnostics?: number
+  checked?: number
   warning?: string
   contractFailure?: boolean
   before?: TS.Program
@@ -132,6 +133,7 @@ async function compare(
   visible: ReturnType<typeof examples>['visible'],
 ) {
   state.diagnostics = 0
+  state.checked = 0
   state.warning = undefined
   state.contractFailure = false
   await p.refresh(signal, roots)
@@ -156,6 +158,7 @@ async function compare(
     if (!source && (contract || state.files.has(file)))
       throw new Error('File unavailable in bounded TypeScript index: ' + display(file))
     if (!source || !current) continue
+    state.checked++
     let showSyntax = false
     const uncertain = new Set<TS.Diagnostic>()
     function diagnostics(program?: TS.Program) {
@@ -436,7 +439,9 @@ export function verifyEdits(
         '\n' +
         (failure ??
           contracts +
-            (state.warning ?? 'No new errors in bounded TS/JS check of saved files.' + existing))
+            (state.warning ??
+              `No new errors in bounded TS/JS check of edits and indexed importers (files checked: ${state.checked}).` +
+                existing))
     }
     if (summary) result.content += '\n' + summary
     const shown = advised.get(signal) ?? []
