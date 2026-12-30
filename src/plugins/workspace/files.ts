@@ -175,6 +175,17 @@ function failCreate(error?: unknown): never {
   )
 }
 
+// No directories, staging files or snapshots. Publication still checks atomically.
+export async function checkCreate(root: string, path: string, signal: AbortSignal) {
+  try {
+    await resolvePath(root, path, signal)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+    throw error
+  }
+  failCreate()
+}
+
 export async function commit(
   root: string,
   path: string,
@@ -190,15 +201,7 @@ export async function commit(
   const normalized = components(path).join('/')
   if (!normalized || /[\\/]\.?$/.test(path)) throw new Error('Protected or invalid workspace path')
   if (approve) {
-    if (!before) {
-      // Validate existing parents without mkdir, opening a stage or reserving a snapshot.
-      try {
-        await resolvePath(root, normalized, signal)
-        failCreate()
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-      }
-    }
+    if (!before) await checkCreate(root, normalized, signal)
     await review(approve, normalized, before?.content, content, signal, ranges)
   }
   signal.throwIfAborted()

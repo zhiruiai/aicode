@@ -5,6 +5,7 @@ import type TS from 'typescript'
 import type { ToolCall } from '../../contracts.ts'
 import { clip, toolArgs } from '../../shared.ts'
 import { transientReads } from '../context-reads.ts'
+import { checkCreate } from '../workspace/files.ts'
 import { rootFileCount } from '../workspace/scan.ts'
 import type { Outcome } from '../tools.ts'
 import { isPage, pageDiagnostics, previewAdvice } from './page.ts'
@@ -342,15 +343,16 @@ export function verifyEdits(
   })
   ctx.on('tool/before', async (call, signal) => {
     if (call.name !== 'edit' && call.name !== 'write' && call.name !== 'rename') return
-    const args: unknown = JSON.parse(call.arguments)
-    if (!args || typeof args !== 'object' || !('path' in args) || typeof args.path !== 'string')
-      return
+    const args = toolArgs(call)
+    if (typeof args?.path !== 'string') return
     const name = sourceName(args.path)
     if (protectedFiles.has(identity(name))) throw new Error('TypeScript contract is read-only')
     if (isPage(name)) paths.set(call, name)
     if (!isSource(name)) return
     cases?.require(signal)
     if (call.name === 'rename') return // The refactor scans the full project before preparing edits.
+    // A rejected create needs neither a TypeScript baseline nor a pending mutation.
+    if (call.name === 'write') await checkCreate(root, args.path, signal)
     if (!states.get(signal)?.files.size) await getProject().refresh(signal, new Set([name]))
     paths.set(call, name)
   })

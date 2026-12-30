@@ -528,7 +528,9 @@ export function contextWindow(capacity = 32000): Plugin {
                   files.every((s) => s.requestedFiles === files.length && s.current?.()) &&
                   tools.some((tool) => tool.name === 'edit')
                 )
-                  hint('\n[Harness: Files already read. Batch independent edits when ready.]')
+                  hint(
+                    '\n[Harness: Files already read. Use edit {path,whole:true,new} for full replacements. Batch independent edits.]',
+                  )
                 if (budget.steps === 2 || tokens >= limit * 0.8 || budget.remaining < tokens * 2) {
                   const left =
                     budget.steps === 2

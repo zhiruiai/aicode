@@ -177,10 +177,8 @@ export async function registerTools(
     access: 'read',
     schema,
     description:
-      (checking
-        ? 'TS/JS edits automatically report new errors and recheck examples. '
-        : 'TS/JS. ') +
-      'map(query/path), retrieve(query), impact(path), diagnostics(path) incl. HTML assets. Locations: path,line,column (1-based). rename preview: query=new name. probe(source): ./ imports must load any specified path. Batch AICodeExpect<AICodeEqual<A,B>> assertions. query expands alias.',
+      (checking ? 'TS/JS edits auto-check new errors and recheck examples. ' : 'TS/JS. ') +
+      'map(query/path), retrieve(query), impact(path), diagnostics(path) incl. HTML assets. 1-based line,column. rename preview: query=new name. probe(source): import any specified path via ./. Batch AICodeExpect<AICodeEqual<A,B>>. query expands alias.',
     async run(args, { signal }) {
       if (args.op === 'probe') {
         if (!args.source || args.line || args.column)
