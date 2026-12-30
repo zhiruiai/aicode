@@ -14,9 +14,7 @@ const checkedEdit = edit.safeExtend({
   probe: z
     .union([z.array(probeSource).length(2), probeSource])
     .optional()
-    .describe(
-      'On the last related edit, check [actual,expected], e.g. ["M.Box<1>","{value:1}"] (M=this file), or TS with ./ imports.',
-    ),
+    .describe('Last edit: [actual,expected] (M=this module) or TS with ./ imports.'),
 })
 
 export type { FileApproval, FileChange } from './approval.ts'
@@ -66,7 +64,7 @@ export function workspaceTools(
     defineTool({
       name: 'search',
       description: checkCode
-        ? 'Literal line search. For TS callers use code readImpact(path).'
+        ? 'Literal search. TS callers: code readImpact(path).'
         : 'Literal line search. Limit counts matches.',
       access: 'read',
       schema: search,
@@ -74,8 +72,7 @@ export function workspaceTools(
     }),
     defineTool({
       name: 'read',
-      description:
-        'Numbered UTF-8 lines (1-based) and version. Read known paths together, once each.',
+      description: '1-based UTF-8 lines and version. Batch known paths once.',
       access: 'read',
       schema: readRange,
       async run({ path, start, limit }, { signal }) {
@@ -92,7 +89,7 @@ export function workspaceTools(
     defineTool({
       name: 'edit',
       description:
-        'Existing file: shortest unique {old,new} or disjoint edits. whole:true needs full read, attachment or version.',
+        'Shortest unique {old,new} or disjoint edits. Whole file needs full read, attachment or version.',
       access: 'write',
       schema: checkCode ? checkedEdit : edit,
       async run(args, { signal }) {
@@ -108,7 +105,7 @@ export function workspaceTools(
     }),
     defineTool({
       name: 'write',
-      description: 'Create a missing file. Use edit for replacements.',
+      description: 'Create only. Use edit for existing files.',
       access: 'write',
       schema: z.strictObject({ path, content: z.string() }),
       async run({ path, content }, { signal }) {

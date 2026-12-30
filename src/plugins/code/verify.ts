@@ -4,7 +4,7 @@ import type { Context } from 'cordis'
 import type TS from 'typescript'
 import type { ToolCall } from '../../contracts.ts'
 import { clip, toolArgs } from '../../shared.ts'
-import { transientReads } from '../context-reads.ts'
+import { checkedWrites, transientReads } from '../context-reads.ts'
 import { checkCreate } from '../workspace/files.ts'
 import { rootFileCount } from '../workspace/scan.ts'
 import { probeSource } from '../workspace/schema.ts'
@@ -461,6 +461,8 @@ export function verifyEdits(
       if (missing) result.content += '\n' + missing
       const feedback = checks.recheck(signal)
       if (feedback) result.content += '\n' + feedback
+      if (!state.warning && !state.diagnostics && !missing && !feedback && !summary)
+        checkedWrites.add(result)
     }
   })
   ctx.on('agent/block', (signal) => states.get(signal)?.failure ?? cases?.failure(signal))

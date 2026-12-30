@@ -255,7 +255,7 @@ export function registerRename(ctx: Context, root: string, getProject: () => Pro
       defineTool({
         name: 'rename',
         access: 'write',
-        description: 'Apply version from code rename or renamePublic preview only.',
+        description: 'Apply code rename/renamePublic preview version.',
         schema: filePosition.extend({
           query: z.string().min(1).max(128),
           version: z.string().regex(/^[a-f0-9]{16}$/),

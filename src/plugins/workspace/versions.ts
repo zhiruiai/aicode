@@ -199,7 +199,9 @@ export function visibleVersions(ctx: Context, root: string) {
       output: string,
       submitted?: string,
     ) {
-      tasks.get(signal)?.versions.set(key(file), {
+      // Nested reads have a separate signal. Track their receipts without
+      // granting the outer turn a whole-file edit from an excerpt.
+      state(signal).versions.set(key(file), {
         file,
         output,
         submitted,

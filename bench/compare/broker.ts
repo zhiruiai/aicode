@@ -22,11 +22,20 @@ export const requestUsage = z
     input: tokens,
     output: tokens,
     ms: tokens.optional(),
+    firstDeltaMs: tokens.optional(),
     probeOnlyAfterEdit: z.literal(true).optional(),
     textChars: tokens.optional(),
     reasoningTokens: tokens.optional(),
   })
   .refine((u) => u.reasoningTokens === undefined || u.reasoningTokens <= u.output)
+  .refine((u) => u.firstDeltaMs === undefined || (u.ms !== undefined && u.firstDeltaMs <= u.ms))
+const part = z.object({
+  content: z.string().nullish(),
+  tool_calls: z
+    .array(z.object({ function: z.object({ name: z.string().nullish() }).optional() }))
+    .nullish()
+    .catch(undefined),
+})
 const frame = z.object({
   usage: z
     .object({
@@ -39,8 +48,8 @@ const frame = z.object({
   choices: z.array(
     z.object({
       finish_reason: z.string().nullish(),
-      delta: z.object({ content: z.string().nullish() }).optional(),
-      message: z.object({ content: z.string().nullish() }).optional(),
+      delta: part.optional(),
+      message: part.optional(),
     }),
   ),
 })
@@ -128,23 +137,30 @@ export async function broker(
         await response.body?.cancel()
         return reject(response.status)
       }
-      const raw = await response.text()
-      const ms = Math.round(performance.now() - started)
-      if (target.key && raw.includes(target.key)) return reject(502)
+      // Time the upstream stream as it arrives. Keep forwarding gated on the
+      // complete body so no partial response or credential reaches either client.
+      const bodyText = response
+        .clone()
+        .text()
+        .catch(() => undefined)
       const type = response.headers.get('content-type') ?? 'application/json'
       let usage
+      let firstDeltaMs
       let stop = false
       let content = ''
-      for await (const data of frames(
-        new Response(raw, { headers: { 'content-type': type } }),
-        signal,
-      )) {
+      for await (const data of frames(response, signal)) {
         const item = frame.parse(data)
         usage = item.usage ?? usage
         const choice = item.choices[0]
         if (choice?.finish_reason === 'stop') stop = true
-        content += choice?.message?.content ?? choice?.delta?.content ?? ''
+        const delta = choice?.message ?? choice?.delta
+        if (delta?.content?.trim() || delta?.tool_calls?.some((t) => t.function?.name?.trim()))
+          firstDeltaMs ??= Math.round(performance.now() - started)
+        content += delta?.content ?? ''
       }
+      const raw = await bodyText
+      const ms = Math.round(performance.now() - started)
+      if (raw === undefined || (target.key && raw.includes(target.key))) return reject(502)
       if (
         usage &&
         (usage.total_tokens == null ||
@@ -155,6 +171,7 @@ export async function broker(
           input: usage.prompt_tokens,
           output: usage.completion_tokens,
           ms,
+          ...(firstDeltaMs !== undefined && { firstDeltaMs }),
           textChars: content.length,
           ...(reasoningTokens !== undefined &&
             reasoningTokens <= usage.completion_tokens && {

@@ -238,7 +238,7 @@ async function main() {
   let versions: { currentVersion: string; baselineVersion: string } | undefined
   const run: Runner = (side, task, target) =>
     trial(side === 'focus' ? subject : opponent, task, target, undefined, undefined, {
-      observePiFirstEdit: subject === 'aicode',
+      observePiFirstEdit: true,
     })
   if (values.baseline) {
     if (!process.env.COMPARE_BASE || !process.env.COMPARE_BASE_VERSION)
@@ -317,6 +317,7 @@ const attempt = z.object({
     .nullish()
     .catch(undefined),
   ms: count,
+  setupMs: count.optional(),
 })
 
 type Attempt = z.infer<typeof attempt>
@@ -344,7 +345,17 @@ function totals(rows: Attempt[]) {
   const mapRows = rows.filter((row) => row.repoMapSent !== undefined)
   // An interrupted attempt's last tool request isn't a final reply.
   const replies = rows.flatMap((r) => (r.answered && r.usageByRequest?.at(-1)) || [])
+  const first = rows.flatMap((r) => {
+    const u = r.usageByRequest?.[0]
+    return r.setupMs !== undefined && u?.firstDeltaMs !== undefined
+      ? [r.setupMs + u.firstDeltaMs]
+      : []
+  })
   return {
+    ...(first.length &&
+      first.length === rows.length && {
+        firstActivityMs: first.reduce((sum, ms) => sum + ms, 0),
+      }),
     ...attachments,
     ...(rows.length > 0 &&
       replies.length === rows.length && {
@@ -407,6 +418,14 @@ function analyze(records: readonly unknown[]) {
     throw Error('Expected a planned comparison of two distinct SDK versions')
   const opponent = baseline ? 'baseline-focus' : 'pi'
   const subject = !baseline && rows.some((r) => r.agent === 'aicode') ? 'aicode' : 'focus'
+  // Older focused comparisons only observed SDK edits. Require complete
+  // paired snapshots whenever either Pi snapshot field is present.
+  const edits =
+    !!baseline ||
+    subject === 'aicode' ||
+    rows.some(
+      (r) => r.agent === 'pi' && (r.firstEdit !== undefined || r.firstEditRequest !== undefined),
+    )
   const hashes = new Map<string, string>()
   for (const row of rows) {
     // Legacy incomplete attempts have no final code grade. The first edit
@@ -450,14 +469,13 @@ function analyze(records: readonly unknown[]) {
         throw Error('Inconsistent per-request usage')
     }
     if (
-      baseline ||
-      subject === 'aicode' ||
+      edits ||
       row.firstMutationOk !== undefined ||
       row.firstEdit !== undefined ||
       row.firstEditRequest !== undefined
     ) {
       if (
-        (row.agent === 'pi' && (subject !== 'aicode' || row.firstMutationOk !== undefined)) ||
+        (row.agent === 'pi' && row.firstMutationOk !== undefined) ||
         row.firstEdit === undefined ||
         row.firstEditRequest === undefined ||
         (row.firstEdit === null) !== (row.firstEditRequest === null) ||
@@ -522,7 +540,6 @@ function analyze(records: readonly unknown[]) {
   const same = aligned.filter(
     (p) => p.current.status === 'passed' && p.baseline.status === 'passed',
   )
-  const edits = baseline || subject === 'aicode'
   const focus = { ...totals(focusRows), ...(edits && editTotals(focusRows)) }
   const other = { ...totals(opponentRows), ...(edits && editTotals(opponentRows)) }
   const both = same.length

@@ -1,11 +1,12 @@
-import type { Message, ToolCall } from '../contracts.ts'
+import type { Message, ToolCall, ToolContext } from '../contracts.ts'
 import { toolArgs } from '../shared.ts'
-import type { Outcome } from './tools.ts'
+import { onReadResult, type Outcome } from './tools.ts'
 
 export const minSharedOutput = 160
 
 // A verification plugin may append a durable receipt after the read finishes.
 export const transientReads = new WeakMap<Outcome, { content: string; verified: boolean }>()
+export const checkedWrites = new WeakSet<Outcome>()
 // Only the tool that verified the receipt can shorten its model-facing call.
 export const replayCalls = new WeakMap<Outcome, (call: ToolCall) => ToolCall>()
 
@@ -40,6 +41,26 @@ export function checkReferences(messages: readonly Message[]) {
 
 // Trust workspace receipts, never a tool name or text pattern.
 const confirmed = new WeakMap<Outcome, Read>()
+const groups = new WeakMap<Outcome, { content: string; paths: string[] }>()
+const sources = new WeakMap<Message, readonly string[]>()
+
+export function confirmGroup(
+  context: ToolContext,
+  results: Outcome[],
+  paths: string[],
+  content: string,
+) {
+  if (
+    !paths.length ||
+    results.length !== paths.length ||
+    results.some((r) => !r.ok || r.transformed || confirmed.get(r)?.output !== r.content)
+  )
+    return
+  onReadResult.set(context, (result) => {
+    if (result.content === content) groups.set(result, { content, paths })
+  })
+}
+
 export function confirmVersion(
   result: Outcome,
   file: string,
@@ -63,13 +84,22 @@ export function retainedReads(results: readonly Outcome[], messages: readonly Me
   for (const [index, result] of results.entries()) {
     const read = confirmed.get(result)
     const message = messages[index + 1]
-    if (!read || !result.ok || message?.role !== 'tool' || message.content !== result.content)
+    if (!result.ok || message?.role !== 'tool' || message.content !== result.content) continue
+    if (!read) {
+      const group = groups.get(result)
+      if (group?.content === message.content) sources.set(message, group.paths)
       continue
+    }
     const edit = read.edit
     // Edit receipts may have TS diagnostics appended. Keep all of them.
     const output = message.content
     if (output !== read.output && !(edit && output.startsWith(read.output + '\n'))) continue
     const assistant = messages[0]!
+    if (!edit && assistant.role === 'assistant') {
+      const call = assistant.calls[index]
+      const path = call?.name === 'read' && toolArgs(call)?.path
+      if (typeof path === 'string') sources.set(message, [path])
+    }
     reads.push({
       ...read,
       output,
@@ -101,11 +131,10 @@ interface Block {
 export function coveredReads(block: Block, edits: Message) {
   const read = block.messages[0]
   if (
-    !block.reads?.length ||
     read?.role !== 'assistant' ||
     read.content ||
     read.reasoning ||
-    block.reads.length !== read.calls.length ||
+    !read.calls.length ||
     edits.role !== 'assistant'
   )
     return false
@@ -116,10 +145,9 @@ export function coveredReads(block: Block, edits: Message) {
     if (typeof args.old !== 'string' && !Array.isArray(args.edits)) return false
     paths.add(args.path)
   }
-  return read.calls.every((c) => {
-    const path = toolArgs(c)?.path
-    return c.name === 'read' && typeof path === 'string' && paths.has(path)
-  })
+  return read.calls.every((_, i) =>
+    sources.get(block.messages[i + 1]!)?.every((path) => paths.has(path)),
+  )
 }
 
 // An insertion or deletion can shift the entire unchanged tail. Compare

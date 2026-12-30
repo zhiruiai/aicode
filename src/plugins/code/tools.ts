@@ -2,6 +2,7 @@ import type { Context } from 'cordis'
 import { z } from 'zod'
 import { defineTool, toolParameters, type ToolSpec } from '../../contracts.ts'
 import { clip } from '../../shared.ts'
+import { confirmGroup } from '../context-reads.ts'
 import { filePosition, probeSource } from '../workspace/schema.ts'
 import { display, positionOf, type CodeWorkspace, type Project } from './project.ts'
 import { describeIssue, examples } from './examples.ts'
@@ -179,15 +180,15 @@ export async function registerTools(
     verifyEdits(ctx, workspace, checks, cases)
   }
   const description =
-    (checking ? 'TS/JS edits auto-check errors and recheck examples. ' : 'TS/JS. ') +
-    'readImpact(path) reads direct and indirect importers together (direct tool only). impact lists paths. map(query/path), retrieve(query), diagnostics(path) incl. HTML. Preview renamePublic for API + callers, rename preserves re-exports. 1-based line,column. query=new name.'
+    (checking ? 'TS/JS edits recheck errors and examples. ' : 'TS/JS. ') +
+    'readImpact(path): read transitive importers (direct tool only). impact: paths. map(query/path), retrieve(query), diagnostics(path) incl. HTML. Preview renamePublic for API + callers, rename keeps re-exports. 1-based line,column. query=new name.'
   const tool = defineTool({
     name: 'code',
     access: 'read',
     schema,
     description:
       description +
-      ' probe(source): import path via ./. AICodeExpect<AICodeEqual<A,B>>. query expands alias.',
+      ' probe(source): ./ imports, AICodeExpect<AICodeEqual<A,B>>. query expands alias.',
     async run(args, context) {
       const { signal } = context
       if (args.op === 'probe') {
@@ -227,12 +228,13 @@ export async function registerTools(
           signal,
         )
         if (results.length && results.every((r) => !r.ok)) throw Error(results[0]!.content)
-        return (
-          results
-            .map((r, i) => paths[i] + '\n' + clip(r.content, 1000))
-            .concat(notes)
-            .join('\n') || '(none)'
-        )
+        const content = results
+          .map((r, i) => paths[i] + '\n' + clip(r.content, 1000))
+          .concat(notes)
+          .join('\n')
+        if (!notes.length && results.every((r) => r.content.length <= 1000))
+          confirmGroup(context, results, paths, content)
+        return content || '(none)'
       }
       if (args.op === 'map')
         return repositoryMap(p, signal, { file, query, limit: args.limit }) || '(none)'

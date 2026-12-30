@@ -19,6 +19,9 @@ export interface Outcome {
   transformed?: true
 }
 
+// Bind metadata to the actual receipt, never a model-supplied call ID.
+export const onReadResult = new WeakMap<ToolContext, (result: Outcome) => void>()
+
 interface Toolkit {
   add(tool: Tool): () => void
   has(name: string): boolean
@@ -170,6 +173,8 @@ export function toolkit(
           result.content = clip(text, 24000)
           result.transformed = true
         }
+        if (result.ok && result.access === 'read' && !result.transformed)
+          onReadResult.get(context)?.(result)
         ctx.emit('tool/end', call, result, signal)
         if (result.ok && followUp) {
           try {

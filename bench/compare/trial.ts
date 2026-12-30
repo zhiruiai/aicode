@@ -176,8 +176,12 @@ export async function trial(
   }
   // Pi has no SDK batch receipts. Its next dispatch follows the previous batch,
   // and the broker has already counted this request, including retries.
+  let setupMs: number | undefined
   await using service = await broker(target, signal, send, {
-    beforeRequest: watchPi ? capture : undefined,
+    async beforeRequest(index) {
+      if (index === 0) setupMs = Math.round(performance.now() - started)
+      else if (watchPi) await capture(index)
+    },
   })
   const opts = {
     root,
@@ -262,6 +266,7 @@ export async function trial(
     finalCode,
     ...(diagnostics && { diagnostics }),
     ms,
+    ...(setupMs !== undefined && { setupMs }),
     changed,
     ...stats,
     ...(service.usageByRequest.length && { usageByRequest: service.usageByRequest }),

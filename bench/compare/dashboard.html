@@ -491,9 +491,18 @@
         return (v > 0 ? positive : negative) + ' ' + Math.abs(v).toFixed(1) + unit
       }
       const wins = (r) => r.status === 'passed'
+      const first = (r) => r.usageByRequest?.[0]
       const last = (r) => r.usageByRequest?.at(-1)
-      if (pairs.every((p) => sides.every(([id]) => last(p[id])?.ms != null))) {
+      const all = (available) => pairs.every((p) => sides.every(([id]) => available(p[id])))
+      const timed = all((r) => r.setupMs != null && first(r)?.firstDeltaMs != null)
+      if (timed) {
+        $('measure').add(new Option('启动至首次响应（秒）', 'activity.ms'))
+        $('measure').add(new Option('网关首次响应（秒）', 'first.firstDeltaMs'))
+        $('measure').add(new Option('首个请求耗时（秒）', 'first.ms'))
+      }
+      if (all((r) => last(r)?.ms != null)) {
         $('measure').add(new Option('末次请求耗时（秒）', 'last.ms'))
+        $('measure').add(new Option('末次请求总 Token', 'last.tokens'))
         $('measure').add(new Option('末次请求输出 Token', 'last.output'))
       }
       const interrupted = (r) => r.firstEdit === null && (r.changed || r.status === 'files')
@@ -507,11 +516,11 @@
         ['codeUngraded', '代码未评分', (r) => r.finalCode === null],
         ['passed', '完整交付', wins],
       ]
-      if (versions || s.subject === 'aicode') {
+      if (s[left].firstEditPassed != null && s[right].firstEditPassed != null) {
         $('changes').hidden = $('stageLabel').hidden = false
         for (const [key, label] of stages) $('stage').add(new Option(label, key))
         $('measure').add(new Option('首改请求号', 'firstEditRequest'))
-        $('measure').value = 'requests'
+        $('measure').value = timed ? 'activity.ms' : 'requests'
         for (const [id, name, cls] of sides) {
           const line = add($('progress'), 'div', '', 'progress ' + cls)
           add(line, 'b', versions ? name + ' ' + s[id].version : name)
@@ -554,6 +563,9 @@
           '全部最终代码可评分且通过率领先，完整交付率领先至少 10 个百分点，每次成功 Token 至少节省 20%，累计耗时至少缩短 15%。样本目标为至少 30 题、每题至少 3 轮。'
       }
       const missing = s[left].unmetered + s[right].unmetered
+      if (timed)
+        $('method').textContent +=
+          ' 首次响应按网关返回首段正文或工具名称计时。启动时间包含 SDK 初始化或 Pi 进程启动。末次请求也可能是未交付的尝试。'
       const lines = []
       for (const [id, name] of sides) {
         const r = s[id]
@@ -618,7 +630,11 @@
         const detail =
           last?.ms == null
             ? ''
-            : '，其中末次回复输出 ' + fmt(last.output) + ' Token，耗时 ' + seconds(last.ms) + ' 秒'
+            : '，其中末轮共 ' +
+              fmt(last.input + last.output) +
+              ' Token，耗时 ' +
+              seconds(last.ms) +
+              ' 秒'
         return (
           [usage(r) + ' Token', r.requests + ' 次请求', seconds(r.ms) + ' 秒'].join('、') + detail
         )
@@ -684,11 +700,15 @@
         )
         $('count').textContent = rows.length + ' / ' + s.pairs + ' 对'
         $('caption').textContent = $('measure').selectedOptions[0].text
-        const lastMetric = key.startsWith('last.')
-        const value = (r) =>
-          lastMetric ? last(r)[key.slice(5)] : key === 'tokens' ? r.input + r.output : r[key]
+        const [scope, field] = key.split('.')
+        const value = (r) => {
+          if (scope === 'activity') return r.setupMs + first(r).firstDeltaMs
+          const record = scope === 'first' ? first(r) : scope === 'last' ? last(r) : r
+          const metric = field ?? key
+          return metric === 'tokens' ? record.input + record.output : record[metric]
+        }
         const known = (r) =>
-          lastMetric ||
+          field !== undefined ||
           !r.unmetered ||
           key === 'ms' ||
           key === 'requests' ||
@@ -703,7 +723,7 @@
           add(tr, 'td', p[left].round)
           function cell(r, cls) {
             const number =
-              key === 'ms' || key === 'last.ms'
+              key === 'ms' || field === 'ms' || field === 'firstDeltaMs'
                 ? seconds(value(r))
                 : (known(r) ? '' : '≥') + fmt(value(r))
             const el = add(tr, 'td', number, cls)
@@ -728,6 +748,8 @@
                 const amounts = u ? fmt(u.input) + ' / ' + fmt(u.output) : '缺少用量'
                 const line = ['#' + (i + 1), amounts]
                 if (u?.probeOnlyAfterEdit) line.push('编辑后仅调用类型探针')
+                if (i === 0 && r.setupMs != null) line.push('启动 ' + r.setupMs + ' ms')
+                if (u?.firstDeltaMs != null) line.push('网关首响 ' + u.firstDeltaMs + ' ms')
                 if (u?.ms != null) line.push(seconds(u.ms) + ' 秒')
                 if (u?.textChars != null) line.push('正文 ' + fmt(u.textChars) + ' 字符')
                 if (u?.reasoningTokens != null)
