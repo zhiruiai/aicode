@@ -46,6 +46,8 @@ declare module 'cordis' {
       signal: AbortSignal,
     ): Promise<string | undefined>
     'tool/end'(call: ToolCall, result: Outcome, signal?: AbortSignal): void
+    /** Optional read after a committed write. Runs in the same lane under normal tool policy. */
+    'tool/check'(call: ToolCall, args: Readonly<Record<string, unknown>>): ToolCall | undefined
     'tools/complete'(results: Outcome[], signal: AbortSignal): Promise<void>
   }
 }
@@ -91,6 +93,7 @@ export function toolkit(
         (!selectTool || selectTool(tool.name)) &&
         !ctx.bail('tool/deny', tool)
       const needsApproval = (tool: Tool) => tool.access !== 'read' || tool.requiresApproval
+      const nestable = (tool: Tool) => !tool.directOnly && !needsApproval(tool)
       const spec = ({ name, description, parameters }: Tool): ToolSpec => ({
         name,
         description,
@@ -106,19 +109,25 @@ export function toolkit(
         signal.throwIfAborted()
         const { name, id } = call
         const tool = registry.get(name)
-        if (
-          !tool ||
-          (nested && (nested.get(name) !== tool || tool.directOnly || needsApproval(tool))) ||
-          !allowed(tool)
-        )
+        if (!tool || (nested && (nested.get(name) !== tool || !nestable(tool))) || !allowed(tool))
           return { id, ok: false, content: 'Error: tool unavailable or denied' }
         const { execute: implementation, access, requiresApproval } = tool
         ctx.emit('tool/start', call)
         const context = { signal, meter, id }
         let result: Outcome
+        let followUp: { call: ToolCall; tools: Map<string, Tool> } | undefined
         let dispatched = false
         try {
-          const invoke = prepareTool(tool, JSON.parse(call.arguments))
+          const args = JSON.parse(call.arguments)
+          const invoke = prepareTool(tool, args)
+          // Pin the read before any approval wait. execute rechecks policy and identity after saving.
+          const check = access === 'write' && ctx.bail('tool/check', call, args)
+          if (check) {
+            const target = registry.get(check.name)
+            if (!target || !nestable(target) || !allowed(target))
+              throw Error('Check unavailable or denied')
+            followUp = { call: check, tools: new Map([[check.name, target]]) }
+          }
           if (needsApproval(tool) && approveTool)
             await confirm(
               approveTool,
@@ -162,6 +171,16 @@ export function toolkit(
           result.transformed = true
         }
         ctx.emit('tool/end', call, result, signal)
+        if (result.ok && followUp) {
+          try {
+            meter?.beforeTool()
+            const receipt = await execute(followUp.call, signal, meter, followUp.tools)
+            result.content += '\n' + (receipt.ok ? '' : 'Saved, check failed. ') + receipt.content
+          } catch {
+            signal.throwIfAborted()
+            result.content += '\nSaved, check unavailable.'
+          }
+        }
         return result
       }
 
@@ -194,8 +213,7 @@ export function toolkit(
           if (!owner) throw Error('No active outer read')
           const snapshot = new Map(
             [...registry].filter(
-              ([name, tool]) =>
-                name !== owner && !tool.directOnly && !needsApproval(tool) && allowed(tool),
+              ([name, tool]) => name !== owner && nestable(tool) && allowed(tool),
             ),
           )
           let index = 0

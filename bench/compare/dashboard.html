@@ -466,6 +466,7 @@
         s.tasks + ' 题 × ' + s.rounds + ' 轮',
         s.jobs + ' 组并发',
         '每题每方最多 ' + s.requestsPerAttempt + ' 次请求',
+        ...(s.subject === 'aicode' ? ['关闭文件预读'] : []),
         s.planMatched ? '计划完整' : '历史计划未核实',
       ].join('  ·  ')
       for (const [label, get] of [
@@ -504,20 +505,22 @@
         ['interrupted', '首批中断', interrupted],
         ['passed', '最终通过', wins],
       ]
-      if (versions) {
+      if (versions || s.subject === 'aicode') {
         $('changes').hidden = $('stageLabel').hidden = false
         for (const [key, label] of stages) $('stage').add(new Option(label, key))
         $('measure').add(new Option('首改请求号', 'firstEditRequest'))
         $('measure').value = 'requests'
         for (const [id, name, cls] of sides) {
           const line = add($('progress'), 'div', '', 'progress ' + cls)
-          add(line, 'b', name + ' ' + s[id].version)
+          add(line, 'b', versions ? name + ' ' + s[id].version : name)
           for (const [key, label] of stages) {
             const metric = add(line, 'div')
             add(metric, 'small', label)
             add(metric, 'strong', fmt(s[id][key]))
           }
         }
+      }
+      if (versions) {
         const gain = (key) =>
           diff((100 * (s[left][key] - s[right][key])) / s.pairs, '高', '低', ' 个百分点')
         $('goal').textContent =

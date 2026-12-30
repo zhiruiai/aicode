@@ -100,6 +100,7 @@ export function codingPreset(options: HarnessOptions): Plugin[] {
           options.approveFile,
           ctx,
           options.focus,
+          options.checkCode && (!options.selectTool || options.selectTool('code')),
         ),
       ...(options.snapshots ? ['history'] : []),
       ...(options.focus ? ['window'] : []),

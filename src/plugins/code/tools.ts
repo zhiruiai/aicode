@@ -2,7 +2,7 @@ import type { Context } from 'cordis'
 import { z } from 'zod'
 import { defineTool, toolParameters, type ToolSpec } from '../../contracts.ts'
 import { clip } from '../../shared.ts'
-import { filePosition } from '../workspace/schema.ts'
+import { filePosition, probeSource } from '../workspace/schema.ts'
 import { display, positionOf, type CodeWorkspace, type Project } from './project.ts'
 import { describeIssue, examples } from './examples.ts'
 import { isPage, pageDiagnostics } from './page.ts'
@@ -31,11 +31,7 @@ const schema = z.strictObject({
     'probe',
     'rename',
   ]),
-  source: z
-    .string()
-    .max(4096)
-    .refine((s) => !!s.trim() && s.isWellFormed())
-    .optional(),
+  source: probeSource.optional(),
   ...filePosition.partial().shape,
   query: z.string().trim().min(1).max(200).optional(),
   limit: z.int().min(1).max(50).default(12),

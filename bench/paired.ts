@@ -146,6 +146,7 @@ async function main() {
       list: { type: 'boolean' },
       run: { type: 'boolean' },
       baseline: { type: 'boolean' },
+      'no-focus': { type: 'boolean' },
       report: { type: 'boolean' },
       html: { type: 'string' },
       extended: { type: 'boolean' },
@@ -185,12 +186,13 @@ async function main() {
     positionals.length ||
     values.html !== undefined ||
     !!values.list === !!values.run ||
+    (values.baseline && values['no-focus']) ||
     [values.full, values.extended, values.projects, values.navigation, values.generics].filter(
       Boolean,
     ).length > 1
   )
     throw Error(
-      'Use --report FILE... or select --list or explicitly --run [--baseline] [--extended|--full|--projects|--navigation|--generics] [--repeat 1..3] [--jobs 1..4] [--requests 1..12] [--task NAME]',
+      'Use --report FILE... or select --list or explicitly --run [--baseline|--no-focus] [--extended|--full|--projects|--navigation|--generics] [--repeat 1..3] [--jobs 1..4] [--requests 1..12] [--task NAME]',
     )
 
   const rounds = Number(values.repeat ?? defaultRounds)
@@ -215,9 +217,11 @@ async function main() {
     : [...original.map((t) => t.name), ...publicTasks, ...extra.map((t) => t.name)]
   const names = available.filter((name) => !values.task || values.task.includes(name))
   if (values.task && names.length !== values.task.length) throw Error('Unknown or duplicate task')
+  const subject = values['no-focus'] ? 'aicode' : 'focus'
+  const opponent = values.baseline ? 'baseline-focus' : 'pi'
   if (values.list) {
     const maxRequests = names.length * rounds * agents.length * perAttempt
-    const pair = values.baseline ? ['focus', 'baseline-focus'] : agents
+    const pair = [subject, opponent]
     console.log(JSON.stringify({ agents: pair, tasks: names, rounds, jobs, maxRequests }))
     return
   }
@@ -231,7 +235,10 @@ async function main() {
   } = process.env
   if (!url || !model || !key) throw Error('Set AICODE_BASE_URL, AICODE_MODEL and AICODE_API_KEY')
   let versions: { currentVersion: string; baselineVersion: string } | undefined
-  let run: Runner = trial
+  const run: Runner = (side, task, target) =>
+    trial(side === 'focus' ? subject : opponent, task, target, undefined, undefined, {
+      observePiFirstEdit: subject === 'aicode',
+    })
   if (values.baseline) {
     if (!process.env.COMPARE_BASE || !process.env.COMPARE_BASE_VERSION)
       throw Error('Set COMPARE_BASE and COMPARE_BASE_VERSION for --baseline')
@@ -239,8 +246,6 @@ async function main() {
     const { version: baselineVersion } = await sdkFor('baseline-focus')
     if (baselineVersion === currentVersion) throw Error('Select two different SDK versions')
     versions = { currentVersion, baselineVersion }
-    run = (agent, task, target) =>
-      trial(agent === 'focus' ? 'focus' : 'baseline-focus', task, target)
   } else if (!pi || !isAbsolute(pi) || !(await stat(pi).catch(() => null))?.isFile())
     throw Error('Set COMPARE_PI to the absolute Pi CLI JavaScript path')
   const needsFest = publicTasks.some((name) => names.includes(name))
@@ -273,7 +278,7 @@ const attempt = z.object({
   thinking: z.string().min(1).default('default'),
   endpointHash: digest.optional(),
   taskHash: digest.optional(),
-  agent: z.enum([...agents, 'baseline-focus']),
+  agent: z.enum([...agents, 'aicode', 'baseline-focus']),
   currentVersion: sdkVersion.optional(),
   baselineVersion: sdkVersion.optional(),
   firstMutationOk: z.boolean().nullish(),
@@ -352,14 +357,12 @@ function totals(rows: Attempt[]) {
   }
 }
 
-function editTotals(agent: 'focus' | 'baseline-focus', version: string, rows: Attempt[]) {
+function editTotals(rows: Attempt[]) {
   const edits = rows.filter((row) => row.firstEdit === 'passed')
   // The SDK can abort after committing to disk but before tools/complete.
   const ungraded = rows.filter((row) => row.firstEdit === null)
   const interrupted = ungraded.filter((row) => row.changed || row.status === 'files').length
   return {
-    agent,
-    version,
     firstEditPassed: edits.length,
     noEdit: ungraded.length - interrupted,
     interrupted,
@@ -386,6 +389,7 @@ function analyze(records: readonly unknown[]) {
   if (!!current !== !!baseline || (baseline && (!runId || current === baseline)))
     throw Error('Expected a planned comparison of two distinct SDK versions')
   const opponent = baseline ? 'baseline-focus' : 'pi'
+  const subject = !baseline && rows.some((r) => r.agent === 'aicode') ? 'aicode' : 'focus'
   const hashes = new Map<string, string>()
   for (const row of rows) {
     if (row.maxRequests !== rows[0]?.maxRequests || row.requests > row.maxRequests)
@@ -393,11 +397,13 @@ function analyze(records: readonly unknown[]) {
     if (
       row.currentVersion !== current ||
       row.baselineVersion !== baseline ||
-      (row.agent !== 'focus' && row.agent !== opponent)
+      (row.agent !== subject && row.agent !== opponent)
     )
       throw Error('Inconsistent comparison agents or SDK versions')
     if (row.agent === 'pi' && row.repoMapSent !== undefined)
       throw Error('Unexpected repository map metric for Pi')
+    if (row.agent === 'aicode' && (row.focusedFiles !== 0 || row.repoMapSent))
+      throw Error('Expected an unfocused run without attachments')
     if (row.focusedFiles !== undefined || row.focusReadsBeforeWrite !== undefined) {
       if (
         row.agent === 'pi' ||
@@ -419,12 +425,13 @@ function analyze(records: readonly unknown[]) {
     }
     if (
       baseline ||
+      subject === 'aicode' ||
       row.firstMutationOk !== undefined ||
       row.firstEdit !== undefined ||
       row.firstEditRequest !== undefined
     ) {
       if (
-        row.agent === 'pi' ||
+        (row.agent === 'pi' && (subject !== 'aicode' || row.firstMutationOk !== undefined)) ||
         row.firstEdit === undefined ||
         row.firstEditRequest === undefined ||
         (row.firstEdit === null) !== (row.firstEditRequest === null) ||
@@ -468,13 +475,15 @@ function analyze(records: readonly unknown[]) {
       throw Error('Missing run ID for planned trials')
     }
   }
-  const focusRows = rows.filter((r) => r.agent === 'focus')
+  // Keep the legacy "focus" summary key for readers. Raw agent IDs distinguish the two modes.
+  const focusRows = rows.filter((r) => r.agent === subject)
   const opponentRows = rows.filter((r) => r.agent === opponent)
   const plan = {
     tasks,
     rounds,
     jobs: rows[0]?.jobs ?? 1,
     requestsPerAttempt: rows[0]!.maxRequests,
+    subject,
     thinking: rows[0]!.thinking,
     pairs,
     environmentMatched,
@@ -487,8 +496,9 @@ function analyze(records: readonly unknown[]) {
   const same = aligned.filter(
     (p) => p.current.status === 'passed' && p.baseline.status === 'passed',
   )
-  const focus = totals(focusRows)
-  const other = totals(opponentRows)
+  const edits = baseline || subject === 'aicode'
+  const focus = { ...totals(focusRows), ...(edits && editTotals(focusRows)) }
+  const other = { ...totals(opponentRows), ...(edits && editTotals(opponentRows)) }
   const both = same.length
   const neither = pairs - focus.passed - other.passed + both
   const shared = {
@@ -508,8 +518,8 @@ function analyze(records: readonly unknown[]) {
           baselineOnly: other.passed - both,
         },
         shared,
-        current: { ...focus, ...editTotals('focus', current, focusRows) },
-        baseline: { ...other, ...editTotals('baseline-focus', baseline, opponentRows) },
+        current: { ...focus, agent: subject, version: current },
+        baseline: { ...other, agent: opponent, version: baseline },
       },
     }
   }

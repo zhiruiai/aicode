@@ -18,3 +18,7 @@ export const search = listing.extend({
 export type Scan = Partial<z.infer<typeof search>>
 export const filePosition = z.strictObject({ path, line, column: line })
 export const readRange = z.strictObject({ path, start: line.default(1), limit: limit.default(120) })
+export const probeSource = z
+  .string()
+  .max(4096)
+  .refine((s) => !!s.trim() && s.isWellFormed())

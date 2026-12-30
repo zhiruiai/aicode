@@ -8,7 +8,13 @@ import { visibleVersions } from './versions.ts'
 import { focusFiles } from './focus.ts'
 import { commit, type Journal, resolvePath, snapshot, workspaceEdits } from './files.ts'
 import { numberedLines, scan } from './scan.ts'
-import { listing, path, readRange, search } from './schema.ts'
+import { listing, path, probeSource, readRange, search } from './schema.ts'
+
+const checkedEdit = edit.safeExtend({
+  probe: probeSource
+    .optional()
+    .describe('TS assertions importing this file via ./, checked after saving.'),
+})
 
 export type { FileApproval, FileChange } from './approval.ts'
 
@@ -28,6 +34,7 @@ export function workspaceTools(
   approve?: FileApproval,
   ctx?: Context,
   focus?: boolean,
+  checkCode?: boolean,
 ): Tool[] {
   const base = realpathSync.native(root)
   const versions = ctx && visibleVersions(ctx, base)
@@ -62,7 +69,8 @@ export function workspaceTools(
     }),
     defineTool({
       name: 'read',
-      description: 'Numbered UTF-8 lines (1-based) and version.',
+      description:
+        'Numbered UTF-8 lines (1-based) and version. Read known paths together, once each.',
       access: 'read',
       schema: readRange,
       async run({ path, start, limit }, { signal }) {
@@ -79,9 +87,9 @@ export function workspaceTools(
     defineTool({
       name: 'edit',
       description:
-        'Edit existing files. Full rewrite after read, attachment or with version. For partial changes use unique {old,new} or disjoint edits.',
+        'Existing file: unique {old,new} or disjoint edits. For whole:true supply new after a full read, attachment or with version.',
       access: 'write',
-      schema: edit,
+      schema: checkCode ? checkedEdit : edit,
       async run(args, { signal }) {
         const { path } = args
         const file = await resolvePath(base, path, signal)

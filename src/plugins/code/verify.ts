@@ -356,6 +356,16 @@ export function verifyEdits(
     if (!states.get(signal)?.files.size) await getProject().refresh(signal, new Set([name]))
     paths.set(call, name)
   })
+  ctx.on('tool/check', (call, args) => {
+    if (call.name !== 'edit' || args.probe === undefined) return
+    if (typeof args.path !== 'string' || !isSource(sourceName(args.path)))
+      throw Error('Inline probes require a TS/JS file.')
+    return {
+      id: call.id + '/probe',
+      name: 'code',
+      arguments: JSON.stringify({ op: 'probe', path: args.path, source: args.probe }),
+    }
+  })
   ctx.on('code/renamed', (files, signal) => {
     renames.set(signal, files.map(sourceName))
   })

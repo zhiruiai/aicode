@@ -353,7 +353,7 @@ function inspect(
 type Example = ReturnType<typeof inspect>
 
 export const verifiedProbe =
-  'TypeScript probe passed.\nReuse this result for unchanged inputs only. If covered, report the result. Otherwise batch only missing cases.'
+  'TypeScript probe passed.\nReuse this result for unchanged inputs only. Check only remaining gaps.'
 export const reusedProbe = 'TypeScript probe passed (reused, unchanged inputs).'
 
 function changedInputs(p: Project, previous: Example) {
@@ -502,7 +502,7 @@ export function examples(ctx: Context, getProject: () => Project, verify: boolea
         ? 'Inferred only, no assertion checked.\n' + result.detail
         : result.passed
           ? ('TypeScript probe passed. ' + result.detail).trimEnd()
-          : result.detail
+          : 'TypeScript probe failed.\n' + result.detail
       // Keep the scope visible even if a long diagnostic is clipped.
       const scope = result.versions.size
         ? ''
