@@ -19,6 +19,9 @@ const assertions = new Map([
   ],
   ['AICodeExpect', 'type AICodeExpect<T extends true> = T'],
 ])
+export function typeAssertion(name: string, actual: string, expected: string) {
+  return `type ${name} = AICodeExpect<AICodeEqual<${actual}, ${expected}>>`
+}
 export const virtual = (root: string, file: string) =>
   base + relative(root, file).split(sep).join('/')
 export const display = (name: string) => name.slice(base.length)

@@ -339,8 +339,20 @@ function totals(rows: Attempt[]) {
       : undefined
   // Mixed suites also contain named-file tasks where no map was requested.
   const mapRows = rows.filter((row) => row.repoMapSent !== undefined)
+  // An interrupted attempt's last tool request isn't a final reply.
+  const replies = rows.flatMap((r) => (r.answered && r.usageByRequest?.at(-1)) || [])
   return {
     ...attachments,
+    ...(rows.length > 0 &&
+      replies.length === rows.length && {
+        finalReplies: {
+          input: replies.reduce((n, r) => n + r.input, 0),
+          output: replies.reduce((n, r) => n + r.output, 0),
+          ...(replies.every((r) => r.ms !== undefined) && {
+            ms: replies.reduce((n, r) => n + r.ms!, 0),
+          }),
+        },
+      }),
     ...(mapRows.length > 0 && {
       mapEligibleAttempts: mapRows.length,
       attemptsWithRepoMap: mapRows.filter((row) => row.repoMapSent).length,

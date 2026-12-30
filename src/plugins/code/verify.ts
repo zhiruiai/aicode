@@ -7,6 +7,7 @@ import { clip, toolArgs } from '../../shared.ts'
 import { transientReads } from '../context-reads.ts'
 import { checkCreate } from '../workspace/files.ts'
 import { rootFileCount } from '../workspace/scan.ts'
+import { probeSource } from '../workspace/schema.ts'
 import type { Outcome } from '../tools.ts'
 import { isPage, pageDiagnostics, previewAdvice } from './page.ts'
 import type { typeCases } from './cases.ts'
@@ -20,6 +21,7 @@ import {
   missingModule,
   newDiagnostics,
   syntaxExcerpt,
+  typeAssertion,
   virtual,
   type CodeWorkspace,
   type Project,
@@ -358,12 +360,19 @@ export function verifyEdits(
   })
   ctx.on('tool/check', (call, args) => {
     if (call.name !== 'edit' || args.probe === undefined) return
-    if (typeof args.path !== 'string' || !isSource(sourceName(args.path)))
-      throw Error('Inline probes require a TS/JS file.')
+    const file = typeof args.path === 'string' && sourceName(args.path)
+    if (!file || !isSource(file)) throw Error('Inline probes require a TS/JS file.')
+    // Expand before dispatch so the same source limit applies before committing the file.
+    const source = Array.isArray(args.probe)
+      ? probeSource.parse(
+          `import type * as M from ${JSON.stringify('./' + display(file))}\n` +
+            typeAssertion('Check', args.probe[0], args.probe[1]),
+        )
+      : args.probe
     return {
       id: call.id + '/probe',
       name: 'code',
-      arguments: JSON.stringify({ op: 'probe', path: args.path, source: args.probe }),
+      arguments: JSON.stringify({ op: 'probe', path: args.path, source }),
     }
   })
   ctx.on('code/renamed', (files, signal) => {

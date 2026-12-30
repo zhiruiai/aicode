@@ -11,9 +11,12 @@ import { numberedLines, scan } from './scan.ts'
 import { listing, path, probeSource, readRange, search } from './schema.ts'
 
 const checkedEdit = edit.safeExtend({
-  probe: probeSource
+  probe: z
+    .union([z.array(probeSource).length(2), probeSource])
     .optional()
-    .describe('TS assertions importing this file via ./, checked after saving.'),
+    .describe(
+      'Prefer one decisive TS equality [actual,expected], e.g. ["M.Box<1>","{value:1}"] (M=this file). For other checks use TS with ./ imports.',
+    ),
 })
 
 export type { FileApproval, FileChange } from './approval.ts'
@@ -62,7 +65,9 @@ export function workspaceTools(
     }),
     defineTool({
       name: 'search',
-      description: 'Literal line search. Limit counts matches.',
+      description: checkCode
+        ? 'Literal text. For TS symbols across files start with code map(query).'
+        : 'Literal line search. Limit counts matches.',
       access: 'read',
       schema: search,
       run: (args, { signal }) => scan(base, signal, args),
@@ -87,7 +92,7 @@ export function workspaceTools(
     defineTool({
       name: 'edit',
       description:
-        'Existing file: unique {old,new} or disjoint edits. For whole:true supply new after a full read, attachment or with version.',
+        'Existing file: shortest unique {old,new} or disjoint edits. whole:true needs full read, attachment or version.',
       access: 'write',
       schema: checkCode ? checkedEdit : edit,
       async run(args, { signal }) {

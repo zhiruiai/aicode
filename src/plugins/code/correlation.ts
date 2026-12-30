@@ -1,5 +1,5 @@
 import type TS from 'typescript'
-import { display, type Project } from './project.ts'
+import { display, typeAssertion, type Project } from './project.ts'
 import { mappedCallback } from './mapped-callback.ts'
 import type { Candidate } from './candidate.ts'
 
@@ -60,8 +60,8 @@ function distributed(
     return
   const witness = [
     `import type {${alias.name.text} as Subject} from ${JSON.stringify('./' + display(file))}`,
-    `type Pair = AICodeExpect<AICodeEqual<${proof.together}, ${proof.separate}>>`,
-    `type Empty = AICodeExpect<AICodeEqual<${proof.empty}, never>>`,
+    typeAssertion('Pair', proof.together, proof.separate),
+    typeAssertion('Empty', proof.empty, 'never'),
   ].join('\n')
   return {
     file,

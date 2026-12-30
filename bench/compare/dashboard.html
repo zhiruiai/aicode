@@ -609,8 +609,16 @@
         add($('legend'), 'b', label + ' ' + count, cls === 'neither' ? 'muted' : cls)
         $('outcome').add(new Option(label, key))
       }
-      const describe = (r) =>
-        [usage(r) + ' Token', r.requests + ' 次请求', seconds(r.ms) + ' 秒'].join('、')
+      const describe = (r) => {
+        const last = r.finalReplies
+        const detail =
+          last?.ms == null
+            ? ''
+            : '，其中末次回复输出 ' + fmt(last.output) + ' Token，耗时 ' + seconds(last.ms) + ' 秒'
+        return (
+          [usage(r) + ' Token', r.requests + ' 次请求', seconds(r.ms) + ' 秒'].join('、') + detail
+        )
+      }
       $('shared').textContent = s.outcomes.both
         ? '只看双方都通过的 ' +
           s.outcomes.both +

@@ -175,15 +175,15 @@ export async function registerTools(
     verifyEdits(ctx, workspace, checks, cases)
   }
   const description =
-    (checking ? 'TS/JS edits auto-check new errors and recheck examples. ' : 'TS/JS. ') +
-    'map(query/path), retrieve(query), impact(path), diagnostics(path) incl. HTML assets. 1-based line,column. rename preview: query=new name.'
+    (checking ? 'TS/JS edits auto-check errors and recheck examples. ' : 'TS/JS. ') +
+    'map(query/path) traces exports and imports. retrieve(query), impact(path), diagnostics(path) incl. HTML assets. 1-based line,column. rename preview: query=new name.'
   const tool = defineTool({
     name: 'code',
     access: 'read',
     schema,
     description:
       description +
-      ' probe(source): import any specified path via ./. Batch AICodeExpect<AICodeEqual<A,B>>. query expands alias.',
+      ' probe(source): import path via ./. AICodeExpect<AICodeEqual<A,B>>. query expands alias.',
     async run(args, { signal }) {
       if (args.op === 'probe') {
         if (!args.source || args.line || args.column)

@@ -5,7 +5,7 @@ import { defineTool } from '../../contracts.ts'
 import { clip } from '../../shared.ts'
 import { describeIssue } from './examples.ts'
 import type { TypeCaseReport } from './index.ts'
-import type { Project } from './project.ts'
+import { typeAssertion, type Project } from './project.ts'
 
 const text = (max: number) =>
   z
@@ -48,9 +48,8 @@ function prepare(p: Project, definition: Input): Suite {
     throw Error('Omit directives and reserved AICode helpers. Provide plain types.')
   const roots = p.probeImports(setup)
   if (!roots.size) throw Error('Import the public API from a local module in setup.')
-  const lines = cases.map(
-    ({ actual, expected }, i) =>
-      `type AICodeCase${i} = AICodeExpect<AICodeEqual<${actual}, ${expected}>>`,
+  const lines = cases.map(({ actual, expected }, i) =>
+    typeAssertion('AICodeCase' + i, actual, expected),
   )
   const source = [setup, ';', ...lines].join('\n')
   if (source.length > 8192) throw Error('Shorten the type cases to fit 8192 characters.')
