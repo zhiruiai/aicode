@@ -194,7 +194,15 @@ export async function trial(
   }
   const started = performance.now()
   let completed = false
-  const observations = metrics(() => capture(service.stats.requests), task.repoMap)
+  const observations = metrics(
+    () => capture(service.stats.requests),
+    task.repoMap,
+    () => {
+      // The broker includes retries. Tag the actual metered response, not an SDK step.
+      const usage = service.usageByRequest.at(-1)
+      if (usage) usage.probeOnlyAfterEdit = true
+    },
+  )
   let failure: unknown
   try {
     completed = await execute(agent, opts, observations, plugins, options.pluginFocus)

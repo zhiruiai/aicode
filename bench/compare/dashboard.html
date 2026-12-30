@@ -727,6 +727,7 @@
               r.usageByRequest.forEach((u, i) => {
                 const amounts = u ? fmt(u.input) + ' / ' + fmt(u.output) : '缺少用量'
                 const line = ['#' + (i + 1), amounts]
+                if (u?.probeOnlyAfterEdit) line.push('编辑后仅调用类型探针')
                 if (u?.ms != null) line.push(seconds(u.ms) + ' 秒')
                 if (u?.textChars != null) line.push('正文 ' + fmt(u.textChars) + ' 字符')
                 if (u?.reasoningTokens != null)

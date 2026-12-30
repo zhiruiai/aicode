@@ -22,6 +22,7 @@ export const requestUsage = z
     input: tokens,
     output: tokens,
     ms: tokens.optional(),
+    probeOnlyAfterEdit: z.literal(true).optional(),
     textChars: tokens.optional(),
     reasoningTokens: tokens.optional(),
   })

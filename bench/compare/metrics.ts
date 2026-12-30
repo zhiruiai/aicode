@@ -2,6 +2,7 @@ import { posix } from 'node:path'
 import type { Context } from 'cordis'
 import type { Model, ToolCall } from '../../src/contracts.ts'
 import type { ContextSource } from '../../src/plugins/context.ts'
+import { toolArgs } from '../../src/shared.ts'
 
 function revision(path: string, version: string) {
   const name = posix.normalize(path.replaceAll('\\', '/'))
@@ -35,7 +36,11 @@ function reason(error: unknown, modelFailed: boolean) {
 
 /** The supported SDK versions share the public model and batch interfaces.
  * Keep paths and provider text out of the reported values, even on failure. */
-export function metrics(onFirstWrite?: () => Promise<void>, trackMap = false) {
+export function metrics(
+  onFirstWrite?: () => Promise<void>,
+  trackMap = false,
+  onProbeOnly?: () => void,
+) {
   const tools: Record<string, number> = {}
   const reads = new Set<string>()
   const checks = {
@@ -136,6 +141,17 @@ export function metrics(onFirstWrite?: () => Promise<void>, trackMap = false) {
       // tool/end omits denied tools and coalesced requests. The ordered batch
       // includes one outcome per dispatched call, including those two cases.
       ctx.on('tools/complete', async (results) => {
+        // A separate model turn must not be inferred from a probe event.
+        // Inline probes, automatic rechecks and mixed batches cost no such turn.
+        if (
+          wrote &&
+          results.length &&
+          calls.length === results.length &&
+          calls.every(
+            (call, i) => call.name === 'code' && results[i]?.ok && toolArgs(call)?.op === 'probe',
+          )
+        )
+          onProbeOnly?.()
         for (const [i, result] of results.entries()) {
           const call = calls[i]
           const name = call && known.has(call.name) ? call.name : 'other'

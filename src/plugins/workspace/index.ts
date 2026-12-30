@@ -15,7 +15,7 @@ const checkedEdit = edit.safeExtend({
     .union([z.array(probeSource).length(2), probeSource])
     .optional()
     .describe(
-      'Prefer one decisive TS equality [actual,expected], e.g. ["M.Box<1>","{value:1}"] (M=this file). For other checks use TS with ./ imports.',
+      'On the last related edit, check [actual,expected], e.g. ["M.Box<1>","{value:1}"] (M=this file), or TS with ./ imports.',
     ),
 })
 

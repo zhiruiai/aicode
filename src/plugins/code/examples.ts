@@ -2,6 +2,7 @@ import type { Context } from 'cordis'
 import type TS from 'typescript'
 import { clip } from '../../shared.ts'
 import { candidateChecks, type Candidate } from './candidate.ts'
+import { independent } from './independent.ts'
 import { optionalGroup } from './optional.ts'
 import {
   diagnosticText,
@@ -144,16 +145,23 @@ function assertions(
     return ts.forEachChild(node, touchesEdit) ?? false
   }
   let found = false
+  let dependent = false
   function check(node: TS.Node) {
     found = true
-    if (!edited?.size) return false
-    // Only our comparator is known to use both arguments of a named comparison.
-    if (ts.isTypeReferenceNode(node) && !node.typeArguments) {
-      const ref = concreteReference(ts, checker, unit, node)
-      if (ref?.alias.getSourceFile() === unit && injected(ref.alias, 'AICodeEqual', length))
-        return touchesEdit(ref.type)
+    // Only the injected comparator has known operand roles. A public alias
+    // of the tested API cannot independently confirm its own result.
+    const ref = ts.isTypeNode(node) && concreteReference(ts, checker, unit, node)
+    if (ref && ref.alias.getSourceFile() === unit && injected(ref.alias, 'AICodeEqual', length)) {
+      const [actual, expected] = ref.type.typeArguments ?? []
+      if (!actual || !expected) return false
+      const verdict = independent(p, checker, actual, expected)
+      if (verdict !== true) {
+        dependent ||= verdict === 'dependent'
+        return false
+      }
+      node = actual
     }
-    return touchesEdit(node)
+    return !!edited?.size && touchesEdit(node)
   }
   const consumer = unit.statements.some((node) =>
     ts.isTypeAliasDeclaration(node)
@@ -161,7 +169,7 @@ function assertions(
       : ts.isVariableStatement(node) &&
         node.declarationList.declarations.some((d) => !!d.type && !!d.initializer && check(d)),
   )
-  return { found, consumer }
+  return { found, consumer, dependent: dependent && !consumer }
 }
 
 // Only comment directives affect TypeScript. A string literal mentioning a
@@ -258,7 +266,8 @@ function inspect(
   // Syntax errors are local to the disposable example. Editing imports
   // cannot repair them, so never replay a malformed probe.
   const tests = syntax.length ? undefined : assertions(p, program, unit, source.length, edited)
-  const watchable = !syntax.length && (negative || !!tests?.found)
+  const circular = !issues.length && !negative && tests?.dependent
+  const watchable = !syntax.length && !circular && (negative || !!tests?.found)
   const shown = new Set<TS.TypeAliasDeclaration>()
   function locate(type: TS.TypeNode) {
     if (shown.size >= 2) return ''
@@ -288,6 +297,7 @@ function inspect(
   const declarations = unit.statements.filter((s) => s.getStart(unit) < source.length)
   const observation =
     !issues.length &&
+    !circular &&
     !watchable &&
     declarations.every(
       (s) =>
@@ -330,12 +340,15 @@ function inspect(
   const imports = new Map(Array.from(versions.keys(), (name) => [name, p.imports(name)]))
   const dependency = syntax.length ? undefined : dependencyIssue(p, service, signal)
   if (dependency) rows.unshift('Probe inconclusive. ' + dependency)
-  const missing = !!dependency || issues.some((issue) => missingModule(issue) !== undefined)
+  else if (circular)
+    rows.unshift('Probe inconclusive. Use an expected type independent of the tested API.')
+  const inconclusive =
+    !!dependency || !!circular || issues.some((issue) => missingModule(issue) !== undefined)
   const resolved =
     p.complete &&
     versions.size > 0 &&
     roots.size > 0 &&
-    !missing &&
+    !inconclusive &&
     Array.from(imports.values()).every((edges) => !Array.from(edges.values()).includes(undefined))
   const candidates = new Map(Array.from(roots, (name) => [name, p.files.get(name)?.version]))
   const reusable = !!tests?.consumer && !query && !negative && !issues.length && resolved
@@ -351,10 +364,10 @@ function inspect(
     limit,
     resolved,
     reusable,
-    observation: observation && !missing,
+    observation: observation && !inconclusive,
     alternative: negative && watchable ? optionalGroup(p, program, unit, issues) : undefined,
-    missing,
-    passed: !issues.length && !missing,
+    inconclusive,
+    passed: !issues.length && !inconclusive,
     detail: rows.join('\n'),
   }
 }
@@ -366,7 +379,7 @@ export const reusedProbe = 'TypeScript probe passed (reused, unchanged inputs).'
 
 function changedInputs(p: Project, previous: Example) {
   if (p.revision === previous.revision) return false
-  if (previous.missing) return true
+  if (previous.inconclusive) return true
   for (const entries of [previous.candidates, previous.versions]) {
     for (const [name, version] of entries) if (p.files.get(name)?.version !== version) return true
   }
@@ -396,7 +409,7 @@ export function examples(ctx: Context, getProject: () => Project, verify: boolea
   ctx.on('agent/steer', finish)
   const { visible, suggestion } = candidateChecks(ctx, getProject)
   function advice(signal: AbortSignal, result: Example) {
-    if (!result.watchable || result.missing) return ''
+    if (!result.watchable || result.inconclusive) return ''
     const alternate = result.alternative
     result.alternative = undefined
     const entry =
@@ -510,7 +523,7 @@ export function examples(ctx: Context, getProject: () => Project, verify: boolea
         ? 'Inferred only, no assertion checked.\n' + result.detail
         : result.passed
           ? ('TypeScript probe passed. ' + result.detail).trimEnd()
-          : result.missing
+          : result.inconclusive
             ? result.detail
             : 'TypeScript probe failed.\n' + result.detail
       // Keep the scope visible even if a long diagnostic is clipped.
