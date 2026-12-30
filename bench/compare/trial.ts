@@ -81,7 +81,7 @@ export async function execute(
     model: stats ? stats.observe(model) : model,
     write: true,
     learn: false,
-    steps: limit,
+    steps: opts.maxRequests ?? limit,
     maxOutput,
     checkCode: !opts.svg,
     focus: pluginFocus ? undefined : focus,
@@ -176,11 +176,9 @@ export async function trial(
   }
   // Pi has no SDK batch receipts. Its next dispatch follows the previous batch,
   // and the broker has already counted this request, including retries.
-  const dispatch: typeof fetch = async (input, init) => {
-    await capture(service.stats.requests - 1)
-    return (send ?? fetch)(input, init)
-  }
-  await using service = await broker(target, signal, watchPi ? dispatch : send)
+  await using service = await broker(target, signal, send, {
+    beforeRequest: watchPi ? capture : undefined,
+  })
   const opts = {
     root,
     home,
@@ -189,6 +187,7 @@ export async function trial(
     prompt:
       task.prompt + ' Edit only existing files. TypeScript strict mode. No external dependencies.',
     model: target.model,
+    maxRequests: service.maxRequests,
     signal,
     url: service.url,
     token: service.token,

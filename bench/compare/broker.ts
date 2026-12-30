@@ -7,11 +7,33 @@ import { effort, wireProvider } from '../../src/plugins/model/thinking.ts'
 import { limit } from '../eval/runner.ts'
 import { maxOutput } from './options.ts'
 
-export type Target = { url: string; key: string; model: string; thinking?: string }
+export type Target = {
+  url: string
+  key: string
+  model: string
+  thinking?: string
+  maxRequests?: number
+}
+export const requestLimit = z.int().min(1).max(limit).default(limit)
 const tokens = z.int().nonnegative()
+// Older logs only include input and output.
+export const requestUsage = z
+  .object({
+    input: tokens,
+    output: tokens,
+    ms: tokens.optional(),
+    textChars: tokens.optional(),
+    reasoningTokens: tokens.optional(),
+  })
+  .refine((u) => u.reasoningTokens === undefined || u.reasoningTokens <= u.output)
 const frame = z.object({
   usage: z
-    .object({ prompt_tokens: tokens, completion_tokens: tokens, total_tokens: tokens.nullish() })
+    .object({
+      prompt_tokens: tokens,
+      completion_tokens: tokens,
+      total_tokens: tokens.nullish(),
+      completion_tokens_details: z.object({ reasoning_tokens: tokens }).optional().catch(undefined),
+    })
     .nullish(),
   choices: z.array(
     z.object({
@@ -28,15 +50,23 @@ export async function broker(
   target: Target,
   signal: AbortSignal,
   send: typeof fetch = fetch,
-  onAnswer?: (text: string) => void,
-  schema?: object,
+  {
+    onAnswer,
+    schema,
+    beforeRequest,
+  }: {
+    onAnswer?: (text: string) => void
+    schema?: object
+    beforeRequest?: (previous: number) => Promise<void>
+  } = {},
 ) {
+  const maxRequests = requestLimit.parse(target.maxRequests)
   // Only the host can select the common reasoning level for both clients.
   const provider = wireProvider(new URL(target.url), false)
   const thinking = effort(provider, target.model, target.thinking)
   const token = randomBytes(32).toString('hex')
   const stats = { requests: 0, denied: 0, input: 0, output: 0, unmetered: 0, answered: false }
-  const usageByRequest: ({ input: number; output: number } | null)[] = []
+  const usageByRequest: (z.infer<typeof requestUsage> | null)[] = []
   const server = createServer(async (req, res) => {
     const reject = (status: number) =>
       res
@@ -59,7 +89,7 @@ export async function broker(
       const body = JSON.parse(Buffer.concat(chunks).toString())
       if (body.model !== target.model || !Array.isArray(body.messages) || body.messages.length < 1)
         return reject(400)
-      if (signal.aborted || stats.requests >= limit) {
+      if (signal.aborted || stats.requests >= maxRequests) {
         stats.denied++
         return reject(403)
       }
@@ -84,6 +114,8 @@ export async function broker(
       usageByRequest.push(null)
       stats.unmetered++
       stats.answered = false
+      if (beforeRequest) await beforeRequest(index)
+      const started = performance.now()
       const response = await send(target.url.replace(/\/$/, '') + '/chat/completions', {
         method: 'POST',
         signal,
@@ -96,6 +128,7 @@ export async function broker(
         return reject(response.status)
       }
       const raw = await response.text()
+      const ms = Math.round(performance.now() - started)
       if (target.key && raw.includes(target.key)) return reject(502)
       const type = response.headers.get('content-type') ?? 'application/json'
       let usage
@@ -116,7 +149,17 @@ export async function broker(
         (usage.total_tokens == null ||
           usage.total_tokens === usage.prompt_tokens + usage.completion_tokens)
       ) {
-        usageByRequest[index] = { input: usage.prompt_tokens, output: usage.completion_tokens }
+        const reasoningTokens = usage.completion_tokens_details?.reasoning_tokens
+        usageByRequest[index] = {
+          input: usage.prompt_tokens,
+          output: usage.completion_tokens,
+          ms,
+          textChars: content.length,
+          ...(reasoningTokens !== undefined &&
+            reasoningTokens <= usage.completion_tokens && {
+              reasoningTokens,
+            }),
+        }
         stats.input += usage.prompt_tokens
         stats.output += usage.completion_tokens
         stats.unmetered--
@@ -135,6 +178,7 @@ export async function broker(
   return {
     url: 'http://127.0.0.1:' + address.port + '/v1',
     token,
+    maxRequests,
     stats,
     usageByRequest,
     async [Symbol.asyncDispose]() {

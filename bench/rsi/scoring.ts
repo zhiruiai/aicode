@@ -58,6 +58,7 @@ export async function attempt(
     firstMutationOk,
     firstEdit,
     files: Object.keys(task.files).length,
+    finalReply: row.answered ? row.usageByRequest?.at(-1) : undefined,
     focused: focusedFiles,
     rereads: repeatReads,
     rereadFocusedBeforeWrite: focusReadsBeforeWrite,

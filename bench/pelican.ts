@@ -73,8 +73,10 @@ export async function pelican(
   await mkdir(home)
   const signal = AbortSignal.timeout(300000)
   let answer = ''
-  await using service = await broker(target, signal, send, (text) => {
-    answer = text
+  await using service = await broker(target, signal, send, {
+    onAnswer(text) {
+      answer = text
+    },
   })
   const start = performance.now()
   let completed = false

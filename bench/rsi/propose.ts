@@ -26,7 +26,7 @@ export async function propose(
         },
       })
     : undefined
-  await using service = await broker(target, signal, send, undefined, schema)
+  await using service = await broker(target, signal, send, { schema })
   const model = modelFromEnv({
     AICODE_PROVIDER: 'custom',
     AICODE_BASE_URL: service.url,
@@ -47,9 +47,10 @@ export async function propose(
       'Write 1-3 ordered rules. First match per tool turn wins. A rule has a when array of 1-4 AND conditions [counter,operator,integer 0..1000], operators = >= <=. Put actions alongside when.',
       ...(schema ? [] : ['Rule syntax: {"when":[["editErrors",">=",1]],"prefer":"read"}']),
       'Counters: step, left (requests), focused (all named files attached on step 1, else 0), files (TS/JS files edited), editErrors (last batch), errors (active compiler errors), probes, isolated, verified (explicit probes, no workspace loaded, passed workspace assertions respectively, since last edit).',
-      'Actions: prefer moves edit, code or read to the front. deferProbe:true pauses offering probe for one turn after a passing explicit check, retaining navigation, the last tool turn and automatic checks. hint is optional one-line advice <=200 characters. Include at least one tool action.',
+      'Actions: prefer moves edit, code or read to the front. deferProbe:true pauses probes for one turn only after a full batch of reusable workspace assertions, retaining navigation, the last tool turn and automatic checks. hint is optional one-line advice <=200 characters. Include at least one tool action.',
       'focus preloads named files. progress reports repeated experiments. omit can hide write (create only), list or search. Only existing files may be edited. prompt is optional advice up to 480 characters, use "" if unnecessary. No solutions, names, paths or code.',
       'Three attempts per task, 12 requests each. ! means tool error. rules maps steps to zero-based rule indices. firstEdit is external correctness of the first changed batch, not mutation success. repeatedProbes counts extra explicit probes without intervening edits.',
+      'finalReply measures the last answered request. textChars counts visible text. Output tokens may include reasoning. Keep reports concise without skipping checks or requested details.',
       'Preserve final passes on every task. On at least two tasks raise first-edit passes or reduce repeated probes without worsening either. Reduce tokens and time per pass including failed attempts. Avoid rejected candidates.',
       JSON.stringify({ policy, training: training.runs, decisions }),
     ].join('\n')

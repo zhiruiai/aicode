@@ -465,6 +465,7 @@
         '推理档位 ' + s.thinking,
         s.tasks + ' 题 × ' + s.rounds + ' 轮',
         s.jobs + ' 组并发',
+        '每题每方最多 ' + s.requestsPerAttempt + ' 次请求',
         s.planMatched ? '计划完整' : '历史计划未核实',
       ].join('  ·  ')
       for (const [label, get] of [
@@ -489,6 +490,11 @@
         return (v > 0 ? positive : negative) + ' ' + Math.abs(v).toFixed(1) + unit
       }
       const wins = (r) => r.status === 'passed'
+      const last = (r) => r.usageByRequest?.at(-1)
+      if (pairs.every((p) => sides.every(([id]) => last(p[id])?.ms != null))) {
+        $('measure').add(new Option('末次请求耗时（秒）', 'last.ms'))
+        $('measure').add(new Option('末次请求输出 Token', 'last.output'))
+      }
       const interrupted = (r) => r.firstEdit === null && (r.changed || r.status === 'files')
       const stages = [
         ['firstEditPassed', '首改通过', (r) => r.firstEdit === 'passed'],
@@ -663,9 +669,15 @@
         )
         $('count').textContent = rows.length + ' / ' + s.pairs + ' 对'
         $('caption').textContent = $('measure').selectedOptions[0].text
-        const value = (r) => (key === 'tokens' ? r.input + r.output : r[key])
+        const lastMetric = key.startsWith('last.')
+        const value = (r) =>
+          lastMetric ? last(r)[key.slice(5)] : key === 'tokens' ? r.input + r.output : r[key]
         const known = (r) =>
-          !r.unmetered || key === 'ms' || key === 'requests' || key === 'firstEditRequest'
+          lastMetric ||
+          !r.unmetered ||
+          key === 'ms' ||
+          key === 'requests' ||
+          key === 'firstEditRequest'
         let max = 1
         for (const p of rows)
           for (const r of [p[left], p[right]]) if (known(r)) max = Math.max(max, value(r))
@@ -675,7 +687,10 @@
           add(tr, 'td', p[left].task)
           add(tr, 'td', p[left].round)
           function cell(r, cls) {
-            const number = key === 'ms' ? seconds(value(r)) : (known(r) ? '' : '≥') + fmt(value(r))
+            const number =
+              key === 'ms' || key === 'last.ms'
+                ? seconds(value(r))
+                : (known(r) ? '' : '≥') + fmt(value(r))
             const el = add(tr, 'td', number, cls)
             if (r.firstMutationOk != null)
               add(el, 'small', r.firstMutationOk ? '首次修改调用成功' : '首次修改调用失败', 'first')
@@ -696,7 +711,12 @@
               add(detail, 'summary', r.requests + ' 次请求 · 输入 / 输出')
               r.usageByRequest.forEach((u, i) => {
                 const amounts = u ? fmt(u.input) + ' / ' + fmt(u.output) : '缺少用量'
-                add(detail, 'small', '#' + (i + 1) + ' · ' + amounts)
+                const line = ['#' + (i + 1), amounts]
+                if (u?.ms != null) line.push(seconds(u.ms) + ' 秒')
+                if (u?.textChars != null) line.push('正文 ' + fmt(u.textChars) + ' 字符')
+                if (u?.reasoningTokens != null)
+                  line.push('含推理 ' + fmt(u.reasoningTokens) + ' Token')
+                add(detail, 'small', line.join(' · '))
                 add(detail, 'br')
               })
             }

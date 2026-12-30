@@ -4,7 +4,7 @@ import { isAbsolute } from 'node:path'
 import { parseArgs } from 'node:util'
 import { z } from 'zod'
 import { version as currentVersion } from '../src/version.ts'
-import type { Target } from './compare/broker.ts'
+import { requestLimit, requestUsage, type Target } from './compare/broker.ts'
 import { corpus, publicTasks } from './compare/corpus.ts'
 import { contracts } from './compare/contracts.ts'
 import { generics } from './compare/generics.ts'
@@ -114,6 +114,7 @@ export async function* paired(
     plannedRounds: rounds,
     jobs,
     thinking: target.thinking ?? 'default',
+    maxRequests: requestLimit.parse(target.maxRequests),
   }
   for (let round = 1; round <= rounds; round++) {
     for await (const row of runRound(tasks, target, round, run, jobs))
@@ -154,6 +155,7 @@ async function main() {
       generics: { type: 'boolean' },
       repeat: { type: 'string' },
       jobs: { type: 'string' },
+      requests: { type: 'string' },
       task: { type: 'string', multiple: true },
     },
   })
@@ -188,13 +190,14 @@ async function main() {
     ).length > 1
   )
     throw Error(
-      'Use --report FILE... or select --list or explicitly --run [--baseline] [--extended|--full|--projects|--navigation|--generics] [--repeat 1..3] [--jobs 1..4] [--task NAME]',
+      'Use --report FILE... or select --list or explicitly --run [--baseline] [--extended|--full|--projects|--navigation|--generics] [--repeat 1..3] [--jobs 1..4] [--requests 1..12] [--task NAME]',
     )
 
   const rounds = Number(values.repeat ?? defaultRounds)
   validateRounds(rounds)
   const jobs = Number(values.jobs ?? 1)
   validateJobs(jobs)
+  const perAttempt = requestLimit.parse(Number(values.requests ?? limit))
   const extra = values.full
     ? [...exercises, ...contracts, ...utilities]
     : values.extended
@@ -213,7 +216,7 @@ async function main() {
   const names = available.filter((name) => !values.task || values.task.includes(name))
   if (values.task && names.length !== values.task.length) throw Error('Unknown or duplicate task')
   if (values.list) {
-    const maxRequests = names.length * rounds * agents.length * limit
+    const maxRequests = names.length * rounds * agents.length * perAttempt
     const pair = values.baseline ? ['focus', 'baseline-focus'] : agents
     console.log(JSON.stringify({ agents: pair, tasks: names, rounds, jobs, maxRequests }))
     return
@@ -246,7 +249,8 @@ async function main() {
   const selected = [...base, ...extra].filter((t) => names.includes(t.name))
   const rows = []
   const thinking = process.env.AICODE_THINKING || 'default'
-  for await (const result of paired(selected, { url, model, key, thinking }, rounds, run, jobs)) {
+  const target = { url, model, key, thinking, maxRequests: perAttempt }
+  for await (const result of paired(selected, target, rounds, run, jobs)) {
     const row = { ...result, ...versions }
     rows.push(row)
     console.log(JSON.stringify(row))
@@ -292,14 +296,12 @@ const attempt = z.object({
     .max(13)
     .optional(),
   requests: z.int().min(1).max(limit),
+  maxRequests: requestLimit,
   denied: count,
   input: count,
   output: count,
   unmetered: count,
-  usageByRequest: z
-    .array(z.object({ input: count, output: count }).nullable())
-    .max(limit)
-    .optional(),
+  usageByRequest: z.array(requestUsage.nullable()).max(limit).optional(),
   answered: z.boolean(),
   // Only known stop codes belong in the offline report, never provider text.
   incomplete: z
@@ -386,6 +388,8 @@ function analyze(records: readonly unknown[]) {
   const opponent = baseline ? 'baseline-focus' : 'pi'
   const hashes = new Map<string, string>()
   for (const row of rows) {
+    if (row.maxRequests !== rows[0]?.maxRequests || row.requests > row.maxRequests)
+      throw Error('Inconsistent request limit')
     if (
       row.currentVersion !== current ||
       row.baselineVersion !== baseline ||
@@ -470,6 +474,7 @@ function analyze(records: readonly unknown[]) {
     tasks,
     rounds,
     jobs: rows[0]?.jobs ?? 1,
+    requestsPerAttempt: rows[0]!.maxRequests,
     thinking: rows[0]!.thinking,
     pairs,
     environmentMatched,

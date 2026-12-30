@@ -353,7 +353,7 @@ function inspect(
 type Example = ReturnType<typeof inspect>
 
 export const verifiedProbe =
-  'TypeScript probe passed.\nReuse this result for unchanged inputs only.'
+  'TypeScript probe passed.\nReuse this result for unchanged inputs only. If covered, report the result. Otherwise batch only missing cases.'
 export const reusedProbe = 'TypeScript probe passed (reused, unchanged inputs).'
 
 function changedInputs(p: Project, previous: Example) {

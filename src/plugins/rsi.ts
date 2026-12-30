@@ -99,7 +99,6 @@ function workflow({
         verified: 0,
         errors: 0,
         editErrors: 0,
-        probeStep: 0,
         loaded: 0,
       })
       const states = new WeakMap<AbortSignal, ReturnType<typeof blank>>()
@@ -114,8 +113,6 @@ function workflow({
         if (result.recheck) return
         const state = current(signal)
         state.probes++
-        // Never delay a follow-up to a failed assertion or an inference-only observation.
-        state.probeStep = result.passed && !result.observation ? -1 : 0
         if (loaded === undefined) return
         if (!loaded) state.isolated++
         else {
@@ -145,12 +142,11 @@ function workflow({
         ctx.on('code/check', (errors, signal) => {
           current(signal).errors = errors.length
         })
-        ctx.on('agent/batch', (signal, step, calls, results) => {
+        ctx.on('agent/batch', (signal, _step, calls, results) => {
           const state = current(signal)
           state.editErrors = calls.filter(
             (call, i) => call.name === 'edit' && !results[i]?.ok,
           ).length
-          if (state.probeStep === -1) state.probeStep = step
         })
         ctx.on('context/tools', (signal, tools, request, hint) => {
           const state = { ...current(signal), ...request }
@@ -169,8 +165,7 @@ function workflow({
             !state.errors &&
             !state.editErrors &&
             tools.some((t) => t.name === 'edit') &&
-            state.probeStep > 0 &&
-            state.probeStep + 1 === state.step
+            state.verifiedBatch
           if (!defer && !action.prefer) return
           const specs = tools.map((t) =>
             defer && t.name === 'code' ? (ctx.bail('code/navigation', t) ?? t) : t,

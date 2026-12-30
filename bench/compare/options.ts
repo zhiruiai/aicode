@@ -8,6 +8,7 @@ export interface ReferenceOptions {
   url: string
   token: string
   model: string
+  maxRequests?: number
   signal: AbortSignal
   paths: readonly string[]
   repoMap?: boolean
