@@ -30,6 +30,7 @@ const schema = z.strictObject({
     'map',
     'probe',
     'rename',
+    'renamePublic',
   ]),
   source: probeSource.optional(),
   ...filePosition.partial().shape,
@@ -178,7 +179,7 @@ export async function registerTools(
   }
   const description =
     (checking ? 'TS/JS edits auto-check errors and recheck examples. ' : 'TS/JS. ') +
-    'map(query/path) traces exports and imports. retrieve(query), impact(path), diagnostics(path) incl. HTML assets. 1-based line,column. rename preview: query=new name.'
+    'map(query/path) traces exports and imports. retrieve(query), impact(path), diagnostics(path) incl. HTML assets. 1-based line,column. Preview renamePublic for API + re-exports + callers, rename to preserve re-exports. query=new name.'
   const tool = defineTool({
     name: 'code',
     access: 'read',
@@ -209,7 +210,8 @@ export async function registerTools(
       if (file && !p.files.has(file)) throw new Error('File not in bounded JS/TS index')
       if (args.op === 'map')
         return repositoryMap(p, signal, { file, query, limit: args.limit }) || '(none)'
-      if (args.op === 'rename') return previewRename(p, file, args, signal)
+      if (args.op === 'rename' || args.op === 'renamePublic')
+        return previewRename(p, file, args, signal)
       const rows: string[] = []
       let remaining = 23000
       for (const row of answers(p, args, file)) {

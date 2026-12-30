@@ -1,4 +1,5 @@
 import type { Message, ToolCall } from '../contracts.ts'
+import { toolArgs } from '../shared.ts'
 import type { Outcome } from './tools.ts'
 
 export const minSharedOutput = 160
@@ -93,6 +94,32 @@ export function retainedReads(results: readonly Outcome[], messages: readonly Me
 interface Block {
   messages: readonly Message[]
   reads?: readonly Retained[]
+}
+
+// Only a silent batch of complete, unmodified workspace reads is disposable.
+// Exact edits carry both sides of the change. Whole rewrites still need the old rows.
+export function coveredReads(block: Block, edits: Message) {
+  const read = block.messages[0]
+  if (
+    !block.reads?.length ||
+    read?.role !== 'assistant' ||
+    read.content ||
+    read.reasoning ||
+    block.reads.length !== read.calls.length ||
+    edits.role !== 'assistant'
+  )
+    return false
+  const paths = new Set<string>()
+  for (const call of edits.calls) {
+    const args = toolArgs(call)
+    if (call.name !== 'edit' || typeof args?.path !== 'string') return false
+    if (!args.whole && (typeof args.old === 'string' || Array.isArray(args.edits)))
+      paths.add(args.path)
+  }
+  return read.calls.every((c) => {
+    const path = toolArgs(c)?.path
+    return c.name === 'read' && typeof path === 'string' && paths.has(path)
+  })
 }
 
 // An insertion or deletion can shift the entire unchanged tail. Compare

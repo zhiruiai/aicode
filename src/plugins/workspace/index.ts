@@ -102,7 +102,8 @@ export function workspaceTools(
         const { text, ranges } = plan(before, args, versions?.observe(signal, file, before))
         if (before.content === text) throw new Error('Edit would leave the file unchanged')
         const revision = await commit(base, path, text, signal, before, journal, approve, ranges)
-        return published(signal, 'Edited ' + path, revision, args.whole ? args.new : undefined)
+        const complete = args.whole || (args.old === before.content && args.new === text)
+        return published(signal, 'Edited ' + path, revision, complete ? args.new : undefined)
       },
     }),
     defineTool({

@@ -106,12 +106,21 @@ export function visibleVersions(ctx: Context, root: string) {
     const file = resolve(root, args.path.replaceAll('\\', '/'))
     const evidence = pending.versions.get(key(file))
     if (evidence?.file !== file || result.content !== evidence.output) return
-    if (call.name === 'edit' && (args.whole !== true || args.new !== evidence.submitted)) return
+    if (call.name === 'edit' && (args.new === undefined || args.new !== evidence.submitted)) return
     if (call.name === 'write' && args.content !== evidence.submitted) return
     if (call.name === 'edit' && args.old !== undefined) {
       // Bind the visible revision to the compact call, leaving the audit record intact.
       const original = capture(call)
-      const compact = { ...call, arguments: JSON.stringify({ ...args, old: undefined }) }
+      const compact = {
+        ...call,
+        arguments: JSON.stringify({ ...args, whole: true, old: undefined }),
+      }
+      // A literal replacement can cover the full file. Compact its replay only;
+      // it still grants no implicit version for a subsequent whole-file edit.
+      if (args.whole !== true) {
+        pending.versions.delete(key(file))
+        if (compact.arguments.length >= call.arguments.length) return
+      }
       replayCalls.set(result, (c) => (original.matches(c) ? compact : c))
       call = compact
     }
