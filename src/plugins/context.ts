@@ -342,9 +342,11 @@ export function contextWindow(capacity = 32000): Plugin {
           type Block = Round & {
             facts: string[]
             changed?: boolean
+            attemptedChange?: boolean
             correction?: boolean
             step?: number
             transient?: boolean
+            verified?: boolean
           }
           let rounds: Block[] = []
           let projected: ReturnType<typeof visible> | undefined
@@ -428,13 +430,20 @@ export function contextWindow(capacity = 32000): Plugin {
                 // over replaying older exploration, including on the last request.
                 const target = limit / 8
                 const replaying = (budget.input ?? 0) >= 2 * target
+                const boundary = rounds.findLastIndex((b) => b.attemptedChange || b.correction)
+                const verified = rounds.findLastIndex((b) => b.transient && b.verified)
+                const proof = rounds[verified]
+                // Retain one recent assertion if it fits in the working set.
+                const evidence =
+                  proof && verified > boundary && proof.tokens <= target / 4 ? proof : undefined
                 if (rounds.at(-1)?.transient && rounds.at(-2)?.transient) {
-                  const index = replaying ? -2 : -3
-                  while (rounds.at(index)?.transient) drop(index)
+                  for (let i = rounds.length - (replaying ? 2 : 3); rounds[i]?.transient; i--)
+                    if (rounds[i] !== evidence) drop(i)
                 }
                 if (replaying) {
                   const batches = rounds.filter((b) => !b.correction)
                   const keep = new Set(batches.slice(-2))
+                  if (evidence) keep.add(evidence)
                   // A pre-change experiment is not evidence about the current workspace.
                   // Keep the last two batches intact even across a write or command.
                   const change = rounds.findLastIndex((b) => b.changed)
@@ -443,10 +452,10 @@ export function contextWindow(capacity = 32000): Plugin {
                     if (block.transient && !keep.has(block)) drop(i)
                   }
                   // A failed call can follow a full read without superseding it.
-                  const evidence =
+                  const work =
                     batches.findLast((b) => b.reads?.length || b.changed) ??
                     batches.findLast((b) => b.facts.length)
-                  if (evidence) keep.add(evidence)
+                  if (work) keep.add(work)
                   trim(target, keep)
                 }
                 const share = Math.floor(budget.remaining / Math.min(3, budget.steps))
@@ -605,17 +614,25 @@ export function contextWindow(capacity = 32000): Plugin {
                   ? Math.min(256, Math.floor(room / 8))
                   : 0
               const next = fit(reply, results, room, margin)
+              const reads = results.map((r) => {
+                const receipt = transientReads.get(r)
+                return !r.transformed && receipt?.content === r.content ? receipt : undefined
+              })
+              const sideEffects = results.filter((r) => r.access === 'write' || r.access === 'exec')
               add({
                 ...next,
                 step,
                 facts: facts(reply, results),
-                changed: results.some((r) => r.ok && (r.access === 'write' || r.access === 'exec')),
+                attemptedChange: sideEffects.length > 0,
+                changed: sideEffects.some((r) => r.ok),
                 reads: retainedReads(results, next.messages),
-                transient: results.every(
-                  (r) =>
-                    (r.access === 'read' || (!r.ok && !r.access)) &&
-                    !r.transformed &&
-                    transientReads.get(r) === r.content,
+                transient: results.every((r, i) => reads[i] && (r.access === 'read' || !r.access)),
+                verified: reads.some(
+                  (r, i) =>
+                    r?.verified &&
+                    next.messages[i + 1]?.content === r.content &&
+                    next.messages[0]?.role === 'assistant' &&
+                    next.messages[0].calls[i]?.arguments === reply.calls[i]?.arguments,
                 ),
               })
             },

@@ -4,7 +4,7 @@ import type { Outcome } from './tools.ts'
 export const minSharedOutput = 160
 
 // A verification plugin may append a durable receipt after the read finishes.
-export const transientReads = new WeakMap<Outcome, string>()
+export const transientReads = new WeakMap<Outcome, { content: string; verified: boolean }>()
 // Only the tool that verified the receipt can shorten its model-facing call.
 export const replayCalls = new WeakMap<Outcome, (call: ToolCall) => ToolCall>()
 

@@ -352,6 +352,10 @@ function inspect(
 
 type Example = ReturnType<typeof inspect>
 
+export const verifiedProbe =
+  'TypeScript probe passed.\nReuse this result for unchanged inputs only.'
+export const reusedProbe = 'TypeScript probe passed (reused, unchanged inputs).'
+
 function changedInputs(p: Project, previous: Example) {
   if (p.revision === previous.revision) return false
   if (previous.missing) return true
@@ -480,7 +484,7 @@ export function examples(ctx: Context, getProject: () => Project, verify: boolea
         last.revision === p.revision
       ) {
         ctx.emit('code/probe', { passed: true, recheck: false, cached: true }, signal)
-        return 'TypeScript probe passed (reused, unchanged inputs).'
+        return reusedProbe
       }
       const result = inspect(p, signal, { source, roots, limit, target }, query, edited.get(signal))
       if (verify && roots.size && result.watchable) {
@@ -507,14 +511,9 @@ export function examples(ctx: Context, getProject: () => Project, verify: boolea
             ? 'For requested changes, edit the file and verify with ./ imports.\n'
             : 'Use ./ imports to check saved code.\n')
       const review = advice(signal, result)
-      const reuse =
-        !review && result.reusable ? '\nReuse this result for unchanged inputs only.' : ''
+      if (!review && result.reusable) return verifiedProbe
       return (
-        scope +
-        clip(text, 23000) +
-        review +
-        reuse +
-        (workspace && p.partial ? '\n[partial index]' : '')
+        scope + clip(text, 23000) + review + (workspace && p.partial ? '\n[partial index]' : '')
       )
     },
     roots(signal: AbortSignal) {

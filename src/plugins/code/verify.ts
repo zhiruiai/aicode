@@ -11,7 +11,7 @@ import type { Outcome } from '../tools.ts'
 import { isPage, pageDiagnostics, previewAdvice } from './page.ts'
 import type { typeCases } from './cases.ts'
 import { entryReview } from './exports.ts'
-import { describeIssue, type examples } from './examples.ts'
+import { describeIssue, reusedProbe, verifiedProbe, type examples } from './examples.ts'
 import { typeReview } from './probe.ts'
 import {
   diagnosticToken,
@@ -363,7 +363,10 @@ export function verifyEdits(
     if (!signal) return
     // A rejected experiment can be superseded too. Its failure stays in the outcome summary.
     if (call.name === 'code' && toolArgs(call)?.op === 'probe')
-      transientReads.set(result, result.content)
+      transientReads.set(result, {
+        content: result.content,
+        verified: result.ok && (result.content === verifiedProbe || result.content === reusedProbe),
+      })
     const name = paths.get(call)
     const renamed = call.name === 'rename' && renames.get(signal)
     if (!renamed && (!name || !result.ok || result.access !== 'write')) return
