@@ -1,4 +1,5 @@
 import { rsi, type Plugin, type RsiRevision } from '../../src/index.ts'
+import { verifiedProbe } from '../../src/plugins/code/examples.ts'
 import type { Target } from '../compare/broker.ts'
 import { trial } from '../compare/trial.ts'
 import type { Task } from '../eval/cases.ts'
@@ -12,6 +13,7 @@ export async function attempt(
   const rules: Record<number, number> = {}
   const steps: string[][] = []
   let isolated = 0
+  let confirmed = 0
   const trace: Plugin = {
     name: 'trajectory',
     inject: ['tools'],
@@ -21,6 +23,12 @@ export async function attempt(
       })
       ctx.on('code/probe', (_, _signal, loaded) => {
         if (loaded === 0) isolated++
+      })
+      ctx.on('code/edited', () => {
+        confirmed = 0
+      })
+      ctx.on('tool/end', (call, result) => {
+        if (call.name === 'code' && result.ok && result.content === verifiedProbe) confirmed++
       })
       ctx.on('agent/batch', (_, _step, calls, results) => {
         steps.push(
@@ -53,6 +61,7 @@ export async function attempt(
   // Only this projection can reach the proposer. Exclude task IDs, arguments, grader details and sources.
   const sample = {
     status,
+    finalCode: row.finalCode,
     unmetered: row.unmetered,
     stop: incomplete,
     firstMutationOk,
@@ -67,6 +76,8 @@ export async function attempt(
       steps,
       rules,
       isolated,
+      confirmed,
+      standalone: row.usageByRequest?.filter((u) => u?.probeOnlyAfterEdit).length,
       probes: (row.probes ?? 0) + (row.cachedProbes ?? 0) - (row.rechecks ?? 0),
     }),
     repeatedProbes,

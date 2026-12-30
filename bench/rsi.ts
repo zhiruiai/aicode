@@ -2,7 +2,8 @@ import { hash, randomUUID } from 'node:crypto'
 import { access, writeFile } from 'node:fs/promises'
 import { parseArgs } from 'node:util'
 import { boot, rsiTrainer, rsiRevision, type RsiRevision } from '../src/index.ts'
-import type { Target } from './compare/broker.ts'
+import { effort, wireProvider } from '../src/plugins/model/thinking.ts'
+import { requestLimit, type Target } from './compare/broker.ts'
 import type { Task } from './eval/cases.ts'
 import { limit, limitedFetch } from './eval/runner.ts'
 import { summarize } from './paired.ts'
@@ -18,6 +19,9 @@ const { values } = parseArgs({
     full: { type: 'boolean' },
     out: { type: 'string' },
     generations: { type: 'string', default: '2' },
+    requests: { type: 'string' },
+    serial: { type: 'boolean' },
+    'proposal-thinking': { type: 'string' },
   },
 })
 const generations = Number(values.generations)
@@ -28,10 +32,11 @@ if (values.local !== undefined && (!values.local || values.live))
 const repeats = 3
 const test = values.full ? holdout : holdout.slice(0, 6)
 const rounds = values.full ? 3 : 1
-const jobs = values.local ? 1 : 3
+const jobs = values.local || values.serial ? 1 : 3
+const requestsPerAttempt = requestLimit.parse(Number(values.requests ?? limit))
 const initial = rsiRevision.parse({ focus: true, progress: false, prompt: '' })
 const attempts = repeats * (generations + 1) * train.length + 3 * rounds * test.length
-const cap = attempts * limit + generations
+const cap = attempts * requestsPerAttempt + generations
 const digest = (data: unknown) => hash('sha256', JSON.stringify(data))
 const log = (entry: object) => console.log(JSON.stringify(entry))
 const plan = {
@@ -42,12 +47,17 @@ const plan = {
   rounds,
   jobs,
   generations,
+  requestsPerAttempt,
+  proposalThinking: values['proposal-thinking'] ?? 'inherit',
   maxAttempts: attempts,
   maxRequests: cap,
 }
 log({ stage: 'plan', live: !!values.live, local: values.local, ...plan })
 
 async function run(target: Target, budget: ReturnType<typeof limitedFetch>) {
+  const proposalThinking = values['proposal-thinking'] ?? target.thinking ?? 'default'
+  effort(wireProvider(new URL(target.url), false), target.model, proposalThinking)
+  const proposer = { ...target, thinking: proposalThinking }
   const paired: object[] = []
   const metadata = {
     runId: randomUUID(),
@@ -56,6 +66,8 @@ async function run(target: Target, budget: ReturnType<typeof limitedFetch>) {
     jobs,
     model: target.model,
     thinking: target.thinking ?? 'default',
+    proposalThinking,
+    maxRequests: requestsPerAttempt,
     endpointHash: digest(target.url),
   }
   log({ stage: 'model', ...metadata })
@@ -118,7 +130,7 @@ async function run(target: Target, budget: ReturnType<typeof limitedFetch>) {
       log,
       measure: async (policy, generation) => (await score(train, repeats, generation, policy))[0]!,
       propose: (policy, training, feedback) =>
-        propose(target, budget.fetch, policy, training, feedback, log),
+        propose(proposer, budget.fetch, policy, training, feedback, log),
     }),
   ])
   const policy = await trainer.trainRsi().finally(() => trainer.fiber.dispose())
@@ -127,15 +139,23 @@ async function run(target: Target, budget: ReturnType<typeof limitedFetch>) {
   const frozen = digest(policy)
   const changed = frozen !== digest(initial)
   log({ stage: 'frozen', policy, frozen, changed, requests: budget.count })
-  const held = (
-    await score(test, rounds, 'frozen', ...(changed ? [initial, policy] : [policy]), undefined)
-  ).map(evaluate)
+  if (!changed) {
+    log({
+      stage: 'held-out',
+      verdict: 'unchanged',
+      skipped: true,
+      beatsPi: false,
+      requests: budget.count,
+    })
+    return
+  }
+  const held = (await score(test, rounds, 'frozen', initial, policy, undefined)).map(evaluate)
   if (digest(policy) !== frozen) throw Error('Frozen revision changed')
   const before = held[0]!,
     after = held.at(-2)!,
     pi = held.at(-1)!
   const comparison = summarize(paired)
-  const verdict = changed ? decision(before, after, 'held-out') : 'unchanged'
+  const verdict = decision(before, after, 'held-out')
   const beatsPi =
     verdict === 'review' &&
     'developmentGate' in comparison &&
@@ -146,10 +166,10 @@ async function run(target: Target, budget: ReturnType<typeof limitedFetch>) {
     stage: 'held-out',
     frozen,
     verdict,
-    before: changed ? before : undefined,
+    before,
     after,
     pi,
-    liftPP: changed ? (100 * (after.passed - before.passed)) / after.attempts : null,
+    liftPP: (100 * (after.passed - before.passed)) / after.attempts,
     comparison,
     beatsPi,
     requests: budget.count,
@@ -204,7 +224,7 @@ async function endpoint(): Promise<Target> {
 if (values.live || values.local) {
   if (!process.env.COMPARE_PI) throw Error('Set COMPARE_PI to the Pi CLI JavaScript entry')
   await access(process.env.COMPARE_PI)
-  const target = await endpoint()
+  const target = { ...(await endpoint()), maxRequests: requestsPerAttempt }
   const budget = limitedFetch(cap)
   try {
     await run(target, budget)

@@ -12,8 +12,11 @@ export const proposalRevision = rsiRevision
 /** Host-supplied, independently graded attempts. Preserve task and repeat order. */
 export interface RsiSample {
   status: string
+  finalCode?: string | null
   firstEdit?: string | null
   repeatedProbes?: number
+  confirmed?: number
+  standalone?: number
   rules?: Record<number, number>
   requests: number
   unmetered: number
@@ -22,12 +25,40 @@ export interface RsiSample {
   ms: number
 }
 
+// Legacy hosts may omit a metric, but never mix measured and missing samples.
+function consistentEvidence(samples: RsiSample[]) {
+  const code = samples.some((s) => s.finalCode !== undefined)
+  const probes = samples.some((s) => s.standalone !== undefined || s.confirmed !== undefined)
+  return samples.every(
+    (s) =>
+      (!code || s.finalCode != null) &&
+      (!probes ||
+        [s.confirmed, s.standalone].every(
+          (n) => n !== undefined && Number.isSafeInteger(n) && n >= 0,
+        )),
+  )
+}
+
 function objectives(samples: RsiSample[]) {
+  const requests = samples.reduce((n, r) => n + r.requests, 0)
   const first = samples.filter((r) => r.firstEdit === 'passed').length
-  const repeats = samples.every((r) => r.repeatedProbes !== undefined)
-    ? samples.reduce((n, r) => n + r.repeatedProbes!, 0)
+  const code = samples.every((r) => r.finalCode != null)
+    ? samples.filter((r) => r.finalCode === 'passed').length
     : null
-  return { first, repeats }
+  // Pi and older SDK callers may not supply probe evidence.
+  const count = (key: 'repeatedProbes' | 'confirmed' | 'standalone') =>
+    samples.every((r) => r[key] !== undefined) ? samples.reduce((n, r) => n + r[key]!, 0) : null
+  const confirmed = count('confirmed')
+  const checked = confirmed === null ? null : samples.filter((r) => r.confirmed).length
+  return {
+    requests,
+    first,
+    code,
+    repeats: count('repeatedProbes'),
+    confirmed,
+    checked,
+    standalone: count('standalone'),
+  }
 }
 
 export function evaluate(runs: RsiSample[][]) {
@@ -43,7 +74,6 @@ export function evaluate(runs: RsiSample[][]) {
     passed,
     ...objectives(samples),
     attempts: samples.length,
-    requests: samples.reduce((n, r) => n + r.requests, 0),
     input,
     output,
     tokens,
@@ -73,25 +103,29 @@ export function decision(before: Evaluation, after: Evaluation, stage: 'train' |
     before.runs.some((row, i) => row.length !== after.runs[i]!.length)
   )
     throw Error('Unmatched RSI attempts')
-  if (!after.runs.flat().some((r) => r.rules && Object.keys(r.rules).length)) return 'inactive'
-  const delta = after.scores.map((n, i) => n - before.scores[i]!)
-  if (delta.some((n) => n < 0)) return 'regression'
-  if (before.repeats === null || after.repeats === null) return 'unmeasured'
-  if (after.first < before.first) return 'first-edit-regression'
-  if (after.repeats > before.repeats) return 'more-repeated-probes'
-  if (after.first === before.first && after.repeats === before.repeats) return 'no-target-gain'
-  if (stage === 'train') {
-    const gains = after.runs.filter((row, i) => {
-      const a = objectives(before.runs[i]!)
-      const b = objectives(row)
-      return (
-        b.first >= a.first &&
-        b.repeats! <= a.repeats! &&
-        (b.first > a.first || b.repeats! < a.repeats!)
-      )
-    })
-    if (gains.length < 2) return 'too-narrow'
+  const active = (r: RsiSample) => r.rules && Object.keys(r.rules).length
+  if (!after.runs.flat().some(active)) return 'inactive'
+  if (after.scores.some((n, i) => n < before.scores[i]!)) return 'regression'
+  if (!consistentEvidence([...before.runs, ...after.runs].flat())) return 'unmeasured'
+  let gains = 0
+  for (const [i, row] of after.runs.entries()) {
+    const prior = before.runs[i]!
+    const a = objectives(prior)
+    const b = objectives(row)
+    if (a.repeats === null || b.repeats === null) return 'unmeasured'
+    if (a.code !== null && b.code !== null && b.code < a.code) return 'code-regression'
+    if (b.first < a.first) return 'first-edit-regression'
+    if (b.repeats > a.repeats) return 'more-repeated-probes'
+    if ((b.checked ?? 0) < (a.checked ?? 0) || (b.confirmed ?? 0) < (a.confirmed ?? 0))
+      return 'less-evidence'
+    const saved = (a.standalone ?? 0) - (b.standalone ?? 0)
+    if (saved < 0) return 'more-standalone-probes'
+    const fewerRequests =
+      saved > 0 && b.requests < a.requests && prior.some((r) => r.standalone && r.confirmed)
+    if (row.some(active) && (b.first > a.first || b.repeats < a.repeats || fewerRequests)) gains++
   }
+  if (!gains) return 'no-target-gain'
+  if (stage === 'train' && gains < 2) return 'too-narrow'
   const issue = costIssue(before, after)
   if (issue) return issue
   const verdict = stage === 'train' ? 'accept' : 'review'
@@ -135,6 +169,7 @@ export function rsiTrainer({
     const runs = await measure(structuredClone(policy), generation)
     if (
       runs.length < 2 ||
+      !consistentEvidence(runs.flat()) ||
       runs.some(
         (row) =>
           !row.length ||
@@ -160,11 +195,14 @@ export function rsiTrainer({
     log({ stage: 'train', generation: 0, policy, training })
     for (let generation = 1; generation <= generations; generation++) {
       const improvable = training.runs.filter((row) =>
-        row.some((r) => r.firstEdit !== 'passed' || r.repeatedProbes),
+        row.some(
+          (r) => r.firstEdit !== 'passed' || r.repeatedProbes || (r.standalone && r.confirmed),
+        ),
       )
       if (improvable.length < 2) {
         log({
           stage: 'stop',
+          improvable: improvable.length,
           reason: 'fewer than two tasks with room for first-edit or probe gains',
         })
         break
@@ -188,6 +226,10 @@ export function rsiTrainer({
         scores: next?.scores,
         first: next?.first,
         repeats: next?.repeats,
+        code: next?.code,
+        confirmed: next?.confirmed,
+        checked: next?.checked,
+        standalone: next?.standalone,
         tokens: next?.tokens,
         ms: next?.ms,
       })

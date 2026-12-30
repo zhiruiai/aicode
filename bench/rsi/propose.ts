@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { z } from 'zod'
 import { createHarness, modelFromEnv, rsi, type RsiRevision } from '../../src/index.ts'
 import { broker, type Target } from '../compare/broker.ts'
+import { limit } from '../eval/runner.ts'
 import { proposalRevision, type Evaluation } from '../../src/plugins/rsi/training.ts'
 
 export async function propose(
@@ -26,7 +27,7 @@ export async function propose(
         },
       })
     : undefined
-  await using service = await broker(target, signal, send, { schema })
+  await using service = await broker({ ...target, maxRequests: 1 }, signal, send, { schema })
   const model = modelFromEnv({
     AICODE_PROVIDER: 'custom',
     AICODE_BASE_URL: service.url,
@@ -49,9 +50,10 @@ export async function propose(
       'Counters: step, left (requests), focused (all named files attached on step 1, else 0), files (TS/JS files edited), editErrors (last batch), errors (active compiler errors), probes, isolated, verified (explicit probes, no workspace loaded, passed workspace assertions respectively, since last edit).',
       'Actions: prefer moves edit, code or read to the front. deferProbe:true pauses probes for one turn only after a full batch of reusable workspace assertions, retaining navigation, the last tool turn and automatic checks. hint is optional one-line advice <=200 characters. Include at least one tool action.',
       'focus preloads named files. progress reports repeated experiments. omit can hide write (create only), list or search. Only existing files may be edited. prompt is optional advice up to 480 characters, use "" if unnecessary. No solutions, names, paths or code.',
-      'Three attempts per task, 12 requests each. ! means tool error. rules maps steps to zero-based rule indices. firstEdit is external correctness of the first changed batch, not mutation success. repeatedProbes counts extra explicit probes without intervening edits.',
+      `Three attempts per task, ${target.maxRequests ?? limit} requests each. ! means tool error. rules maps steps to zero-based rule indices. firstEdit and finalCode grade the first changed batch and final files. repeatedProbes counts extra explicit probes without intervening edits.`,
+      'standalone counts probe-only requests after edits. confirmed counts fresh reusable workspace checks since the last edit. Fold known consumer assertions into the last related edit via edit.probe to save a request. Keep checks meaningful.',
       'finalReply measures the last answered request. textChars counts visible text. Output tokens may include reasoning. Keep reports concise without skipping checks or requested details.',
-      'Preserve final passes on every task. On at least two tasks raise first-edit passes or reduce repeated probes without worsening either. Reduce tokens and time per pass including failed attempts. Avoid rejected candidates.',
+      'Preserve delivery, final code passes, checks and target metrics per task. On at least two tasks trigger a rule and raise first-edit passes, reduce repeated probes or save both standalone and total requests with confirmed checks. Reduce tokens and time per pass including failures. Avoid rejected candidates.',
       JSON.stringify({ policy, training: training.runs, decisions }),
     ].join('\n')
     const result = await app.agent
@@ -79,6 +81,7 @@ export async function propose(
   } finally {
     log({
       stage: 'proposal',
+      thinking: target.thinking ?? 'default',
       generation: decisions.length + 1,
       usage: service.stats,
       usageByRequest: service.usageByRequest,
