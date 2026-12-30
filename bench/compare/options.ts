@@ -11,6 +11,8 @@ export interface ReferenceOptions {
   maxRequests?: number
   signal: AbortSignal
   paths: readonly string[]
+  /** Also permit creation at the explicitly listed fixture paths. */
+  allowCreate?: boolean
   repoMap?: boolean
   /** Empty isolated project. Collect an SVG created at the root instead of modifying fixtures. */
   svg?: boolean

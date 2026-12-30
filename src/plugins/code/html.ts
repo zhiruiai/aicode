@@ -14,6 +14,7 @@ export async function inspectPage(root: string, path: string, signal: AbortSigna
   const tags =
     /<!--.*?(?:-->|$)|<([a-z][\w:-]*|\/)(?=[\s/>])(?:((?:[^<>"']|"[^"]*"|'[^']*')*)>)?/gis
   const assets = new Set<string>()
+  const ids = new Set<string>()
   const scripts: { text: string; offset: number }[] = []
   const issues: string[] = []
   let base = false
@@ -44,16 +45,24 @@ export async function inspectPage(root: string, path: string, signal: AbortSigna
       tags.lastIndex = end.lastIndex
       if (name === 'script') body = html.slice(offset, close.index)
     }
-    if (name !== 'script' && name !== 'link' && name !== 'meta') continue
+    const resource = name === 'script' || name === 'link'
+    if (!resource && name !== 'meta' && !/\sid\s*=/i.test(tag[2])) continue
     const attrs = new Map<string, string>()
     for (const [, key, double, single, bare] of tag[2].matchAll(
       /\s([^\s=]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>]+))/g,
     ))
       attrs.set(key!.toLowerCase(), (double ?? single ?? bare!).trim())
+    const id = attrs.get('id')
+    // Reserve diagnostic space for script errors and missing assets.
+    if (id && !issues.length) {
+      if (ids.has(id)) issues.push('duplicate id ' + JSON.stringify(id.slice(0, 80)))
+      ids.add(id)
+    }
     if (name === 'meta') {
       if (attrs.get('name')?.toLowerCase() === 'viewport') viewport = true
       continue
     }
+    if (!resource) continue
     if (
       name === 'link' &&
       (attrs.get('rel')?.toLowerCase() !== 'stylesheet' || /\s(?:media|disabled)\b/i.test(tag[2]))

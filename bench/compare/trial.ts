@@ -88,8 +88,9 @@ export async function execute(
     plugins,
     ...(map && { repoMap: true }),
     async approveFile(change) {
-      if (opts.svg) return svgName.test(change.path.replace(/^\.\//, ''))
-      return change.kind === 'edit' && opts.paths.includes(change.path)
+      const path = change.path.replace(/^\.\//, '')
+      if (opts.svg) return svgName.test(path)
+      return opts.paths.includes(path) && (change.kind === 'edit' || !!opts.allowCreate)
     },
   })
   try {
