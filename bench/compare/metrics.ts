@@ -56,6 +56,7 @@ export function metrics(
     caseRevisions: 0,
   }
   let calls: readonly ToolCall[] = []
+  let grouped = 0
   let toolCalls = 0
   let toolErrors = 0
   let repeatReads = 0
@@ -114,6 +115,12 @@ export function metrics(
       })
       ctx.on('agent/start', async (_, _notes, _data, sources) => {
         initial = sources
+      })
+      // A single model call may expand to several native edits. Older SDKs
+      // without this event retain the model's calls captured above.
+      ctx.on('agent/calls', (_, reply) => {
+        if (reply.calls.length > calls.length) grouped++
+        calls = reply.calls
       })
       // Edits can separate probes within a batch. Count extra explicit probes,
       // including cache hits. They may be testing different assertions.
@@ -189,6 +196,7 @@ export function metrics(
             : 'model'
       return {
         toolCalls,
+        ...(grouped && { groupedBatches: grouped }),
         toolErrors,
         firstMutationOk,
         tools,

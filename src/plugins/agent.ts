@@ -79,6 +79,12 @@ declare module 'cordis' {
     }
   }
   interface Events {
+    'agent/toolset'(tools: readonly ToolSpec[]):
+      | {
+          tools: readonly ToolSpec[]
+          expand(call: ToolCall): ToolCall[]
+        }
+      | undefined
     'agent/open'(
       signal: AbortSignal,
       request: {
@@ -124,6 +130,26 @@ declare module 'cordis' {
   }
 }
 
+// Replay the provider's original calls and reasoning layout. Approvals, events
+// and the session log still see each native call and its individual outcome.
+function groupedResults(reply: Reply, groups: ToolCall[][], results: Outcome[]): Outcome[] {
+  let offset = 0
+  return groups.map((group, index) => {
+    const parts = results.slice(offset, offset + group.length)
+    offset += group.length
+    if (parts.length === 1) return parts[0]!
+    const ok = parts.every((r) => r.ok)
+    return {
+      id: reply.calls[index]!.id,
+      ok,
+      access: parts.find((r) => r.access)?.access,
+      content:
+        (ok ? '' : 'Error: some operations failed.\n') +
+        parts.map((r, i) => `${i + 1}. ${r.content}`).join('\n'),
+    }
+  })
+}
+
 function validate(reply: Reply) {
   if (!reply.calls.length && !reply.content.trim()) throw new Error('Empty model response')
   if (reply.calls.length > 32) throw new Error('Too many tool calls in a single step')
@@ -152,7 +178,9 @@ async function loop(
   const emit = (event: AgentEvent) => ctx.emit('agent/event', event, session)
   const steps = Math.min(limits.steps, meter.stepsLeft)
   const end = meter.steps + steps
-  const tools = steps === 1 ? [] : ctx.tools.specs()
+  const native = steps === 1 ? [] : ctx.tools.specs()
+  const presentation = native.length ? ctx.bail('agent/toolset', native) : undefined
+  const tools = presentation?.tools ?? native
   const notes: string[] = []
   const data: string[] = []
   const initial: ContextSource[] = task.references?.map((text) => ({ text })) ?? []
@@ -412,13 +440,21 @@ async function loop(
       }
     }
     if (finalAnswerOnly || meter.steps >= end) break
+    const original = reply
+    const groups = presentation && reply.calls.map(presentation.expand)
+    if (groups) {
+      if (groups.some((group, i) => group[0]?.id !== original.calls[i]!.id))
+        throw Error('Tool expansion must preserve the original call ID')
+      reply = { ...reply, calls: groups.flat() }
+      validate(reply)
+    }
     meter.beforeTool()
     // Omit volatile call IDs so a stuck model cannot loop by changing IDs.
     const key = JSON.stringify(reply.calls.map((c) => [c.name, c.arguments]))
     repeats = key === previous ? repeats + 1 : 1
     if (repeats >= 3) throw new Error('Loop stopped after repeated identical tool requests')
     previous = key
-    view.reserve(reply)
+    view.reserve(original)
     ctx.emit('agent/calls', signal, reply)
     emit({ type: 'tools', names: reply.calls.map((c) => c.name) })
     const results = await ctx.tools.batch(reply.calls, signal, meter)
@@ -435,7 +471,12 @@ async function loop(
     ctx.emit('agent/batch', signal, step, reply.calls, results)
     emit({ type: 'results', ok: results.map((r) => r.ok) })
     const update = correction()
-    view.append(reply, results, update, step)
+    view.append(
+      original,
+      groups ? groupedResults(original, groups, results) : results,
+      update,
+      step,
+    )
     if (update) steer(update)
   }
   throw new RangeError('Step limit reached before final answer')

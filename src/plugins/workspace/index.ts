@@ -1,7 +1,9 @@
 import { realpathSync } from 'node:fs'
 import type { Context } from 'cordis'
 import { z } from 'zod'
-import { defineTool, type Tool } from '../../contracts.ts'
+import { defineTool, toolParameters, type Tool } from '../../contracts.ts'
+import type { Plugin } from '../../core/index.ts'
+import { toolArgs } from '../../shared.ts'
 import type { FileApproval } from './approval.ts'
 import { edit, plan } from './edit.ts'
 import { visibleVersions } from './versions.ts'
@@ -18,6 +20,43 @@ const checkedEdit = edit.safeExtend({
       'For types, include edge cases with the last edit. [actual,expected] (M=this module) or TS importing this file via ./ for valid and invalid calls.',
     ),
 })
+
+// Only offer a group for a registered workspace editor. Native calls, file
+// approvals, version checks and the batch verifier all stay on the usual path.
+const editors = new WeakMap<object, typeof edit | typeof checkedEdit>()
+export function batchEdits(): Plugin {
+  return {
+    name: 'batch-edits',
+    apply(ctx) {
+      ctx.on('agent/toolset', (tools) => {
+        const editor = tools.find((t) => t.name === 'edit')
+        const schema = editor && editors.get(editor.parameters)
+        if (!editor || !schema) return
+        const batch = z.strictObject({ files: z.array(schema).min(1).max(32) })
+        const spec = {
+          name: editor.name,
+          description:
+            'Include all related files in one call. Files save independently, in order. ' +
+            editor.description,
+          parameters: toolParameters(batch),
+        }
+        return {
+          tools: tools.map((t) => (t === editor ? spec : t)),
+          expand(call) {
+            if (call.name !== editor.name) return [call]
+            const result = batch.safeParse(toolArgs(call))
+            if (!result.success) return [call]
+            return result.data.files.map((file, i) => ({
+              name: editor.name,
+              id: i ? call.id + '_' + i : call.id,
+              arguments: JSON.stringify(file),
+            }))
+          },
+        }
+      })
+    },
+  }
+}
 
 export type { FileApproval, FileChange } from './approval.ts'
 
@@ -117,6 +156,7 @@ export function workspaceTools(
     }),
   ]
   const editor = tools.find((tool) => tool.name === 'edit')
+  if (editor) editors.set(editor.parameters, checkCode ? checkedEdit : edit)
   if (ctx && versions) {
     if (focus) focusFiles(ctx, base, versions)
     // An explicit host setting wins. Otherwise bind preloading to the requesting plugin's lifetime.
