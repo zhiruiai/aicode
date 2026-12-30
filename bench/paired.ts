@@ -272,6 +272,7 @@ const attempt = z.object({
   agent: z.enum([...agents, 'baseline-focus']),
   currentVersion: sdkVersion.optional(),
   baselineVersion: sdkVersion.optional(),
+  firstMutationOk: z.boolean().nullish(),
   firstEdit: z.enum(['passed', 'assertions', 'files']).nullish(),
   firstEditRequest: z.int().min(1).max(limit).nullish(),
   focusedFiles: count.max(4).optional(),
@@ -295,6 +296,10 @@ const attempt = z.object({
   input: count,
   output: count,
   unmetered: count,
+  usageByRequest: z
+    .array(z.object({ input: count, output: count }).nullable())
+    .max(limit)
+    .optional(),
   answered: z.boolean(),
   // Only known stop codes belong in the offline report, never provider text.
   incomplete: z
@@ -398,7 +403,22 @@ function analyze(records: readonly unknown[]) {
       )
         throw Error('Inconsistent attachment metrics')
     }
-    if (baseline || row.firstEdit !== undefined || row.firstEditRequest !== undefined) {
+    if (row.usageByRequest) {
+      const usage = row.usageByRequest
+      if (
+        usage.length !== row.requests ||
+        usage.filter((u) => !u).length !== row.unmetered ||
+        usage.reduce((n, u) => n + (u?.input ?? 0), 0) !== row.input ||
+        usage.reduce((n, u) => n + (u?.output ?? 0), 0) !== row.output
+      )
+        throw Error('Inconsistent per-request usage')
+    }
+    if (
+      baseline ||
+      row.firstMutationOk !== undefined ||
+      row.firstEdit !== undefined ||
+      row.firstEditRequest !== undefined
+    ) {
       if (
         row.agent === 'pi' ||
         row.firstEdit === undefined ||

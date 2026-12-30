@@ -218,7 +218,11 @@ function visible(blocks: readonly Round[]) {
     for (const message of block.messages) {
       if (message.role === 'tool') {
         ordinal++
-        if (message.content.length >= minSharedOutput) {
+        // Even short complete reads can be worth folding. Keep short errors verbatim.
+        if (
+          message.content.length >= minSharedOutput ||
+          block.reads?.some((r) => !r.edit && r.message === message)
+        ) {
           const owner = references.get(message.content)
           const replacement =
             revisions?.get(message) ??
@@ -226,12 +230,16 @@ function visible(blocks: readonly Round[]) {
               ...message,
               content: outputReference(owner.id, owner.ordinal, message.content),
             })
-          if (replacement) {
+          if (
+            replacement &&
+            (message.content.length >= minSharedOutput ||
+              estimate(replacement.content) < estimate(message.content))
+          ) {
             messages.push(replacement)
             changed = true
             continue
           }
-          references.set(message.content, { id: message.id, ordinal })
+          if (!owner) references.set(message.content, { id: message.id, ordinal })
         }
       }
       messages.push(message)
@@ -538,7 +546,7 @@ export function contextWindow(capacity = 32000): Plugin {
                   tools.some((tool) => tool.name === 'edit')
                 )
                   hint(
-                    '\n[Harness: Files already read. Use edit {path,whole:true,new} for full replacements. Batch independent edits.]',
+                    '\n[Harness: Already read. write fails on these paths. For full replacement use edit {"path":"…","whole":true,"new":"…"}. Batch independent edits.]',
                   )
                 if (budget.steps === 2 || tokens >= limit * 0.8 || budget.remaining < tokens * 2) {
                   const left =

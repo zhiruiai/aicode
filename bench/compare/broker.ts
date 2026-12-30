@@ -10,7 +10,9 @@ import { maxOutput } from './options.ts'
 export type Target = { url: string; key: string; model: string; thinking?: string }
 const tokens = z.int().nonnegative()
 const frame = z.object({
-  usage: z.object({ prompt_tokens: tokens, completion_tokens: tokens }).nullish(),
+  usage: z
+    .object({ prompt_tokens: tokens, completion_tokens: tokens, total_tokens: tokens.nullish() })
+    .nullish(),
   choices: z.array(
     z.object({
       finish_reason: z.string().nullish(),
@@ -33,6 +35,7 @@ export async function broker(
   const thinking = effort(provider, target.model, target.thinking)
   const token = randomBytes(32).toString('hex')
   const stats = { requests: 0, denied: 0, input: 0, output: 0, unmetered: 0, answered: false }
+  const usageByRequest: ({ input: number; output: number } | null)[] = []
   const server = createServer(async (req, res) => {
     const reject = (status: number) =>
       res
@@ -72,7 +75,8 @@ export async function broker(
         stream,
         stream_options: stream ? { include_usage: true } : undefined,
       })
-      stats.requests++
+      const index = stats.requests++
+      usageByRequest.push(null)
       stats.unmetered++
       stats.answered = false
       const response = await send(target.url.replace(/\/$/, '') + '/chat/completions', {
@@ -102,7 +106,12 @@ export async function broker(
         if (choice?.finish_reason === 'stop') stop = true
         content += choice?.message?.content ?? choice?.delta?.content ?? ''
       }
-      if (usage) {
+      if (
+        usage &&
+        (usage.total_tokens == null ||
+          usage.total_tokens === usage.prompt_tokens + usage.completion_tokens)
+      ) {
+        usageByRequest[index] = { input: usage.prompt_tokens, output: usage.completion_tokens }
         stats.input += usage.prompt_tokens
         stats.output += usage.completion_tokens
         stats.unmetered--
@@ -122,6 +131,7 @@ export async function broker(
     url: 'http://127.0.0.1:' + address.port + '/v1',
     token,
     stats,
+    usageByRequest,
     async [Symbol.asyncDispose]() {
       await new Promise<void>((resolve) => {
         server.close(() => resolve())

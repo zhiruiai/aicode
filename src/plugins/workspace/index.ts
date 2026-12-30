@@ -79,7 +79,7 @@ export function workspaceTools(
     defineTool({
       name: 'edit',
       description:
-        'Existing files. {path,whole:true,new} after full read, attachment or with version. Unique {path,old,new} or disjoint {path,edits:[{old,new}]}.',
+        'Edit existing files. Full rewrite after read, attachment or with version. For partial changes use unique {old,new} or disjoint edits.',
       access: 'write',
       schema: edit,
       async run(args, { signal }) {
@@ -94,7 +94,7 @@ export function workspaceTools(
     }),
     defineTool({
       name: 'write',
-      description: 'Create only. Existing files require edit.',
+      description: 'Create a missing file. Use edit for replacements.',
       access: 'write',
       schema: z.strictObject({ path, content: z.string() }),
       async run({ path, content }, { signal }) {

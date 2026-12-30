@@ -7,9 +7,9 @@ const hunk = z.strictObject({ old: z.string().min(1), new: z.string() })
 export const edit = z
   .strictObject({
     path,
+    whole: z.boolean().optional().describe('True for a complete file in new. Omit old.'),
     ...hunk.partial().shape,
     edits: z.array(hunk).min(1).max(32).optional(),
-    whole: z.boolean().optional(),
     version: z.string().optional(),
   })
   .superRefine(({ edits, old, new: text, whole }, ctx) => {
@@ -17,8 +17,9 @@ export const edit = z
     if (edits) {
       if (old !== undefined || text !== undefined || whole)
         reject('Use {path,edits:[{old,new}]}. Omit top-level old, new and whole.')
-    } else if (text === undefined || (!whole && old === undefined))
-      reject('Use {path,old,new} for a unique match, or {path,whole:true,new} for a complete file.')
+    } else if (text === undefined) reject('Missing new. Supply replacement text in new.')
+    else if (!whole && old === undefined)
+      reject('Missing old. Give exact text to replace, or set whole:true for a complete file.')
   })
 
 function mismatch(reason: string, { content, version }: Snapshot, visible = false) {

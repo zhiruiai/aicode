@@ -462,6 +462,7 @@
         add($('key'), 'b', versions ? name + ' ' + s[id].version : name, cls)
       $('info').textContent = [
         pairs[0][left].model || '历史模型未标记',
+        '推理档位 ' + s.thinking,
         s.tasks + ' 题 × ' + s.rounds + ' 轮',
         s.jobs + ' 组并发',
         s.planMatched ? '计划完整' : '历史计划未核实',
@@ -676,6 +677,8 @@
           function cell(r, cls) {
             const number = key === 'ms' ? seconds(value(r)) : (known(r) ? '' : '≥') + fmt(value(r))
             const el = add(tr, 'td', number, cls)
+            if (r.firstMutationOk != null)
+              add(el, 'small', r.firstMutationOk ? '首次修改调用成功' : '首次修改调用失败', 'first')
             const hasFirst = r.firstEdit !== undefined
             if (hasFirst) {
               const first = r.firstEdit
@@ -688,6 +691,15 @@
             if (r.repoMapSent !== undefined)
               add(el, 'small', r.repoMapSent ? '已附地图' : '未附地图', 'first')
             else if (!hasFirst) add(el, 'br')
+            if (r.usageByRequest) {
+              const detail = add(el, 'details')
+              add(detail, 'summary', r.requests + ' 次请求 · 输入 / 输出')
+              r.usageByRequest.forEach((u, i) => {
+                const amounts = u ? fmt(u.input) + ' / ' + fmt(u.output) : '缺少用量'
+                add(detail, 'small', '#' + (i + 1) + ' · ' + amounts)
+                add(detail, 'br')
+              })
+            }
             const diagnostics = r.diagnostics?.filter((d) => d.code) ?? []
             const reason = r.denied
               ? '超出请求上限'

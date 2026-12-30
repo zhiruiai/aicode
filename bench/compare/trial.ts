@@ -194,6 +194,7 @@ export async function trial(
     failure = error
   }
   const ms = Math.round(performance.now() - started)
+  const timedOut = signal.aborted && !completed
   const stats = service.stats
   if (!stats.requests)
     throw Error('No model requests. Check ' + agent + ' installation and configuration.')
@@ -236,7 +237,9 @@ export async function trial(
     ms,
     changed,
     ...stats,
+    ...(service.usageByRequest.length && { usageByRequest: service.usageByRequest }),
     ...observed,
+    ...(timedOut && { incomplete: 'timeout' as const }),
     ...(observed && { firstEdit, firstEditRequest: first.request }),
   }
 }

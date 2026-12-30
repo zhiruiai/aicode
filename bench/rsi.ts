@@ -60,9 +60,12 @@ async function attempt(task: Task, policy: RsiRevision, target: Target, send: ty
   return {
     status: r.status,
     stop: r.incomplete,
+    firstMutationOk: r.firstMutationOk,
     firstEdit: r.firstEdit,
     files: Object.keys(task.files).length,
     focused: r.focusedFiles,
+    rereads: r.repeatReads,
+    rereadFocusedBeforeWrite: r.focusReadsBeforeWrite,
     changed: r.changed,
     steps,
     isolated,

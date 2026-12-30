@@ -58,6 +58,7 @@ export function metrics(onFirstWrite?: () => Promise<void>, trackMap = false) {
   let promptLength = Infinity
   let repoMapSent = false
   let focusReadsBeforeWrite = 0
+  let firstMutationOk: boolean | null = null
   let wrote = false
   let emptyResponse = false
   let modelFailed = false
@@ -131,6 +132,9 @@ export function metrics(onFirstWrite?: () => Promise<void>, trackMap = false) {
           const name = call && known.has(call.name) ? call.name : 'other'
           tools[name] = (tools[name] ?? 0) + 1
           toolCalls++
+          // Validation and permission failures can occur before dispatch sets access.
+          if (name === 'edit' || name === 'write' || name === 'rename')
+            firstMutationOk ??= result.ok
           if (!result.ok) toolErrors++
           else if (result.access === 'write') wrote = true
           else if (call?.name === 'read') {
@@ -161,6 +165,7 @@ export function metrics(onFirstWrite?: () => Promise<void>, trackMap = false) {
       return {
         toolCalls,
         toolErrors,
+        firstMutationOk,
         tools,
         repeatReads,
         ...(trackMap && { repoMapSent }),
