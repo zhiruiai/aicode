@@ -1,0 +1,87 @@
+import { mkdtempDisposable } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { z } from 'zod'
+import { createHarness, modelFromEnv, rsi, type RsiRevision } from '../../src/index.ts'
+import { broker, type Target } from '../compare/broker.ts'
+import { proposalRevision, type Evaluation } from '../../src/plugins/rsi/training.ts'
+
+export async function propose(
+  target: Target,
+  send: typeof fetch,
+  policy: RsiRevision,
+  training: Evaluation,
+  decisions: object[],
+  log: (entry: object) => void,
+) {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'aicode-proposal-'))
+  const signal = AbortSignal.timeout(120000)
+  // Constrain local generation. The trainer independently validates every result.
+  const schema = target.url.startsWith('http://127.0.0.1:')
+    ? z.toJSONSchema(proposalRevision, {
+        io: 'input',
+        target: 'draft-7',
+        override: ({ jsonSchema }) => {
+          delete jsonSchema.pattern
+        },
+      })
+    : undefined
+  await using service = await broker(target, signal, send, undefined, schema)
+  const model = modelFromEnv({
+    AICODE_PROVIDER: 'custom',
+    AICODE_BASE_URL: service.url,
+    AICODE_MODEL: target.model,
+    AICODE_API_KEY: service.token,
+  })
+  const app = await createHarness({
+    root: dir.path,
+    model,
+    plugins: [rsi(policy)],
+    learn: false,
+    steps: 1,
+    maxOutput: 4096,
+  })
+  try {
+    const request = [
+      'Improve the current harness. Return only one JSON object with focus, progress, omit, prompt and program. Change the behavior implicated by the last rejection.',
+      'Write 1-3 ordered rules. First match per tool turn wins. A rule has a when array of 1-4 AND conditions [counter,operator,integer 0..1000], operators = >= <=. Put actions alongside when.',
+      ...(schema ? [] : ['Rule syntax: {"when":[["editErrors",">=",1]],"prefer":"read"}']),
+      'Counters: step, left (requests), focused (all named files attached on step 1, else 0), files (TS/JS files edited), editErrors (last batch), errors (active compiler errors), probes, isolated, verified (explicit probes, no workspace loaded, passed workspace assertions respectively, since last edit).',
+      'Actions: prefer moves edit, code or read to the front. deferProbe:true pauses offering probe for one turn after a passing explicit check, retaining navigation, the last tool turn and automatic checks. hint is optional one-line advice <=200 characters. Include at least one tool action.',
+      'focus preloads named files. progress reports repeated experiments. omit can hide write (create only), list or search. Only existing files may be edited. prompt is optional advice up to 480 characters, use "" if unnecessary. No solutions, names, paths or code.',
+      'Three attempts per task, 12 requests each. ! means tool error. rules maps steps to zero-based rule indices. firstEdit is external correctness of the first changed batch, not mutation success. repeatedProbes counts extra explicit probes without intervening edits.',
+      'Preserve final passes on every task. On at least two tasks raise first-edit passes or reduce repeated probes without worsening either. Reduce tokens and time per pass including failed attempts. Avoid rejected candidates.',
+      JSON.stringify({ policy, training: training.runs, decisions }),
+    ].join('\n')
+    const result = await app.agent
+      .run(request, { signal, retry: { enabled: false } })
+      .catch((err: unknown) => {
+        if (service.stats.unmetered || signal.aborted) throw err
+        if (
+          err instanceof Error &&
+          /^(Empty model response|Incomplete model response \((?:length|max_tokens|content_filter)\))$/.test(
+            err.message,
+          )
+        )
+          return undefined
+        throw err
+      })
+    if (service.stats.unmetered || service.stats.requests !== 1)
+      throw Error('Incomplete proposal usage')
+    if (!result) return
+    const text = result.answer.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, '$1')
+    try {
+      return JSON.parse(text) as unknown
+    } catch {
+      return
+    }
+  } finally {
+    log({
+      stage: 'proposal',
+      generation: decisions.length + 1,
+      usage: service.stats,
+      usageByRequest: service.usageByRequest,
+    })
+    await app.fiber.dispose()
+  }
+}

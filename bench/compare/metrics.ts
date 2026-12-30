@@ -43,6 +43,7 @@ export function metrics(onFirstWrite?: () => Promise<void>, trackMap = false) {
     passedProbes: 0,
     failedProbes: 0,
     rechecks: 0,
+    repeatedProbes: 0,
     weakProbes: 0,
     fixes: 0,
     caseBaselines: 0,
@@ -60,6 +61,7 @@ export function metrics(onFirstWrite?: () => Promise<void>, trackMap = false) {
   let focusReadsBeforeWrite = 0
   let firstMutationOk: boolean | null = null
   let wrote = false
+  let probed = false
   let emptyResponse = false
   let modelFailed = false
   let attached = false
@@ -108,11 +110,18 @@ export function metrics(onFirstWrite?: () => Promise<void>, trackMap = false) {
       ctx.on('agent/start', async (_, _notes, _data, sources) => {
         initial = sources
       })
+      // Edits can separate probes within a batch. Count extra explicit probes,
+      // including cache hits. They may be testing different assertions.
+      ctx.on('code/edited', () => {
+        probed = false
+      })
       ctx.on('code/probe', ({ passed, recheck, cached }) => {
         if (cached) checks.cachedProbes++
         else if (passed) checks.passedProbes++
         else checks.failedProbes++
         if (recheck) checks.rechecks++
+        else if (probed) checks.repeatedProbes++
+        else probed = true
       })
       // A later analysis of the same example must not count as another probe.
       ctx.on('code/alternative', (outcome) => {

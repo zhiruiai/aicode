@@ -10,6 +10,7 @@ export { commandTool, commandPlugin, type CommandOptions } from './plugins/comma
 export * from './plugins/code/index.ts'
 export * from './plugins/evolution.ts'
 export * from './plugins/rsi.ts'
+export { rsiTrainer, type RsiSample } from './plugins/rsi/training.ts'
 export * from './plugins/extensions/index.ts'
 export * from './plugins/history.ts'
 export * from './plugins/context.ts'

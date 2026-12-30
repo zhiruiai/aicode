@@ -55,6 +55,7 @@ export async function execute(
   opts: ReferenceOptions,
   stats?: ReturnType<typeof metrics>,
   plugins?: readonly local.Plugin[],
+  pluginFocus = false,
 ) {
   if (agent === 'pi') return pi(opts)
   if (agent === 'freehand' || agent === 'dsh') {
@@ -83,7 +84,7 @@ export async function execute(
     steps: limit,
     maxOutput,
     checkCode: !opts.svg,
-    focus,
+    focus: pluginFocus ? undefined : focus,
     plugins,
     ...(map && { repoMap: true }),
     async approveFile(change) {
@@ -154,6 +155,7 @@ export async function trial(
   target: Target,
   send?: typeof fetch,
   plugins?: readonly local.Plugin[],
+  options: { observePiFirstEdit?: boolean; pluginFocus?: boolean } = {},
 ) {
   await using dir = await mkdtempDisposable(join(tmpdir(), 'aicode-compare-'))
   const root = join(dir.path, 'project')
@@ -163,7 +165,22 @@ export async function trial(
   await populate(root, task.files)
   if (!(await grade(task, root))) throw Error('Unmodified task must fail: ' + task.name)
   const signal = AbortSignal.timeout(240000)
-  await using service = await broker(target, signal, send)
+  const watchPi = agent === 'pi' && options.observePiFirstEdit
+  const first: { request: number | null; snapshot?: Snapshot } = { request: null }
+  async function capture(request: number, state?: Snapshot) {
+    if (!request || first.snapshot) return
+    const current = state ?? (await snapshot(root, task.files))
+    if (watchPi && !current.changed && !current.invalid) return
+    first.snapshot = current
+    first.request = request
+  }
+  // Pi has no SDK batch receipts. Its next dispatch follows the previous batch,
+  // and the broker has already counted this request, including retries.
+  const dispatch: typeof fetch = async (input, init) => {
+    await capture(service.stats.requests - 1)
+    return (send ?? fetch)(input, init)
+  }
+  await using service = await broker(target, signal, watchPi ? dispatch : send)
   const opts = {
     root,
     home,
@@ -178,17 +195,10 @@ export async function trial(
   }
   const started = performance.now()
   let completed = false
-  const first: { request: number | null; snapshot?: Snapshot } = { request: null }
-  const observations = metrics(async () => {
-    // The broker's dispatch count includes retries. Capture before the SDK
-    // proceeds to another batch, but score only after the timer stops.
-    const request = service.stats.requests
-    first.snapshot = await snapshot(root, task.files)
-    first.request = request
-  }, task.repoMap)
+  const observations = metrics(() => capture(service.stats.requests), task.repoMap)
   let failure: unknown
   try {
-    completed = await execute(agent, opts, observations, plugins)
+    completed = await execute(agent, opts, observations, plugins, options.pluginFocus)
   } catch (error) {
     if (!service.stats.requests) throw error
     failure = error
@@ -198,7 +208,11 @@ export async function trial(
   const stats = service.stats
   if (!stats.requests)
     throw Error('No model requests. Check ' + agent + ' installation and configuration.')
-  const { changed, invalid, files } = await snapshot(root, task.files)
+  const final = await snapshot(root, task.files)
+  // All earlier batches were inspected at dispatch. A normal exit or a rejected
+  // next request closes the last one. An interrupted write has no such boundary.
+  if (watchPi && !timedOut && (completed || stats.denied)) await capture(stats.requests, final)
+  const { changed, invalid, files } = final
   let status: 'files' | 'agent' | 'assertions' | 'passed'
   let diagnostics: Diagnostic[] | undefined
   if (invalid) {
@@ -239,7 +253,8 @@ export async function trial(
     ...stats,
     ...(service.usageByRequest.length && { usageByRequest: service.usageByRequest }),
     ...observed,
+    ...(watchPi && !completed && !stats.denied && { incomplete: 'client' as const }),
     ...(timedOut && { incomplete: 'timeout' as const }),
-    ...(observed && { firstEdit, firstEditRequest: first.request }),
+    ...((observed || watchPi) && { firstEdit, firstEditRequest: first.request }),
   }
 }

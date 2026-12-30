@@ -8,6 +8,7 @@ import {
   type ModelRetry,
   type Reply,
   type ToolCall,
+  type ToolSpec,
   type Usage,
 } from '../contracts.ts'
 import type { Plugin } from '../core/index.ts'
@@ -101,7 +102,12 @@ declare module 'cordis' {
     ): Promise<void>
     'agent/repair'(signal: AbortSignal, attempt: number, session?: string): void
     'agent/recover'(session: string | undefined, before: number, after: number): void
-    'agent/context'(messages: readonly Message[], signal: AbortSignal, tokens?: number): void
+    'agent/context'(
+      messages: readonly Message[],
+      signal: AbortSignal,
+      tokens?: number,
+      tools?: readonly ToolSpec[],
+    ): void
     'agent/batch'(
       signal: AbortSignal,
       step: number,
@@ -221,7 +227,13 @@ async function loop(
       hints.push('\n[Harness: Last response was empty. Prior tool results are retained.]')
     if (retry) hints.push(instruction)
     ctx.emit('agent/hints', signal, hints, left)
-    const budget = { step, steps: left, remaining: meter.remaining, input: meter.usage.input }
+    const budget = {
+      signal,
+      step,
+      steps: left,
+      remaining: meter.remaining,
+      input: meter.usage.input,
+    }
     let request = view.snapshot(hints, finalAnswerOnly, budget)
     // A further tool call would spend the reserve for reporting its result.
     // Use the normal last-step path, including all verification gates.
@@ -249,7 +261,7 @@ async function loop(
     }
     const { messages, tokens, tools: available = tools } = request
     if (retry && !messages.at(-1)?.content.includes(instruction)) throw Error(retry)
-    ctx.emit('agent/context', messages, signal, tokens)
+    ctx.emit('agent/context', messages, signal, tokens, available)
     checkReferences(messages)
     // A failing check needs both a repair and a subsequent answer.
     if (blocked && finalAnswerOnly) throw Error(blocked)

@@ -1,5 +1,15 @@
 {
   "focus": false,
   "progress": true,
-  "prompt": ""
+  "prompt": "",
+  "program": [
+    {
+      "when": [["focused", ">=", 2]],
+      "hint": "If editing, check the caller and exported contract together before changing either."
+    },
+    {
+      "when": [["probes", ">=", 2], ["verified", ">=", 1]],
+      "deferProbe": true
+    }
+  ]
 }

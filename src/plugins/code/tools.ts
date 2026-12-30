@@ -1,6 +1,6 @@
 import type { Context } from 'cordis'
 import { z } from 'zod'
-import { defineTool } from '../../contracts.ts'
+import { defineTool, toolParameters, type ToolSpec } from '../../contracts.ts'
 import { clip } from '../../shared.ts'
 import { filePosition } from '../workspace/schema.ts'
 import { display, positionOf, type CodeWorkspace, type Project } from './project.ts'
@@ -9,6 +9,12 @@ import { isPage, pageDiagnostics } from './page.ts'
 import { previewRename, registerRename } from './rename.ts'
 import { retrieve } from './retrieve.ts'
 import { registerMap, repositoryMap } from './map.ts'
+
+declare module 'cordis' {
+  interface Events {
+    'code/navigation'(tool: ToolSpec): ToolSpec | undefined
+  }
+}
 
 const schema = z.strictObject({
   op: z.enum([
@@ -172,13 +178,16 @@ export async function registerTools(
     const cases = testFirst ? (await import('./cases.ts')).typeCases(ctx, getProject) : undefined
     verifyEdits(ctx, workspace, checks, cases)
   }
+  const description =
+    (checking ? 'TS/JS edits auto-check new errors and recheck examples. ' : 'TS/JS. ') +
+    'map(query/path), retrieve(query), impact(path), diagnostics(path) incl. HTML assets. 1-based line,column. rename preview: query=new name.'
   const tool = defineTool({
     name: 'code',
     access: 'read',
     schema,
     description:
-      (checking ? 'TS/JS edits auto-check new errors and recheck examples. ' : 'TS/JS. ') +
-      'map(query/path), retrieve(query), impact(path), diagnostics(path) incl. HTML assets. 1-based line,column. rename preview: query=new name. probe(source): import any specified path via ./. Batch AICodeExpect<AICodeEqual<A,B>>. query expands alias.',
+      description +
+      ' probe(source): import any specified path via ./. Batch AICodeExpect<AICodeEqual<A,B>>. query expands alias.',
     async run(args, { signal }) {
       if (args.op === 'probe') {
         if (!args.source || args.line || args.column)
@@ -218,5 +227,16 @@ export async function registerTools(
     },
   })
   ctx.effect(() => ctx.tools.add(tool))
+  let navigation: ToolSpec | undefined
+  ctx.on('code/navigation', (spec) => {
+    if (spec.parameters !== tool.parameters) return
+    return (navigation ??= {
+      name: tool.name,
+      description,
+      parameters: toolParameters(
+        schema.omit({ source: true }).extend({ op: schema.shape.op.exclude(['probe']) }),
+      ),
+    })
+  })
   registerRename(ctx, workspace.root, getProject)
 }

@@ -29,6 +29,7 @@ export async function broker(
   signal: AbortSignal,
   send: typeof fetch = fetch,
   onAnswer?: (text: string) => void,
+  schema?: object,
 ) {
   // Only the host can select the common reasoning level for both clients.
   const provider = wireProvider(new URL(target.url), false)
@@ -71,6 +72,10 @@ export async function broker(
         messages: body.messages,
         tools: body.tools,
         tool_choice: body.tool_choice,
+        response_format: schema && {
+          type: 'json_schema',
+          json_schema: { name: 'Revision', schema },
+        },
         max_tokens: Math.min(cap, maxOutput),
         stream,
         stream_options: stream ? { include_usage: true } : undefined,
