@@ -53,9 +53,12 @@ export function pageEnd(text: string, offset: number, size: number) {
 }
 
 export function clip(text: string, limit: number): string {
+  if (limit < 1) return ''
   if (text.length <= limit) return text
   const marker = '\n[…truncated…]\n'
   const tail = Math.floor((limit - marker.length) / 3)
-  if (tail < 1) return text.slice(0, limit)
-  return text.slice(0, limit - marker.length - tail) + marker + text.slice(-tail)
+  if (tail < 1) return text.slice(0, pageEnd(text, 0, limit))
+  const suffix = text.slice(pageEnd(text, 0, text.length - tail))
+  const head = pageEnd(text, 0, limit - marker.length - suffix.length)
+  return text.slice(0, head) + marker + suffix
 }

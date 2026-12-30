@@ -221,7 +221,7 @@ async function loop(
       hints.push('\n[Harness: Last response was empty. Prior tool results are retained.]')
     if (retry) hints.push(instruction)
     ctx.emit('agent/hints', signal, hints, left)
-    const budget = { steps: left, remaining: meter.remaining, input: meter.usage.input }
+    const budget = { step, steps: left, remaining: meter.remaining, input: meter.usage.input }
     let request = view.snapshot(hints, finalAnswerOnly, budget)
     // A further tool call would spend the reserve for reporting its result.
     // Use the normal last-step path, including all verification gates.

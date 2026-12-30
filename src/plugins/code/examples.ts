@@ -7,6 +7,7 @@ import {
   diagnosticText,
   display,
   expandAlias,
+  missingModule,
   referencedAlias,
   syntaxExcerpt,
   type Project,
@@ -309,15 +310,25 @@ function inspect(
   // Resolution can change without the importing file changing (e.g. a new
   // part.ts taking precedence over part/index.ts). Keep only path metadata.
   const imports = new Map<string, ReturnType<Project['imports']>>()
-  if (watchable && roots.size)
-    for (const name of versions.keys()) imports.set(name, p.imports(name))
+  let missing = issues.some((issue) => missingModule(issue) !== undefined)
+  let resolved = p.complete && versions.size > 0 && roots.size > 0 && !missing
+  for (const name of versions.keys()) {
+    const edges = p.imports(name)
+    imports.set(name, edges)
+    const unresolved = Array.from(edges).filter(([, target]) => !target)
+    if (!unresolved.length) continue
+    resolved = false
+    // A missing local type can silently become any in a downstream assertion.
+    // Confirm a compiler diagnostic before flagging assets or ambient modules.
+    if (missing || !unresolved.some(([path]) => p.ts.isExternalModuleNameRelative(path))) continue
+    const issue = service.getSemanticDiagnostics(name).find((d) => missingModule(d) === 'local')
+    if (!issue) continue
+    missing = true
+    rows.unshift(
+      'Probe inconclusive. ' + display(name) + ': ' + clip(diagnosticText(p.ts, issue), 200),
+    )
+  }
   const candidates = new Map(Array.from(roots, (name) => [name, p.files.get(name)?.version]))
-  const missing = issues.some((issue) => issue.code === 2307)
-  const resolved =
-    p.complete &&
-    !!imports.size &&
-    !missing &&
-    Array.from(imports.values()).every((map) => !Array.from(map.values()).includes(undefined))
   const reusable = !!tests?.consumer && !query && !negative && !issues.length && resolved
   return {
     source,
@@ -331,10 +342,10 @@ function inspect(
     limit,
     resolved,
     reusable,
-    observation,
+    observation: observation && !missing,
     alternative: negative && watchable ? optionalGroup(p, program, unit, issues) : undefined,
     missing,
-    passed: !issues.length,
+    passed: !issues.length && !missing,
     detail: rows.join('\n'),
   }
 }

@@ -47,7 +47,7 @@ interface Window {
     snapshot(
       hints?: readonly string[],
       finalAnswerOnly?: boolean,
-      budget?: { steps: number; remaining: number; input?: number },
+      budget?: { steps: number; remaining: number; input?: number; step?: number },
     ): { messages: Message[]; tokens: number; tools?: readonly ToolSpec[] }
     shrink(): boolean
     steer(update: string, previousAnswer?: string): void
@@ -521,7 +521,8 @@ export function contextWindow(capacity = 32000): Plugin {
                 }
               }
               if (budget && !finalAnswerOnly && budget.remaining > tokens + 128) {
-                const files = body.messages.length ? [] : sources.filter((s) => !s.transient)
+                // A capped first reply leaves no transaction. Its retry asks for a small step.
+                const files = budget.step === 1 ? sources.filter((s) => !s.transient) : []
                 if (
                   files.length &&
                   files.every((s) => s.requestedFiles === files.length && s.current?.()) &&

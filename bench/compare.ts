@@ -32,20 +32,22 @@ const model = process.env.AICODE_MODEL
 const key = process.env.AICODE_API_KEY
 if (!url || !model || !key || new URL(url).protocol !== 'https:')
   throw Error('Provide a custom HTTPS model endpoint, model ID and key')
+const thinking = process.env.AICODE_THINKING || 'default'
+const target = { url, model, key, thinking }
 let failures = 0
 for (let round = 1; round <= repeat; round++) {
   if (values.learning) {
     const { pairedLearning } = await import('./compare/learning.ts')
-    for (const result of await pairedLearning({ url, model, key }, round % 2 === 0)) {
-      console.log(JSON.stringify({ round, ...result }))
+    for (const result of await pairedLearning(target, round % 2 === 0)) {
+      console.log(JSON.stringify({ round, thinking, ...result }))
       if (!result.passed) failures++
     }
     continue
   }
   for (const task of selected)
     for (const agent of run) {
-      const result = await trial(agent, task, { url, model, key })
-      console.log(JSON.stringify({ round, ...result }))
+      const result = await trial(agent, task, target)
+      console.log(JSON.stringify({ round, thinking, ...result }))
       if (result.status !== 'passed') failures++
     }
 }

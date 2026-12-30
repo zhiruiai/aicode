@@ -28,6 +28,17 @@ export const isSource = (name: string) =>
 export const diagnosticText = (ts: typeof TS, issue: TS.Diagnostic) =>
   `TS${issue.code} ${ts.flattenDiagnosticMessageText(issue.messageText, ' ')}`
 
+export function diagnosticToken(issue: TS.Diagnostic) {
+  const start = issue.start ?? 0
+  return issue.file?.text.slice(start, start + (issue.length ?? 0)) ?? ''
+}
+
+// The bounded compiler deliberately excludes installed packages.
+export function missingModule(issue: TS.Diagnostic) {
+  if (![2307, 2792, 2882, 7016].includes(issue.code)) return
+  return /^['"]\.{1,2}(?:\/|['"])/.test(diagnosticToken(issue)) ? 'local' : 'external'
+}
+
 export function syntaxExcerpt(text: string, pos: number) {
   const left = text.slice(Math.max(0, pos - 60), pos)
   return ' | ' + JSON.stringify(left + '▏' + text.slice(pos, pos + 32))

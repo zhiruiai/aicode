@@ -108,7 +108,13 @@ export async function* paired(
   )
     throw Error('Provide an HTTPS model endpoint, model ID and key')
   const endpointHash = hash('sha256', endpoint.href.replace(/\/$/, ''))
-  const plan = { runId: randomUUID(), plannedTasks: tasks.length, plannedRounds: rounds, jobs }
+  const plan = {
+    runId: randomUUID(),
+    plannedTasks: tasks.length,
+    plannedRounds: rounds,
+    jobs,
+    thinking: target.thinking ?? 'default',
+  }
   for (let round = 1; round <= rounds; round++) {
     for await (const row of runRound(tasks, target, round, run, jobs))
       yield { ...plan, round, model: target.model, endpointHash, ...row }
@@ -239,7 +245,8 @@ async function main() {
   const base = suite ?? (needsFest ? await corpus(fest!) : original)
   const selected = [...base, ...extra].filter((t) => names.includes(t.name))
   const rows = []
-  for await (const result of paired(selected, { url, model, key }, rounds, run, jobs)) {
+  const thinking = process.env.AICODE_THINKING || 'default'
+  for await (const result of paired(selected, { url, model, key, thinking }, rounds, run, jobs)) {
     const row = { ...result, ...versions }
     rows.push(row)
     console.log(JSON.stringify(row))
@@ -259,6 +266,7 @@ const attempt = z.object({
   jobs: concurrency.optional(),
   round: z.int().positive(),
   model: z.string().min(1).optional(),
+  thinking: z.string().min(1).default('default'),
   endpointHash: digest.optional(),
   taskHash: digest.optional(),
   agent: z.enum([...agents, 'baseline-focus']),
@@ -404,11 +412,12 @@ function analyze(records: readonly unknown[]) {
     }
     if (
       row.model !== rows[0]?.model ||
+      row.thinking !== rows[0]?.thinking ||
       row.endpointHash !== rows[0]?.endpointHash ||
       !!row.endpointHash !== environmentMatched ||
       !!row.taskHash !== environmentMatched
     )
-      throw Error('Inconsistent model or endpoint metadata')
+      throw Error('Inconsistent model, thinking level or endpoint metadata')
     if (row.taskHash) {
       const first = hashes.get(row.task)
       if (first && first !== row.taskHash) throw Error('Inconsistent task revision')
@@ -441,6 +450,7 @@ function analyze(records: readonly unknown[]) {
     tasks,
     rounds,
     jobs: rows[0]?.jobs ?? 1,
+    thinking: rows[0]!.thinking,
     pairs,
     environmentMatched,
     runId,

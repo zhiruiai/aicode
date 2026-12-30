@@ -3,10 +3,11 @@ import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { z } from 'zod'
 import { frames } from '../../src/plugins/model/http.ts'
+import { effort, wireProvider } from '../../src/plugins/model/thinking.ts'
 import { limit } from '../eval/runner.ts'
 import { maxOutput } from './options.ts'
 
-export type Target = { url: string; key: string; model: string }
+export type Target = { url: string; key: string; model: string; thinking?: string }
 const tokens = z.int().nonnegative()
 const frame = z.object({
   usage: z.object({ prompt_tokens: tokens, completion_tokens: tokens }).nullish(),
@@ -27,6 +28,9 @@ export async function broker(
   send: typeof fetch = fetch,
   onAnswer?: (text: string) => void,
 ) {
+  // Only the host can select the common reasoning level for both clients.
+  const provider = wireProvider(new URL(target.url), false)
+  const thinking = effort(provider, target.model, target.thinking)
   const token = randomBytes(32).toString('hex')
   const stats = { requests: 0, denied: 0, input: 0, output: 0, unmetered: 0, answered: false }
   const server = createServer(async (req, res) => {
@@ -60,6 +64,7 @@ export async function broker(
       if (!Number.isSafeInteger(cap) || cap < 1) return reject(400)
       const payload = JSON.stringify({
         model: target.model,
+        ...thinking,
         messages: body.messages,
         tools: body.tools,
         tool_choice: body.tool_choice,

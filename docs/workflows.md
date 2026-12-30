@@ -166,7 +166,7 @@ price('3')
 
 临时验证可以让模型调用 `code`，例如 `{"op":"probe","source":"import { price } from './src/price'; const n: number = price(2)"}`。可写 `type Test = AICodeExpect<AICodeEqual<Actual, Expected>>` 校验精确类型，用 `@ts-expect-error` 校验错误输入。辅助类型只在探针内补入，已有同名定义或导入优先。用 `{"op":"probe","source":"type View = Extract<1 | true, number>","query":"View"}` 查看 `View = 1`。若探针有编译错误，优先返回诊断。内置 `AICodeEqual` 断言失败时，若两侧类型可区分，会显示实际类型和预期类型。
 
-如果探针只检查了独立示例，没有读到工作区文件，工具会明确说明范围。试算不会写入文件，也不会按调用次数催促模型开始编辑。
+如果探针只检查了独立示例，没有读到工作区文件，工具会明确说明范围。对已加载的工作区文件，如果编译器确认其本地导入缺失，即使示例本身没有报错，试算也会标为无法确认并指出缺失的依赖。试算不会写入文件，也不会按调用次数催促模型开始编辑。
 
 启用 `--check-code` 或 `--contract` 后，插件在任务内保留最近一段含本地导入且语法正确的断言探针。`AICodeExpect`、`@ts-expect-error`、使用 `Assert<T extends true>` 一类本地别名的断言和带显式类型的顶层变量赋值均可触发记录。相关源码改变且本地检查通过后，插件会用最新索引再检查一次，无需再请求模型。每次检查都会释放临时语言服务，任务结束时清除记录。示例不写入项目，也不会替代公开验收文件。SDK 可订阅 `code/probe` 获取 `passed` 和 `recheck`。
 

@@ -13,8 +13,10 @@ import { entryReview } from './exports.ts'
 import { describeIssue, type examples } from './examples.ts'
 import { typeReview } from './probe.ts'
 import {
+  diagnosticToken,
   display,
   isSource,
+  missingModule,
   newDiagnostics,
   syntaxExcerpt,
   virtual,
@@ -44,12 +46,13 @@ const localErrors = new Set([
 // Contract assertions include unused @ts-expect-error directives and unresolved
 // local modules. The virtual project intentionally excludes external packages.
 function contractIssue(d: TS.Diagnostic) {
-  const start = d.start ?? 0
-  const token = d.file?.text.slice(start, start + (d.length ?? 0)) ?? ''
-  if ([2307, 2792, 2882, 7016].includes(d.code)) return /^['"]\.{1,2}(?:\/|['"])/.test(token)
+  const missing = missingModule(d)
+  if (missing) return missing === 'local'
   if ([2580, 2582, 2584, 2591, 2593, 2688].includes(d.code)) return false
   if (d.code === 2304 || d.code === 2503)
-    return !/^(NodeJS|Buffer|process|require|console|expect|describe|it|test)$/.test(token)
+    return !/^(NodeJS|Buffer|process|require|console|expect|describe|it|test)$/.test(
+      diagnosticToken(d),
+    )
   return true
 }
 
