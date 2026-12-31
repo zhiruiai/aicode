@@ -1,17 +1,18 @@
 import { resolve } from 'node:path'
 import type { Context } from 'cordis'
-import type { Message, ToolCall } from '../../contracts.ts'
-import { estimate, pageEnd, toolArgs } from '../../shared.ts'
+import type { Message, ToolCall, ToolContext } from '../../contracts.ts'
+import { clip, estimate, pageEnd, toolArgs } from '../../shared.ts'
 import { outputReference } from '../context.ts'
 import {
   checkedWrites,
+  confirmGroup,
   confirmVersion,
   replayCalls,
   replayGroups,
   savedWrites,
   submittedReplies,
 } from '../context-reads.ts'
-import { maxToolOutput, type Outcome } from '../tools.ts'
+import { pagedRead, maxToolOutput, type Outcome } from '../tools.ts'
 import { identity, type Snapshot } from './files.ts'
 import { numberedLines } from './scan.ts'
 
@@ -106,6 +107,7 @@ function visible(
 // carries it in the arguments. Bind the actual successful transaction once:
 // providers can reuse IDs and even publish the same content more than once.
 export function visibleVersions(ctx: Context, root: string) {
+  const groups = new WeakMap<Outcome, { proofs: Evidence[]; content: string }>()
   // null retains only the stale verdict, without the old file or message window.
   const tasks = new WeakMap<AbortSignal, { versions: Map<string, Evidence | null>; reads: Reads }>()
   function state(signal: AbortSignal) {
@@ -123,6 +125,30 @@ export function visibleVersions(ctx: Context, root: string) {
     for (const path of paths) invalidate(signal, resolve(root, path))
   })
   ctx.on('tool/end', (call, result, signal) => {
+    const group = groups.get(result)
+    if (
+      group &&
+      signal &&
+      call.name === 'search' &&
+      result.ok &&
+      result.access === 'read' &&
+      !result.transformed &&
+      group.content === result.content
+    ) {
+      const source = capture(call)
+      const { versions } = state(signal)
+      for (const proof of group.proofs) {
+        const previous = versions.get(key(proof.file))
+        if (
+          previous?.initial &&
+          previous.identity === proof.identity &&
+          previous.version === proof.version
+        )
+          continue
+        versions.set(key(proof.file), { ...proof, source, output: result.content })
+      }
+      return
+    }
     const pending = signal && tasks.get(signal)
     if (
       !pending?.versions.size ||
@@ -157,6 +183,7 @@ export function visibleVersions(ctx: Context, root: string) {
     }
     evidence.source = capture(call)
     if (call.name === 'read') {
+      publications.set(result, { call, evidence })
       pending.reads.set(call, { source: evidence.source, output: evidence.output })
       confirmVersion(result, file, evidence.version)
     } else if (call.name === 'write' && evidence.submitted) {
@@ -247,6 +274,44 @@ export function visibleVersions(ctx: Context, root: string) {
     tasks.delete(signal)
   })
   return {
+    // A search excerpt is never a read. Bind only complete, unmodified native reads
+    // to the exact combined receipt. Don't publish reusable hashes in a partial view.
+    sources(
+      context: ToolContext,
+      results: Outcome[],
+      paths: string[],
+      matches: ReadonlyMap<string, string>,
+    ) {
+      const proofs: Evidence[] = []
+      const bodies: string[] = []
+      for (const [i, result] of results.entries()) {
+        const proof = publications.get(result)?.evidence
+        const path = paths[i]!
+        if (
+          !proof ||
+          proof.file !== resolve(root, path) ||
+          !result.ok ||
+          result.access !== 'read' ||
+          result.transformed ||
+          result.content !== proof.output ||
+          matches.get(path) !== proof.identity + ':' + proof.version
+        )
+          return
+        proofs.push(proof)
+        bodies.push(path + ' (full)\n' + proof.output.slice(proof.output.indexOf('\n') + 1))
+      }
+      const content = bodies.join('\n')
+      if (results.length !== paths.length || content.length > 8192) return
+      return pagedRead(
+        context,
+        (cap) =>
+          content.length <= cap ? content : clip('Matches only:\n' + paths.join('\n'), cap),
+        (result) => {
+          confirmGroup(result, results, paths)
+          groups.set(result, { proofs, content })
+        },
+      )
+    },
     prime(signal: AbortSignal, file: string, revision: Snapshot, output: string) {
       const versions = state(signal).versions
       const evidence: Evidence = {

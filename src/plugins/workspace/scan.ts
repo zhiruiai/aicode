@@ -3,7 +3,7 @@ import { basename, join, posix, relative, sep } from 'node:path'
 import type { ToolContext } from '../../contracts.ts'
 import { clip } from '../../shared.ts'
 import { maxToolOutput, pagedRead } from '../tools.ts'
-import { blocked, readText, resolvePath } from './files.ts'
+import { blocked, identity, readText, resolvePath, revisionOf } from './files.ts'
 import type { Scan } from './schema.ts'
 
 // Avoid a full split for dense files. Only requested lines survive this pass.
@@ -145,6 +145,7 @@ export async function scan(
   signal: AbortSignal,
   options: Scan,
   report?: (count: number, truncated: boolean) => void,
+  matches?: Map<string, string>,
 ) {
   const { path = '.', limit = 80, glob, query } = options
   const start = await resolvePath(root, path, signal)
@@ -155,6 +156,7 @@ export async function scan(
   const budget = { remaining: 32 * 1024 * 1024 }
   const rows: string[] = []
   const batch: string[] = []
+  let remaining = 8192
   let truncated = false
   let skipped = 0
 
@@ -162,15 +164,18 @@ export async function scan(
   async function inspect(file: string) {
     const name = relative(root, file).split(sep).join('/')
     if (!query) return [name]
-    let content: string
+    let text
     try {
-      content = (await readText(file, signal, budget)).content
+      text = await readText(file, signal, budget)
     } catch {
       signal.throwIfAborted()
       skipped++
       return []
     }
-    return numberedLines(content, limit + 1, 1, options, name + ':').rows
+    const hits = numberedLines(text.content, limit + 1, 1, options, name + ':').rows
+    if (hits.length && matches && matches.size <= 8 && (remaining -= text.stat.size) >= 0)
+      matches.set(name, identity(text.stat) + ':' + revisionOf(text).version)
+    return hits
   }
 
   async function flush() {
@@ -196,6 +201,7 @@ export async function scan(
   }
   if (batch.length) await flush()
   const result = rows.slice(0, limit)
+  if (truncated || skipped || remaining < 0) matches?.clear()
   report?.(result.length, truncated)
   if (truncated) result.push('[truncated; narrow path or query]')
   if (skipped) result.push(`[skipped ${skipped} files]`)

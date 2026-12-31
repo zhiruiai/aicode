@@ -65,6 +65,7 @@ export async function pageDiagnostics(
     pending: false,
     checked: false,
     standalone: undefined,
+    review: undefined,
   }
   try {
     const page = await inspectPage(root, path, signal)
@@ -94,6 +95,10 @@ export async function pageDiagnostics(
       pending: missing.length > 0,
       checked: !issues.length,
       standalone: page.standalone ? content : undefined,
+      review:
+        page.standalone && scripts.length && /<(?:svg|canvas)\b/i.test(content)
+          ? 'Static checks cannot verify drawings. Review the saved code for scale at the limits, label overlap in changed states and phone readability. Fix concrete issues before finishing.'
+          : undefined,
     }
   } catch {
     signal.throwIfAborted()

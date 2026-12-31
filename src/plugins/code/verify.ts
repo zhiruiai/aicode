@@ -360,7 +360,7 @@ export function verifyEdits(
             count === 0 ? ['list', 'search', 'read', 'edit', 'rename', 'checkpoint'] : undefined,
           text:
             count === 0
-              ? '\nEmpty workspace. For a standalone page, open with one design choice and write once with final when ready. Give the main visual depth and material detail. Draw values to scale, including zero. Keep labels above graphics through state changes. Distinguish selection, focus and disabled states. At 320px keep controls in reach and numbers legible.'
+              ? '\nEmpty workspace. For a new interface, lead with one concrete design choice and build around the working object. Give it authentic materials, dimensional lighting and precise markings. Align the controls and readouts with what they affect. Compose for phone and desktop separately. Reserve space for changing values, show why actions are unavailable and keep keyboard focus visible.'
               : `\nInitial workspace: ${count} visible file${count === 1 ? '' : 's'} total.`,
         })
     }
@@ -508,7 +508,7 @@ export function verifyEdits(
     const lastWrite = entries?.size && results.findLast((r) => r.ok && r.access === 'write')
     if (entries && lastWrite && ctx.tools.has('read')) {
       for (const [path, previous] of entries) {
-        const { text, pending, checked, standalone } = await pageDiagnostics(
+        const { text, pending, checked, standalone, review } = await pageDiagnostics(
           workspace,
           path,
           signal,
@@ -522,7 +522,8 @@ export function verifyEdits(
             standalone && draft?.before === before && draft.source === standalone
               ? draft.answer
               : undefined
-          checkedWrites.set(target, { before, content: target.content, answer })
+          if (review && empty.has(signal)) target.content += '\n' + review
+          else checkedWrites.set(target, { before, content: target.content, answer })
         }
         if (pending) entries.set(path, text)
         else entries.delete(path)

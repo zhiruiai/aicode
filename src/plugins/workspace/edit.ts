@@ -3,7 +3,13 @@ import type { Replacement } from './approval.ts'
 import type { Snapshot } from './files.ts'
 import { path } from './schema.ts'
 
-const hunk = z.strictObject({ old: z.string().min(1), new: z.string() })
+const hunk = z.strictObject({
+  old: z
+    .string()
+    .min(1)
+    .describe('Unique original text. Include surrounding syntax for repeated names.'),
+  new: z.string(),
+})
 
 // Like Pi's prepareEditArguments, unwrap a serialized list or a singleton
 // before validation. Never guess missing fields or relax the item schema.
@@ -26,9 +32,7 @@ export const edit = z
     whole: z
       .boolean()
       .optional()
-      .describe(
-        'Replace a complete file in new. Omit old. Requires read, attachment or version. Search snippets do not count.',
-      ),
+      .describe('Complete new text, omit old. Requires attachment, full read or version.'),
     ...hunk.partial().shape,
     edits: editList(hunk).optional(),
     version: z.string().optional(),

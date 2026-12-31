@@ -139,10 +139,23 @@ export function workspaceTools(
     }),
     defineTool({
       name: 'search',
-      description: 'Literal line search. Limit counts matches.',
+      description:
+        'Literal matches. For refactors use read:true (direct tool) to read short matching files together. Broad searches return lines.',
       access: 'read',
-      schema: search,
-      run: (args, { signal }) => scan(base, signal, args),
+      schema: search.extend({ read: z.boolean().optional() }),
+      async run(args, context) {
+        const { signal } = context
+        if (!args.read || !versions || !ctx?.tools.has('read')) return scan(base, signal, args)
+        const matches = new Map<string, string>()
+        const hits = await scan(base, signal, args, undefined, matches)
+        if (!matches.size || matches.size > 8) return hits
+        const paths = [...matches.keys()].sort()
+        const reads = await ctx.tools.reads(context).batch(
+          paths.map((path) => ({ name: 'read', args: JSON.stringify({ path, limit: 80 }) })),
+          signal,
+        )
+        return versions.sources(context, reads, paths, matches) ?? hits
+      },
     }),
     defineTool({
       name: 'read',
@@ -168,7 +181,7 @@ export function workspaceTools(
     defineTool({
       name: 'edit',
       description:
-        'For search hits, use disjoint {old,new} edits. Each old must be unique in the original. Include import braces or call arguments.',
+        'For short complete files use whole:true and new. For snippets, match unique original lines in {old,new}. Merge nearby changes.',
       access: 'write',
       schema: checkCode ? checkedEdit : edit,
       async run(args, { signal }) {

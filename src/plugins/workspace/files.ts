@@ -95,7 +95,10 @@ export async function readText(
 }
 
 export async function snapshot(file: string, signal: AbortSignal, maximum?: number) {
-  const text = await readText(file, signal, undefined, maximum)
+  return revisionOf(await readText(file, signal, undefined, maximum))
+}
+
+export function revisionOf(text: Awaited<ReturnType<typeof readText>>) {
   const hash = digest(text.content)
   return { ...text, hash, version: shortVersion(hash) }
 }

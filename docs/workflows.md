@@ -14,6 +14,8 @@
 
 `search` 默认逐行查找区分大小写的字面量。例如 `{"path":"src","glob":"*.ts","query":"subtotal","ignoreCase":true,"context":2}` 也会找到 `subTotal`，并显示前后各两行。可选的 `context` 范围为 0 到 3 行，重叠部分只显示一次。行号后的 `:` 表示命中，`-` 表示相邻行。`limit` 只计算命中行。
 
+跨文件重构时，可直接调用 `search` 并传入 `{"query":"subtotal","read":true}`。命中不超过 8 个短文件时，工具会按各文件的读取权限尝试带回全文，每份最多 80 行，合并结果最多 8192 字符。搜索不完整、文件已变化或超限时，按返回的片段或路径继续用 `read` 核实。只有实际可见的完整原文才能作为省略版本号的整文件编辑依据。写入时仍会逐文件检查权限和版本。
+
 ```powershell
 node dist/cli.js --root D:\project --code --team --session issue-17 "定位计价异常，分别让两个子任务检查实现和测试，并列出证据"
 node dist/cli.js --root D:\project --code --session issue-17 --write --snapshots --verify "npm test" "按调查结果修复，补回归测试"
@@ -76,6 +78,8 @@ node dist/cli.js --root D:\project --history
 ```sh
 node dist/cli.js --root ./site --skills ./docs/skills/frontend --check-code --write --snapshots "使用 frontend 技能改善首页的布局和键盘交互"
 ```
+
+在空工作区启用 `--check-code` 创建带脚本和 SVG 或 Canvas 的独立页面时，静态检查通过后，模型有机会复核图形比例、交互后的标注遮挡与手机可读性。这一步只检查源码，不会执行页面脚本。
 
 要检查真实渲染，可在可信的静态项目中选择[浏览器验证器](https://github.com/zhiruiai/aicode/tree/main/extensions/preview)，通过 `--verify` 将页面异常和横向溢出反馈给模型。此操作会运行页面脚本。默认只检查首屏。按实际元素 ID 加上 `msedge --click mainBtn=time +1501000=time=00:00 mainBtn=time` 可检查启动和重启时计时文字是否变化，并确认 25 分钟后时间归零。若还有独立状态提示，可用 `+1501000=state=已完成` 检查文案。
 
