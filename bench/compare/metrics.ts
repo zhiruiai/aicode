@@ -43,6 +43,7 @@ export function metrics(
 ) {
   const tools: Record<string, number> = {}
   const reads = new Set<string>()
+  const saved = new Set<string>()
   const checks = {
     cachedProbes: 0,
     passedProbes: 0,
@@ -60,6 +61,7 @@ export function metrics(
   let toolCalls = 0
   let toolErrors = 0
   let repeatReads = 0
+  let readsOfSavedVersion = 0
   const focused = new Set<string>()
   let initial: readonly ContextSource[] | undefined
   let promptLength = Infinity
@@ -168,11 +170,19 @@ export function metrics(
           if (name === 'edit' || name === 'write' || name === 'rename')
             firstMutationOk ??= result.ok
           if (!result.ok) toolErrors++
-          else if (result.access === 'write') wrote = true
-          else if (call?.name === 'read') {
+          else if (result.access === 'write') {
+            wrote = true
+            // A first read after a write is invisible to the repeated-range counter.
+            if (call?.name === 'write' || call?.name === 'edit') {
+              const path = toolArgs(call)?.path
+              const version = / · version ([a-f0-9]{16})(?:\n|$)/.exec(result.content)
+              if (typeof path === 'string' && version) saved.add(revision(path, version[1]!))
+            }
+          } else if (call?.name === 'read') {
             const key = readKey(call, result.content)
             if (!key) continue
             if (!wrote && key.hasLines && focused.has(key.file)) focusReadsBeforeWrite++
+            if (key.hasLines && saved.has(key.file)) readsOfSavedVersion++
             if (reads.has(key.range)) repeatReads++
             reads.add(key.range)
           }
@@ -201,6 +211,7 @@ export function metrics(
         firstMutationOk,
         tools,
         repeatReads,
+        readsOfSavedVersion,
         ...(trackMap && { repoMapSent }),
         focusedFiles: focused.size,
         focusReadsBeforeWrite,

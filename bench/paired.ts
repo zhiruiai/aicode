@@ -289,6 +289,7 @@ const attempt = z.object({
   firstEditRequest: z.int().min(1).max(limit).nullish(),
   focusedFiles: count.max(4).optional(),
   focusReadsBeforeWrite: count.optional(),
+  readsOfSavedVersion: count.optional(),
   repoMapSent: z.boolean().optional(),
   changed: count.optional(),
   task: z.string().min(1),
@@ -357,6 +358,10 @@ function totals(rows: Attempt[]) {
         firstActivityMs: first.reduce((sum, ms) => sum + ms, 0),
       }),
     ...attachments,
+    ...(rows.length > 0 &&
+      rows.every((r) => r.readsOfSavedVersion !== undefined) && {
+        readsOfSavedVersion: rows.reduce((n, r) => n + r.readsOfSavedVersion!, 0),
+      }),
     ...(rows.length > 0 &&
       replies.length === rows.length && {
         finalReplies: {

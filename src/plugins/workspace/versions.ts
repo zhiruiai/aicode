@@ -164,11 +164,7 @@ export function visibleVersions(ctx: Context, root: string) {
         // Only the original call proves visibility of the full file. An abbreviated
         // replay can still use the returned version, never an implicit whole edit.
         const { source, output, submitted } = evidence
-        const tail = Math.min(4096, Math.floor(submitted.length / 2))
-        const start = pageEnd(submitted, 0, submitted.length - tail)
-        const content = `[Saved ${bytes} bytes, prefix omitted]\n${submitted.slice(start)}`
         const path = args.path
-        const compact = JSON.stringify({ path, content })
         replayCalls.set(result, (c, budget) => {
           const checked = checkedWrites.get(result)
           const verified = checked?.before === output && checked.content === result.content
@@ -181,7 +177,13 @@ export function visibleVersions(ctx: Context, root: string) {
             (!verified && result.content !== output)
           )
             return c
-          const replay = estimate(c) > budget ? { ...c, arguments: compact } : c
+          let replay = c
+          if (estimate(c) > budget) {
+            const tail = Math.min(4096, Math.floor(submitted.length / 2))
+            const start = pageEnd(submitted, 0, submitted.length - tail)
+            const content = `[Saved ${bytes} bytes, prefix omitted]\n${submitted.slice(start)}`
+            replay = { ...c, arguments: JSON.stringify({ path, content }) }
+          }
           if (verified)
             savedWrites.set(replay, { path, raw: replay.arguments, receipt: result.content })
           return replay
