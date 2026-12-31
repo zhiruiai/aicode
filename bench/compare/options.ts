@@ -14,6 +14,7 @@ export interface ReferenceOptions {
   /** Also permit creation at the explicitly listed fixture paths. */
   allowCreate?: boolean
   repoMap?: boolean
+  sharedFocus?: boolean
   /** Empty isolated project. Collect an SVG created at the root instead of modifying fixtures. */
   svg?: boolean
 }

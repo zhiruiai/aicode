@@ -84,7 +84,7 @@ export async function execute(
     steps: opts.maxRequests ?? limit,
     maxOutput,
     checkCode: !opts.svg,
-    focus: pluginFocus ? undefined : focus,
+    focus: pluginFocus ? undefined : agent === 'focus' && opts.sharedFocus ? 'shared' : focus,
     plugins,
     ...(map && { repoMap: true }),
     async approveFile(change) {
@@ -159,6 +159,7 @@ export async function trial(
   options: {
     observePiFirstEdit?: boolean
     pluginFocus?: boolean
+    sharedFocus?: boolean
     /** Local review only. Keep submitted source out of trial records. */
     onSubmission?: (sample: { first?: Task['files']; final: Task['files'] }) => void | Promise<void>
   } = {},
@@ -194,6 +195,7 @@ export async function trial(
     home,
     paths,
     repoMap: task.repoMap,
+    sharedFocus: options.sharedFocus,
     prompt:
       task.prompt + ' Edit only existing files. TypeScript strict mode. No external dependencies.',
     model: target.model,

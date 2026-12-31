@@ -3,7 +3,13 @@ import type { Context } from 'cordis'
 import type { Message, ToolCall } from '../../contracts.ts'
 import { estimate, pageEnd, toolArgs } from '../../shared.ts'
 import { outputReference } from '../context.ts'
-import { checkedWrites, confirmVersion, replayCalls, replayGroups } from '../context-reads.ts'
+import {
+  checkedWrites,
+  confirmVersion,
+  replayCalls,
+  replayGroups,
+  savedWrites,
+} from '../context-reads.ts'
 import { maxToolOutput, type Outcome } from '../tools.ts'
 import { identity, type Snapshot } from './files.ts'
 import { numberedLines } from './scan.ts'
@@ -161,19 +167,24 @@ export function visibleVersions(ctx: Context, root: string) {
         const tail = Math.min(4096, Math.floor(submitted.length / 2))
         const start = pageEnd(submitted, 0, submitted.length - tail)
         const content = `[Saved ${bytes} bytes, prefix omitted]\n${submitted.slice(start)}`
-        const compact = JSON.stringify({ path: args.path, content })
+        const path = args.path
+        const compact = JSON.stringify({ path, content })
         replayCalls.set(result, (c, budget) => {
           const checked = checkedWrites.get(result)
-          return budget !== undefined &&
-            source.matches(c) &&
-            estimate(c) > budget &&
-            !result.transformed &&
-            ctx.tools.has('read') &&
-            !ctx.bail('agent/block', signal) &&
-            (result.content === output ||
-              (checked?.before === output && checked.content === result.content))
-            ? { ...c, arguments: compact }
-            : c
+          const verified = checked?.before === output && checked.content === result.content
+          if (
+            budget === undefined ||
+            !source.matches(c) ||
+            result.transformed ||
+            !ctx.tools.has('read') ||
+            ctx.bail('agent/block', signal) ||
+            (!verified && result.content !== output)
+          )
+            return c
+          const replay = estimate(c) > budget ? { ...c, arguments: compact } : c
+          if (verified)
+            savedWrites.set(replay, { path, raw: replay.arguments, receipt: result.content })
+          return replay
         })
       }
     } else if (

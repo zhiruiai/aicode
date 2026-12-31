@@ -94,7 +94,7 @@ export function workspaceTools(
   journal?: Journal,
   approve?: FileApproval,
   ctx?: Context,
-  focus?: boolean,
+  focus?: boolean | 'shared',
   checkCode?: boolean,
 ): Tool[] {
   const base = realpathSync.native(root)
@@ -180,7 +180,7 @@ export function workspaceTools(
   const editor = tools.find((tool) => tool.name === 'edit')
   if (editor) editors.set(editor.parameters, checkCode ? checkedEdit : edit)
   if (ctx && versions) {
-    if (focus) focusFiles(ctx, base, versions)
+    if (focus) focusFiles(ctx, base, versions, focus === 'shared')
     // An explicit host setting wins. Otherwise bind preloading to the requesting plugin's lifetime.
     ctx.provide('workspaceFocus', (owner: Context) => {
       if (focus === undefined) focusFiles(owner, base, versions)

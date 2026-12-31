@@ -185,7 +185,7 @@ async function main() {
     contracts: v.contract,
     code: v.code,
     checkCode: v['check-code'],
-    focus: v.focus,
+    focus: v['focus-shared'] ? 'shared' : v.focus,
     repoMap: v['repo-map'],
     testFirst: v['test-first'],
     tasks: v.tasks,

@@ -113,6 +113,7 @@ node dist/cli.js --root D:\project --json --budget 60000 --steps 12 "检查未�
 | `--check-code` | 检查 TS/JS 新增错误和[静态页面](docs/workflows.md#前端页面)的内联脚本、样式表与入口引用。可选[真实浏览器验证](https://github.com/zhiruiai/aicode/tree/main/extensions/preview) |
 | `--repo-map` | 可选。未点名源码文件时，首轮附带 TS/JS 文件路径、符号和依赖摘要。包含 `--code`，不授予写入权限。见[仓库地图](docs/workflows.md#仓库地图) |
 | `--focus` | 可选。在首轮向模型附加点名的最多四份小型 JS/TS、HTML、CSS/SCSS、Vue 或 Svelte 文件。使用前确认允许发送文件内容，见[范围和限制](docs/workflows.md#聚焦指定文件) |
+| `--focus-shared` | 可选。点名文件按顺序共用 8 KiB，单份也能占用整个额度。适合一个较长的实现文件和几个较短的调用方。 |
 | `--rsi FILE`、`--no-rsi` | [RSI 插件](docs/rsi.md)默认关闭。只在当前进程应用已审阅的 JSON 策略，关闭时忽略 `AICODE_RSI_CONFIG`。不会自动训练或调用评测网关 |
 | `--test-first` | 内置工具改动 TS/JS 前要求模型先提出具名的类型用例，改后自动复查。包含 `--check-code`。适合 TypeScript 公开接口任务，仍需单独授权写入 |
 | `--contract FILE` | 指定只读的公开 `.ts` 类型验收文件，可重复传入。已有的验收错误也会阻止成功结束。包含 `--check-code` 的能力 |

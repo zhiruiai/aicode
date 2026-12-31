@@ -42,6 +42,7 @@ export const help = `aicode [options] [task]    Omit task for interactive use or
   --check-code        Enable --code and check TS/JS edits and static HTML pages
   --repo-map          Send ranked TS/JS declarations once for tasks without named files (includes --code)
   --focus             Send up to four named JS/TS, HTML, CSS/SCSS, Vue or Svelte files as context
+  --focus-shared      Like --focus, allowing a named file to use the full 8 KiB total
   --rsi FILE          Load a reviewed RSI policy JSON for this process (no training)
   --no-rsi            Ignore AICODE_RSI_CONFIG (absolute JSON path)
   --root DIR          Workspace (current directory by default)
@@ -154,6 +155,7 @@ export function parse() {
       revision: value,
       'check-code': flag,
       focus: flag,
+      'focus-shared': flag,
       rsi: value,
       'no-rsi': flag,
       'repo-map': flag,

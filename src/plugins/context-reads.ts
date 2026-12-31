@@ -1,3 +1,4 @@
+import { posix } from 'node:path'
 import type { Message, ToolCall } from '../contracts.ts'
 import { toolArgs } from '../shared.ts'
 import { inlineChecks, type Outcome } from './tools.ts'
@@ -9,6 +10,7 @@ export const transientReads = new WeakMap<Outcome, { content: string; verified: 
 export const checkedWrites = new WeakMap<Outcome, { before: string; content: string }>()
 // Only the tool that verified the receipt can shorten its model-facing call.
 export const replayCalls = new WeakMap<Outcome, (call: ToolCall, budget?: number) => ToolCall>()
+export const savedWrites = new WeakMap<ToolCall, { path: string; raw: string; receipt: string }>()
 // A projected call can certify its individual edits only against this exact group receipt.
 export const replayGroups = new WeakMap<ToolCall, (receipt: Outcome, parts: Outcome[]) => void>()
 
@@ -43,8 +45,9 @@ export function checkReferences(messages: readonly Message[]) {
 
 // Trust workspace receipts, never a tool name or text pattern.
 const confirmed = new WeakMap<Outcome, Read>()
-const groups = new WeakMap<Outcome, { content: string; paths: string[] }>()
-const sources = new WeakMap<Message, readonly string[]>()
+type Source = { content: string; paths: string[] }
+const groups = new WeakMap<Outcome, Source>()
+const sources = new WeakMap<Message, Source>()
 
 export function confirmGroup(result: Outcome, results: Outcome[], paths: string[]) {
   if (
@@ -82,7 +85,7 @@ export function retainedReads(results: readonly Outcome[], messages: readonly Me
     if (!result.ok || message?.role !== 'tool' || message.content !== result.content) continue
     if (!read) {
       const group = groups.get(result)
-      if (group?.content === message.content) sources.set(message, group.paths)
+      if (group?.content === message.content) sources.set(message, group)
       continue
     }
     const edit = read.edit
@@ -93,7 +96,7 @@ export function retainedReads(results: readonly Outcome[], messages: readonly Me
     if (!edit && assistant.role === 'assistant') {
       const call = assistant.calls[index]
       const path = call?.name === 'read' && toolArgs(call)?.path
-      if (typeof path === 'string') sources.set(message, [path])
+      if (typeof path === 'string') sources.set(message, { content: output, paths: [path] })
     }
     reads.push({
       ...read,
@@ -121,35 +124,67 @@ interface Block {
   reads?: readonly Retained[]
 }
 
-// Only a silent batch of complete, unmodified workspace reads is disposable.
+// Match the workspace's relative spelling without conflating case or granting a version.
+const relative = (path: string) => posix.normalize(path.replaceAll('\\', '/'))
+
 // Exact edits carry both sides of the change. Whole rewrites still need the old rows.
-export function coveredReads(
-  block: Block,
-  edits: readonly ToolCall[],
-  results: readonly Outcome[],
-) {
-  const read = block.messages[0]
-  if (read?.role !== 'assistant' || read.content || read.reasoning || !read.calls.length)
-    return false
+export function supersededSources(edits: readonly ToolCall[], results: readonly Outcome[]) {
   const paths = new Map<string, boolean>()
   for (const [index, call] of edits.entries()) {
     const result = results[index]
-    if (!result?.ok || result.access !== 'write' || result.transformed) return false
+    if (!result?.ok || result.access !== 'write' || result.transformed) return
     const check = inlineChecks.get(result)
     if (
       check !== undefined &&
       (!check || check.transformed || !transientReads.get(check)?.verified)
     )
-      return false
+      return
     const args = toolArgs(call)
-    if (call.name !== 'edit' || typeof args?.path !== 'string') return false
-    // A whole rewrite of a different file does not invalidate a covered read.
+    if (call.name !== 'edit' || typeof args?.path !== 'string') return
+    const path = relative(args.path)
     const exact = !args.whole && (typeof args.old === 'string' || Array.isArray(args.edits))
-    paths.set(args.path, exact && !paths.has(args.path))
+    paths.set(path, exact && !paths.has(path))
   }
-  return read.calls.every((_, i) =>
-    sources.get(block.messages[i + 1]!)?.every((path) => paths.get(path)),
-  )
+  function covered(message: Message) {
+    const source = sources.get(message)
+    return (
+      source &&
+      source.content === message.content &&
+      source.paths.every((path) => paths.get(relative(path)))
+    )
+  }
+  return (messages: Message[], boundary: boolean) => {
+    const [reply, ...receipts] = messages
+    if (reply?.role !== 'assistant') return
+    if (boundary) {
+      // A checked, single-file creation stays visible until its first verified edit.
+      const call = reply.calls[0]
+      if (reply.calls.length !== 1 || call?.name !== 'write') return
+      const saved = savedWrites.get(call)
+      if (
+        !saved ||
+        saved.raw !== call.arguments ||
+        saved.receipt !== receipts[0]?.content ||
+        !paths.get(relative(saved.path))
+      )
+        return
+      const args = JSON.stringify({
+        path: saved.path,
+        content: '[Original content omitted after edit]',
+      })
+      messages[0] = { ...reply, calls: [{ ...call, arguments: args }] }
+      return 'trim'
+    }
+    if (!reply.content && !reply.reasoning && receipts.every(covered)) return 'drop'
+    // Surviving receipts reference this array. Earlier snapshots own their copies.
+    let trimmed = false
+    for (const [index, message] of receipts.entries()) {
+      if (message.content.length < minSharedOutput || !covered(message)) continue
+      messages[index + 1] = { ...message, content: '[Old source superseded by edit]' }
+      trimmed = true
+    }
+    return trimmed ? 'trim' : undefined
+  }
 }
 
 // An insertion or deletion can shift the entire unchanged tail. Compare

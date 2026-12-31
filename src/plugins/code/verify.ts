@@ -309,7 +309,7 @@ export function verifyEdits(
           transient: true,
           text:
             count === 0
-              ? '\nEmpty workspace. For a standalone page, write one self-contained file. Lead with the product, reflow at 320px, label controls and check each action through invalid input, correction and repeat use.'
+              ? '\nWorkspace scan found no visible files. No need to list again. For a standalone page, write one self-contained file. Use distinctive type and a crafted visual. At 320px keep key values legible and touch targets near results. Label inputs. Check errors, undo and repeat use.'
               : `\nInitial workspace: ${count} visible file${count === 1 ? '' : 's'} total.`,
         })
     }

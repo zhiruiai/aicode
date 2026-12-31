@@ -3,6 +3,7 @@ import { resolvePath, snapshot } from './files.ts'
 import type { visibleVersions } from './versions.ts'
 
 const maxAttachments = 4
+const maxBytes = 8192
 const named =
   /(?:^|[\s\x60'"(,，：、])(?:\.\/)?((?:[\w-]+\/)*[\w-][\w.-]*\.(?:[cm]?[tj]sx?|(html|s?css|vue|svelte)))(?=$|[\s\x60'",):;，。：、；？！]|[.?!](?:\s|$))/g
 
@@ -22,6 +23,7 @@ export function focusFiles(
   ctx: Context,
   root: string,
   versions: ReturnType<typeof visibleVersions>,
+  shared = false,
 ) {
   const pending = new WeakMap<AbortSignal, { paths: Set<string>; mask: (text: string) => string }>()
   ctx.on('agent/open', (signal, { prompt, mask, attachments }) => {
@@ -40,7 +42,8 @@ export function focusFiles(
       [...task.paths].slice(0, maxAttachments).map(async (path) => {
         try {
           const file = await resolvePath(root, path, signal)
-          return { path, file, revision: await snapshot(file, signal, 4096) }
+          const revision = await snapshot(file, signal, shared ? maxBytes : 4096)
+          return { path, file, revision }
         } catch {
           signal.throwIfAborted()
           return undefined
@@ -51,7 +54,7 @@ export function focusFiles(
       if (!source) continue
       const { path, file, revision } = source
       const output = path + ' · version ' + revision.version + '\n' + revision.content
-      if (bytes + revision.stat.size > 8192 || task.mask(output) !== output) continue
+      if (bytes + revision.stat.size > maxBytes || task.mask(output) !== output) continue
       initial.push({
         text: output,
         requestedFiles: task.paths.size,

@@ -13,11 +13,11 @@ export { estimate } from '../shared.ts'
 import { fitOutput, type Outcome } from './tools.ts'
 import {
   checkedWrites,
-  coveredReads,
   minSharedOutput,
   olderReads,
   replayCalls,
   retainedReads,
+  supersededSources,
   transientReads,
 } from './context-reads.ts'
 
@@ -372,7 +372,7 @@ export function contextWindow(capacity = 32000): Plugin {
           }
           type Block = Round & {
             facts: string[]
-            coversPrevious?: boolean
+            retire?: ReturnType<typeof supersededSources>
             checked?: boolean
             changed?: boolean
             attemptedChange?: boolean
@@ -458,19 +458,32 @@ export function contextWindow(capacity = 32000): Plugin {
               add({ ...correction, facts: [], correction: true })
             },
             snapshot(hints = [], finalAnswerOnly = false, budget) {
+              const last = rounds.at(-1)
+              const current = !!budget?.step && last?.step === budget.step - 1
+              const checked =
+                current && last.checked && budget.signal && !ctx.bail('agent/block', budget.signal)
               if (budget && rounds.length > 1) {
-                // Exact edits already show both sides. Keep the originals for
-                // repairs if checks failed or if further work is still likely.
-                const prior = rounds.at(-2)!
-                const last = rounds.at(-1)!
-                if (
-                  last.coversPrevious &&
-                  prior.step &&
-                  last.step === prior.step + 1 &&
-                  (finalAnswerOnly ||
-                    (last.checked && budget.signal && !ctx.bail('agent/block', budget.signal)))
-                )
-                  drop(rounds.length - 2)
+                if (current && last.retire && last.step && (finalAnswerOnly || checked)) {
+                  // Cross searches, never a write, steer or gap from a checkpoint.
+                  let step = last.step
+                  for (let i = rounds.length - 2; i >= 0; i--) {
+                    const block = rounds[i]!
+                    if (block.step !== --step || block.correction) break
+                    const boundary = !!block.attemptedChange
+                    if (boundary && !checked) break
+                    const action = last.retire(block.messages, boundary)
+                    if (action === 'drop') drop(i)
+                    if (action === 'trim') {
+                      const { tokens } = round(block.messages)
+                      used += tokens - block.tokens
+                      block.tokens = tokens
+                      block.reads = block.reads?.filter((r) => block.messages.includes(r.message))
+                      projected = undefined
+                    }
+                    if (boundary) break
+                  }
+                  delete last.retire
+                }
                 // Once two working sets have been billed, prefer recent evidence
                 // over replaying older exploration, including on the last request.
                 const target = limit / 8
@@ -585,7 +598,7 @@ export function contextWindow(capacity = 32000): Plugin {
                 if (files.some((s) => s.requestedFiles) && tools.some((t) => t.name === 'read'))
                   hint('\n[Harness: Reuse attached sources. Batch read only missing files.]')
                 const pressure = tokens >= limit * 0.8 || budget.remaining < tokens * 2
-                if (pressure || budget.steps <= 3) {
+                if (pressure || (budget.steps <= 3 && !checked)) {
                   const usage = pressure
                     ? `~${tokens}/${limit} context. ${budget.remaining} tokens. `
                     : ''
@@ -594,9 +607,7 @@ export function contextWindow(capacity = 32000): Plugin {
                   hint(`\n[Harness: ${usage}${turns}. If done, report results briefly.]`)
                 }
                 if (budget.signal && budget.step && tools.length) {
-                  const last = rounds.at(-1)
-                  const current = last?.step === budget.step - 1
-                  if (current && last.checked && !ctx.bail('agent/block', budget.signal))
+                  if (checked)
                     hint(
                       '\n[Harness: Save confirmed. If done, report results and check scope now.]',
                     )
@@ -693,17 +704,16 @@ export function contextWindow(capacity = 32000): Plugin {
               const sideEffects = outcomes.filter(
                 (r) => r.access === 'write' || r.access === 'exec',
               )
-              const prior = rounds.at(-1)
               const edit = next.messages[0]
               const last = outcomes.at(-1)
               add({
                 ...next,
                 step,
                 facts: facts(executed, outcomes),
-                coversPrevious:
-                  !!prior &&
-                  edit?.role === 'assistant' &&
-                  coveredReads(prior, replay ? executed.calls : edit.calls, outcomes),
+                retire:
+                  sideEffects.length && edit?.role === 'assistant'
+                    ? supersededSources(replay ? executed.calls : edit.calls, outcomes)
+                    : undefined,
                 checked:
                   !!last &&
                   checkedWrites.get(last)?.content === last.content &&
