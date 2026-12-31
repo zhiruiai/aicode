@@ -106,6 +106,7 @@ export function revisionOf(text: Awaited<ReturnType<typeof readText>>) {
 export const identity = (s: Stats) => [s.dev, s.ino, s.mtimeMs, s.mode].join(':')
 const shortVersion = (hash: string) => hash.slice(0, 16)
 const digest = (content: string) => createHash('sha256').update(content).digest('hex')
+export const contentVersion = (content: string) => shortVersion(digest(content))
 export type Snapshot = Awaited<ReturnType<typeof snapshot>>
 
 export interface Journal {

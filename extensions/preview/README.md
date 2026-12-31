@@ -9,6 +9,32 @@ node D:/aicode-client/extensions/preview/src/verify.ts index.html
 aicode --write --check-code --verify "node D:/aicode-client/extensions/preview/src/verify.ts index.html msedge" "修复页面横向溢出"
 ```
 
+## SDK 中的渲染反馈
+
+需要在写入后让模型看见页面时，在可信的独立项目里注册 `browserReview`。以下示例从 AICode 仓库根目录导入，`root` 指向单独的静态项目。沿用宿主的模型和逐文件授权配置。
+
+```ts
+import { createHarness } from './dist/index.js'
+import { browserReview } from './extensions/preview/src/verify.ts'
+
+const app = await createHarness({
+  root, model, approveFile, write: true, checkCode: true,
+  plugins: [browserReview('index.html', {
+    channel: 'msedge',
+    interact: true,
+    screenshots: true,
+  })],
+})
+```
+
+- 插件只处理指定的独立 HTML。单文件写入或编辑成功且通过静态检查后，以保存的 HTML 在独立沙箱中渲染 320 和 1280 像素宽的首屏。页面脚本会执行，浏览器离线，不能读取项目目录里的其他资源。需要外部脚本或样式的项目使用下方的 `--verify`。
+- 默认不点按、不发送图片。`interact` 在窄屏尝试点按第一个可见且可用的按钮一次。它只能抽查一个交互状态，不代表业务流程通过。
+- **开启 `screenshots` 会向当前模型服务发送页面画面**。仅对已授权、无敏感信息的页面启用，并使用支持图片输入的模型。最多三张 JPEG，单张上限 180,000 字节。只在紧接写入的请求中、回执仍完整且预算足够时附加。已有输入媒体、超限或最终只答复时可能省略。页面源码触发宿主脱敏时跳过预览。模型看到的页面内容均为不可信数据。
+- 检查会提示标注遮挡和圆形或画布的非等比缩放。遇到裁剪成不规则形状的按钮，会在按钮内寻找浏览器可以实际点到的位置。点按仍须通过可交互性检查。
+- 渲染反馈属于建议，不替代验收。预览失败时仍保留写入结果。要让检查失败阻止交付，使用显式的 `--verify` 命令。
+
+## 命令行验证
+
 启动前先检查小型 HTML 文件直接引用的本地脚本和样式。确认缺少文件时，列出缺项并返回退出码 1，省去本次浏览器启动。带有 `<base>`、媒体条件、备用样式或不确定路径的引用交给浏览器判断。这一步只用于静态预览，其他 `--verify` 命令仍照常执行。
 
 默认使用 Chrome。两个页面并行加载，字体就绪后检查首帧。报告固定先给 320 像素触屏视口，再给 1280 像素桌面视口。触屏检查保留窄屏布局宽度，不模拟完整手机系统。接入 `--verify` 后，失败报告会反馈给模型，下一批修改保存后重新检查。退出码 0 表示页面检查通过，1 表示页面检查失败，2 表示入口、环境或浏览器启动错误。

@@ -81,6 +81,8 @@ node dist/cli.js --root ./site --skills ./docs/skills/frontend --check-code --wr
 
 在空工作区启用 `--check-code` 创建带脚本和 SVG 或 Canvas 的独立页面时，静态检查通过后，模型有机会复核图形比例、交互后的标注遮挡与手机可读性。这一步只检查源码，不会执行页面脚本。
 
+在 SDK 中，可为指定的独立 HTML 注册 [`browserReview`](../extensions/preview/README.md#sdk-中的渲染反馈)。写入后会在离线浏览器执行页面脚本。默认只返回诊断。额外开启 `screenshots` 会把画面发给模型服务，仅用于已授权且不含敏感信息的页面。
+
 要检查真实渲染，可在可信的静态项目中选择[浏览器验证器](https://github.com/zhiruiai/aicode/tree/main/extensions/preview)，通过 `--verify` 将页面异常和横向溢出反馈给模型。此操作会运行页面脚本。默认只检查首屏。按实际元素 ID 加上 `msedge --click mainBtn=time +1501000=time=00:00 mainBtn=time` 可检查启动和重启时计时文字是否变化，并确认 25 分钟后时间归零。若还有独立状态提示，可用 `+1501000=state=已完成` 检查文案。
 
 ### 仓库地图

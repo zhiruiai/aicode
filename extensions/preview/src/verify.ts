@@ -1,6 +1,8 @@
 import { extname } from 'node:path'
-import type { Browser, CDPSession, Page } from 'playwright-core'
+import type { Browser, CDPSession, Locator, Page } from 'playwright-core'
+import type { ImageAttachment, Plugin } from '../../../dist/index.js'
 import { inspectPage } from '../../../dist/plugins/code/html.js'
+import { previewNotes } from '../../../dist/plugins/code/page.js'
 import { readBytes, resolvePath } from '../../../dist/plugins/workspace/files.js'
 
 const origin = 'https://aicode.invalid'
@@ -38,8 +40,12 @@ async function layout(listeners?: (target: EventTarget) => object) {
   let placeholderOnly = false
   let clippedPlaceholder = false
   let overlap = ''
+  let stretch = 1
   let sampled = 0
   let labels = 0
+  const captions: HTMLElement[] = []
+  let strokeSamples = 768
+  const point = (x: number, y: number) => `${Math.round(x)},${Math.round(y)}`
   const range = document.createRange()
   let measure: CanvasRenderingContext2D | null | undefined
   function sampleInput(
@@ -114,8 +120,7 @@ async function layout(listeners?: (target: EventTarget) => object) {
     const y = top + height / 2
     for (const x of [left + width * 0.15, left + width * 0.85]) {
       const hit = document.elementFromPoint(x, y)?.closest('button')
-      if (hit && hit !== button && hit.parentElement === button.parentElement)
-        return `${Math.round(x)},${Math.round(y)}`
+      if (hit && hit !== button && hit.parentElement === button.parentElement) return point(x, y)
     }
   }
   function sampleText(el: Element, style: CSSStyleDeclaration) {
@@ -207,6 +212,79 @@ async function layout(listeners?: (target: EventTarget) => object) {
             (display.endsWith('grid') ? ' and minmax(0,1fr) tracks' : '')
       }
     }
+    if (el instanceof SVGCircleElement || el instanceof HTMLCanvasElement) {
+      const box = el.getBoundingClientRect()
+      if (box.width >= 8 && box.height >= 8 && el.checkVisibility()) {
+        const shape = el instanceof HTMLCanvasElement ? el.width / el.height : 1
+        const ratio = box.width / box.height / shape
+        if (ratio > 0 && Number.isFinite(ratio)) stretch = Math.max(stretch, ratio, 1 / ratio)
+      }
+    }
+    if (
+      !overlap &&
+      captions.length < 48 &&
+      el instanceof HTMLElement &&
+      el.childNodes.length === 1 &&
+      el.firstChild instanceof Text &&
+      el.firstChild.length <= 48 &&
+      el.offsetParent &&
+      getComputedStyle(el.offsetParent).position === 'absolute' &&
+      el.checkVisibility({ visibilityProperty: true, opacityProperty: true })
+    ) {
+      captions.push(el)
+      // A positioned counter can cover one of the repeated marks it describes.
+      if (
+        getComputedStyle(el).position === 'absolute' &&
+        el.parentElement instanceof HTMLButtonElement
+      ) {
+        const { left, top, width, height } = el.getBoundingClientRect()
+        const x = left + width / 2
+        for (const y of [top + height * 0.15, top + height * 0.85]) {
+          const [face, under] = document.elementsFromPoint(x, y)
+          if (
+            face === el &&
+            under instanceof HTMLElement &&
+            !under.childNodes.length &&
+            under.offsetParent === el.offsetParent &&
+            under.parentElement!.childElementCount > 1 &&
+            getComputedStyle(under).position === 'absolute'
+          )
+            overlap = point(x, y)
+        }
+      }
+    }
+    // Hit testing ignores pointer-transparent line art. Sample actual strokes in
+    // drawing coordinates only where a later overlay crosses a sibling caption.
+    if (
+      !overlap &&
+      strokeSamples > 0 &&
+      captions.length &&
+      el instanceof SVGGeometryElement &&
+      el.ownerSVGElement &&
+      getComputedStyle(el.ownerSVGElement).position === 'absolute' &&
+      getComputedStyle(el).stroke !== 'none' &&
+      getComputedStyle(el).strokeOpacity !== '0' &&
+      el.checkVisibility({ visibilityProperty: true, opacityProperty: true })
+    ) {
+      const matrix = el.getScreenCTM()
+      if (!matrix || !(matrix.a * matrix.d - matrix.b * matrix.c)) continue
+      const inverse = matrix.inverse()
+      sample: for (const caption of captions) {
+        if (caption.offsetParent?.parentElement !== el.ownerSVGElement.parentElement) continue
+        range.selectNodeContents(caption)
+        const { left, top, width, height } = range.getBoundingClientRect()
+        for (const y of [top + height * 0.4, top + height * 0.6]) {
+          for (let i = 1; i < 20; i++) {
+            const x = left + (width * i) / 20
+            if (strokeSamples-- <= 0) break sample
+            if (el.isPointInStroke(new DOMPoint(x, y).matrixTransform(inverse))) {
+              overlap = point(x, y)
+              break sample
+            }
+          }
+        }
+      }
+    }
     if (!overlap && el instanceof SVGTextElement && labels++ < 32) {
       const { left, top, width, height } = el.getBoundingClientRect()
       const x = left + width / 2
@@ -219,7 +297,7 @@ async function layout(listeners?: (target: EventTarget) => object) {
           (stack[0] instanceof SVGGeometryElement || stack[0] instanceof SVGUseElement) &&
           stack.includes(el)
         )
-          covered = `${Math.round(x)},${Math.round(y)}`
+          covered = point(x, y)
       }
       if (visible) overlap = covered
     }
@@ -377,6 +455,7 @@ async function layout(listeners?: (target: EventTarget) => object) {
     shortHeading,
     placeholderOnly,
     clippedPlaceholder,
+    stretch,
     overlap,
   }
 }
@@ -443,14 +522,40 @@ function observeText({ output, expected }: Step) {
   }
 }
 
+// A clipped button can share its bounding box with every other segment.
+// Choose a point owned by this button; Playwright still checks actionability.
+async function activate(button: Locator, touch: boolean, timeout = 2000) {
+  await button.scrollIntoViewIfNeeded({ timeout })
+  const position = await button.evaluate(
+    (el) => {
+      if (getComputedStyle(el).clipPath === 'none') return
+      const box = el.getBoundingClientRect()
+      const hits = (x: number, y: number) =>
+        el.contains(document.elementFromPoint(box.left + x, box.top + y))
+      if (hits(box.width / 2, box.height / 2)) return
+      for (let i = 1; i < 10; i++) {
+        for (let j = 1; j < 10; j++) {
+          const x = (box.width * i) / 10,
+            y = (box.height * j) / 10
+          if (hits(x, y) && hits(x - 2, y - 2) && hits(x + 2, y + 2))
+            return { x: x - el.clientLeft, y: y - el.clientTop }
+        }
+      }
+    },
+    undefined,
+    { timeout },
+  )
+  if (touch) await button.tap({ timeout, position })
+  else await button.click({ timeout, position })
+}
+
 async function press(page: Page, id: string, touch: boolean) {
   const button = page.locator(
     `:is(button,input[type=button],input[type=submit],[role=button])[id="${id}"]`,
   )
   // Playwright call logs can include DOM excerpts and form values.
   try {
-    if (touch) await button.tap({ timeout: 2000 })
-    else await button.click({ timeout: 2000 })
+    await activate(button, touch)
   } catch (error) {
     throw Error(
       error instanceof Error && error.name === 'TimeoutError'
@@ -495,16 +600,30 @@ async function interact(page: Page, session: CDPSession, step: Step, touch: bool
   }
 }
 
-async function check(browser: Browser, url: string, width: number, clicks: Step[]) {
+interface Sample {
+  html: string
+  screenshots?: boolean
+  interact?: boolean
+}
+
+async function check(
+  browser: Browser,
+  url: string,
+  width: number,
+  clicks: Step[],
+  sample?: Sample,
+) {
   const context = await browser.newContext({
     viewport: { width, height: 800 },
     hasTouch: width === 320,
     serviceWorkers: 'block',
     acceptDownloads: false,
+    offline: !!sample,
   })
   const errors = new Set<string>()
   const colors = new Set<string>()
   const advice = new Set<string>()
+  const images: { state: string; image: ImageAttachment }[] = []
   const buttons = new Map<string, boolean>()
   let phase = ''
   const sources = new Map<string, string>()
@@ -525,6 +644,19 @@ async function check(browser: Browser, url: string, width: number, clicks: Step[
       try {
         if (++requests > 128) throw Error('Request limit exceeded')
         if (target.origin !== origin || request.method() !== 'GET') throw Error('Blocked request')
+        if (sample) {
+          if (requests !== 1 || request.url() !== url) throw Error('Standalone document only')
+          await route.fulfill({
+            body: sample.html,
+            contentType: 'text/html; charset=utf-8',
+            headers: {
+              'Content-Security-Policy':
+                "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; form-action 'none'; base-uri 'none'",
+              'X-DNS-Prefetch-Control': 'off',
+            },
+          })
+          return
+        }
         path = decodeURIComponent(path)
         const contentType = types[extname(path).toLowerCase()]
         if (!contentType) throw Error('Unsupported resource')
@@ -550,7 +682,18 @@ async function check(browser: Browser, url: string, width: number, clicks: Step[
       }
     })
     const page = await context.newPage()
-    page.on('pageerror', (error) => report(pageError(error, sources)))
+    // Playwright's worker blocker probes an unavailable getter in opaque origins.
+    let workerProbe = !!sample
+    page.on('pageerror', (error) => {
+      if (
+        workerProbe &&
+        error.name === 'SecurityError' &&
+        error.message ===
+          "Failed to read the 'serviceWorker' property from 'Navigator': Service worker is disabled because the context is sandboxed and lacks the 'allow-same-origin' flag."
+      ) {
+        workerProbe = false
+      } else report(pageError(error, sources))
+    })
     page.on('console', (msg) => {
       if (msg.type() !== 'error') return
       const text = msg.text()
@@ -568,7 +711,7 @@ async function check(browser: Browser, url: string, width: number, clicks: Step[
       if (path) report(`${path.slice(-128)}:${e.lineNumber + 1}:${e.columnNumber + 1}`)
     })
     await session.send('Runtime.enable')
-    if (clicks.length) {
+    if (clicks.length || sample) {
       // Unlike URL comparisons this catches reloads and permits same-document hash changes.
       await session.send('Page.enable')
       let initial = true
@@ -579,8 +722,20 @@ async function check(browser: Browser, url: string, width: number, clicks: Step[
       })
     }
     await page.goto(url, { timeout: 8000 })
-    for (let step = 0; step <= clicks.length; step++) {
-      if (step) {
+    const tap = sample?.interact && width === 320
+    for (let step = 0; step <= (tap ? 1 : clicks.length); step++) {
+      if (step && tap) {
+        if (errors.size) break
+        const button = page.locator('button:visible:enabled').first()
+        if (
+          !(await activate(button, true, 1000).then(
+            () => true,
+            () => false,
+          ))
+        )
+          break
+        phase = 'After tap · '
+      } else if (step) {
         if (errors.size) break
         const current = clicks[step - 1]!
         const { action, output } = current
@@ -610,20 +765,46 @@ async function check(browser: Browser, url: string, width: number, clicks: Step[
       if (result.value.placeholderOnly === true) advice.add('AICODE_LABEL')
       if (result.value.clippedPlaceholder === true) advice.add('AICODE_PLACEHOLDER')
       const { overlap } = result.value
+      const { stretch } = result.value
+      if (typeof stretch === 'number' && stretch >= 1.5 && stretch < 100)
+        advice.add('AICODE_STRETCH ' + stretch.toFixed(1))
       if (typeof overlap === 'string' && /^\d{1,4},\d{1,4}$/.test(overlap))
         advice.add('AICODE_OVERLAP ' + overlap)
       if (Array.isArray(result.value.colors))
         for (const pair of result.value.colors.slice(0, 32)) colors.add(pair)
+      if (sample?.screenshots && !errors.size && page.url().split('#')[0] === url) {
+        const jpeg = await page.screenshot({
+          type: 'jpeg',
+          quality: 70,
+          animations: 'disabled',
+          timeout: 3000,
+        })
+        if (jpeg.length <= 180000)
+          images.push({
+            state: width + (step ? 'px after tap' : 'px initial'),
+            image: { mimeType: 'image/jpeg', data: jpeg.toString('base64') },
+          })
+      }
     }
   } catch (error) {
     report(error instanceof Error ? error.message : 'Preview failed')
   } finally {
     await context.close()
   }
-  if (errors.size) process.exitCode = 1
   const ok = clicks.length ? `OK · ${clicks.length} steps` : 'OK'
-  const reportText = width + 'px · ' + (errors.size ? [...errors].join('\n').slice(0, 1200) : ok)
-  return { reportText, colors: [...colors], advice, width }
+  const reportText =
+    width +
+    'px · ' +
+    (errors.size ? (sample ? 'Browser check failed' : [...errors].join('\n').slice(0, 1200)) : ok)
+  return {
+    reportText,
+    colors: [...colors],
+    advice,
+    width,
+    images,
+    failed: !!errors.size,
+    tapped: !!phase,
+  }
 }
 
 async function main([entry, channel = 'chrome', option, ...steps]: string[]) {
@@ -643,6 +824,20 @@ async function main([entry, channel = 'chrome', option, ...steps]: string[]) {
     process.exitCode = 1
     return
   }
+  const { reports, diagnostics } = await render(entry, channel, clicks)
+  if (reports.some((r) => r.failed)) process.exitCode = 1
+  console.log(reports.map((r) => r.reportText).join('\n'))
+  if (diagnostics) console.log(diagnostics)
+}
+
+async function render(
+  entry: string,
+  channel: string,
+  clicks: Step[],
+  sample?: Sample,
+  signal?: AbortSignal,
+) {
+  signal?.throwIfAborted()
   const { chromium } = await import('playwright-core')
   const url = origin + '/' + entry.split(/[\\/]/).map(encodeURIComponent).join('/')
   const browser = await chromium.launch({
@@ -655,13 +850,14 @@ async function main([entry, channel = 'chrome', option, ...steps]: string[]) {
       '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
     ],
   })
-  const timer = setTimeout(() => void browser.close(), 18000)
+  const close = () => void browser.close().catch(() => {})
+  const timer = setTimeout(close, sample ? 30000 : 18000)
+  signal?.addEventListener('abort', close, { once: true })
   try {
+    signal?.throwIfAborted()
     const reports = await Promise.all(
-      [320, 1280].map((width) => check(browser, url, width, clicks)),
+      [320, 1280].map((width) => check(browser, url, width, clicks, sample)),
     )
-    console.log(reports.map((r) => r.reportText).join('\n'))
-    for (const report of reports) for (const note of report.advice) console.log(note, report.width)
     const hints = new Set<string>()
     for (const pair of reports.flatMap((r) => r.colors)) {
       if (typeof pair !== 'string' || pair.length > 40) continue
@@ -672,10 +868,61 @@ async function main([entry, channel = 'chrome', option, ...steps]: string[]) {
       if (Number(contrast) < 4.5) hints.add(`AICODE_CONTRAST ${fg.hex} ${bg.hex} ${contrast}`)
       if (hints.size === 2) break
     }
-    for (const hint of hints) console.log(hint)
+    const diagnostics = reports.flatMap((r) => [...r.advice].map((note) => note + ' ' + r.width))
+    return { reports, diagnostics: [...diagnostics, ...hints].join('\n') }
   } finally {
     clearTimeout(timer)
+    signal?.removeEventListener('abort', close)
     await browser.close()
+  }
+}
+
+/** Explicit opt-in for one standalone document. Never serve the project directory. */
+export function browserReview(
+  entry: string,
+  options: Omit<Sample, 'html'> & { channel?: 'chrome' | 'msedge' } = {},
+): Plugin {
+  return {
+    name: 'browser-review',
+    apply(ctx) {
+      const masks = new WeakMap<AbortSignal, (s: string) => string>()
+      ctx.on('agent/open', (signal, { mask }) => {
+        masks.set(signal, mask)
+      })
+      ctx.on('code/preview', async (path, html, signal) => {
+        if (path !== entry) return
+        if (masks.get(signal)?.(html) !== html)
+          return { note: 'Browser preview skipped for protected content.', images: [] }
+        try {
+          const { reports, diagnostics } = await render(
+            entry,
+            options.channel ?? 'chrome',
+            [],
+            { ...options, html },
+            signal,
+          )
+          const states = reports.map(
+            (r) => r.reportText + (r.tapped ? ' (initial and after first enabled button tap)' : ''),
+          )
+          const frames = reports.flatMap((r) => r.images)
+          const note = [
+            'Offline browser · ' + states.join(' · '),
+            frames.length && 'Captured views: ' + frames.map((f) => f.state).join(', '),
+            previewNotes(diagnostics),
+            'Review readability, occlusion and control states. Fix concrete defects only.',
+          ]
+            .filter(Boolean)
+            .join('\n')
+          return { note, images: frames.map((f) => f.image) }
+        } catch {
+          signal.throwIfAborted()
+          return {
+            note: 'Browser preview unavailable. Report the visual verification gap.',
+            images: [],
+          }
+        }
+      })
+    },
   }
 }
 

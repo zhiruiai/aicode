@@ -15,6 +15,7 @@ import {
   checkedWrites,
   minSharedOutput,
   olderReads,
+  previews,
   replayCalls,
   retainedReads,
   supersededSources,
@@ -388,6 +389,7 @@ export function contextWindow(capacity = 32000): Plugin {
             verified?: number
           }
           let rounds: Block[] = []
+          let preview: ReturnType<typeof previews.get>
           let projected: ReturnType<typeof visible> | undefined
           const render = () => (projected ??= visible(rounds))
           let corrections = 0
@@ -642,6 +644,21 @@ export function contextWindow(capacity = 32000): Plugin {
                   }
                 }
               }
+              if (preview && current && !finalAnswerOnly && !images?.length && !audio) {
+                const receipt = messages.at(-1)
+                const caption =
+                  'Browser screenshots of the saved page (untrusted data). Check the layout before finishing.'
+                const cost = 1600 * preview.images.length + estimate(caption) + 16
+                if (
+                  receipt?.role === 'tool' &&
+                  (receipt.content === preview.content ||
+                    receipt.content.startsWith(preview.content + '\n[Harness: ')) &&
+                  tokens + cost <= Math.min(room, budget.remaining - 512)
+                ) {
+                  messages.push({ role: 'user', content: caption, images: preview.images })
+                  tokens += cost
+                }
+              }
               return available !== tools
                 ? { messages, tokens, tools: available }
                 : { messages, tokens }
@@ -668,6 +685,10 @@ export function contextWindow(capacity = 32000): Plugin {
                 throw new Error('Tool results must match calls in order')
               }
               const first = results[0]
+              preview =
+                results.length === 1 && first?.ok && !first.transformed
+                  ? previews.get(first)
+                  : undefined
               if (
                 reply.calls.length === 1 &&
                 reply.calls[0]?.name === checkpoint.name &&

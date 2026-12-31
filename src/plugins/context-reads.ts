@@ -1,9 +1,11 @@
 import { posix } from 'node:path'
-import type { Message, ToolCall } from '../contracts.ts'
+import type { ImageAttachment, Message, ToolCall } from '../contracts.ts'
 import { toolArgs } from '../shared.ts'
 import { inlineChecks, type Outcome } from './tools.ts'
 
 export const minSharedOutput = 160
+// Rendered tool output is request-local. Never serialize pixels into a session.
+export const previews = new WeakMap<Outcome, { content: string; images: ImageAttachment[] }>()
 
 // A verification plugin may append a durable receipt after the read finishes.
 export const transientReads = new WeakMap<Outcome, { content: string; verified: boolean }>()

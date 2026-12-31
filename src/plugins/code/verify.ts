@@ -4,8 +4,14 @@ import type { Context } from 'cordis'
 import type TS from 'typescript'
 import type { ToolCall } from '../../contracts.ts'
 import { clip, toolArgs } from '../../shared.ts'
-import { batchChecks, checkedWrites, submittedReplies, transientReads } from '../context-reads.ts'
-import { checkCreate } from '../workspace/files.ts'
+import {
+  batchChecks,
+  checkedWrites,
+  previews,
+  submittedReplies,
+  transientReads,
+} from '../context-reads.ts'
+import { checkCreate, contentVersion } from '../workspace/files.ts'
 import { rootFileCount } from '../workspace/scan.ts'
 import { probeSource } from '../workspace/schema.ts'
 import { inlineChecks, type Outcome } from '../tools.ts'
@@ -357,7 +363,9 @@ export function verifyEdits(
         initial.push({
           transient: true,
           defer:
-            count === 0 ? ['list', 'search', 'read', 'edit', 'rename', 'checkpoint'] : undefined,
+            count === 0
+              ? ['list', 'search', 'read', 'edit', 'rename', 'checkpoint', 'code']
+              : undefined,
           text:
             count === 0
               ? '\nEmpty workspace. For a new interface, lead with one concrete design choice and build around the working object. Give it authentic materials, dimensional lighting and precise markings. Align the controls and readouts with what they affect. Compose for phone and desktop separately. Reserve space for changing values, show why actions are unavailable and keep keyboard focus visible.'
@@ -522,7 +530,15 @@ export function verifyEdits(
             standalone && draft?.before === before && draft.source === standalone
               ? draft.answer
               : undefined
-          if (review && empty.has(signal)) target.content += '\n' + review
+          const rendered =
+            standalone &&
+            before.endsWith(' · version ' + contentVersion(standalone)) &&
+            (await ctx.serial('code/preview', path, standalone, signal))
+          if (rendered) {
+            target.content += '\n' + rendered.note
+            if (rendered.images.length)
+              previews.set(target, { content: target.content, images: rendered.images })
+          } else if (review && empty.has(signal)) target.content += '\n' + review
           else checkedWrites.set(target, { before, content: target.content, answer })
         }
         if (pending) entries.set(path, text)
