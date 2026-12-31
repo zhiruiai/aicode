@@ -123,9 +123,7 @@ export function workspaceTools(
     }),
     defineTool({
       name: 'search',
-      description: checkCode
-        ? 'Literal search. TS callers: code readImpact(path).'
-        : 'Literal line search. Limit counts matches.',
+      description: 'Literal line search. Limit counts matches.',
       access: 'read',
       schema: search,
       run: (args, { signal }) => scan(base, signal, args),

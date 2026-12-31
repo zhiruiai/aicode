@@ -268,14 +268,18 @@ function visible(blocks: readonly Round[]) {
   return { messages, tokens }
 }
 
+// Give new files and automatic attachments the same share of the window.
+const sourceBudget = (limit: number) => Math.floor(limit / 5) - 32
+
 // Reduce outputs together, never split a tool transaction or damage JSON arguments.
 function fit(reply: Reply, results: readonly Outcome[], limit: number, margin: number) {
   // Replay a rejected call with valid JSON so the provider can accept its error.
   // Execution, approval and audit events retain the original arguments.
   if (results.some((r) => replayCalls.has(r) || (!r.ok && !r.access))) {
+    const budget = results.length === 1 ? sourceBudget(limit) : undefined
     const calls = reply.calls.map((call, i) => {
       const result = results[i]!
-      if (result.ok) return replayCalls.get(result)?.(call, results.length === 1) ?? call
+      if (result.ok) return replayCalls.get(result)?.(call, budget) ?? call
       return result.access || toolArgs(call) ? call : { ...call, arguments: '{}' }
     })
     reply = { ...reply, calls }
@@ -351,7 +355,7 @@ export function contextWindow(capacity = 32000): Plugin {
             // Explicit references come first. Automatic file discovery may
             // use at most a fifth of the window, including any references.
             let room = Math.floor((limit - used) / 2) - 32
-            let auto = Math.floor(limit / 5) - 32
+            let auto = sourceBudget(limit)
             // Keep file evidence ahead of first-turn notes when space is tight.
             const ordered = initial.toSorted(
               (a, b) => Number(!!a.transient) - Number(!!b.transient),
@@ -578,10 +582,8 @@ export function contextWindow(capacity = 32000): Plugin {
                 )
                   ? files.length
                   : 0
-                if (focused && tools.some((tool) => tool.name === 'edit'))
-                  hint(
-                    '\n[Harness: Files attached. Look up only missing context before requested edits.]',
-                  )
+                if (files.some((s) => s.requestedFiles) && tools.some((t) => t.name === 'read'))
+                  hint('\n[Harness: Reuse attached sources. Batch read only missing files.]')
                 const pressure = tokens >= limit * 0.8 || budget.remaining < tokens * 2
                 if (pressure || budget.steps <= 3) {
                   const usage = pressure
@@ -595,7 +597,9 @@ export function contextWindow(capacity = 32000): Plugin {
                   const last = rounds.at(-1)
                   const current = last?.step === budget.step - 1
                   if (current && last.checked && !ctx.bail('agent/block', budget.signal))
-                    hint('\n[Harness: Use save receipts. Reread only for missing context.]')
+                    hint(
+                      '\n[Harness: Save confirmed. If done, report results and check scope now.]',
+                    )
                   const verifiedBatch =
                     current && !!last.verified && last.verified === last.messages.length - 1
                   const projected = ctx.bail(

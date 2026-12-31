@@ -8,7 +8,7 @@ export const minSharedOutput = 160
 export const transientReads = new WeakMap<Outcome, { content: string; verified: boolean }>()
 export const checkedWrites = new WeakMap<Outcome, { before: string; content: string }>()
 // Only the tool that verified the receipt can shorten its model-facing call.
-export const replayCalls = new WeakMap<Outcome, (call: ToolCall, single: boolean) => ToolCall>()
+export const replayCalls = new WeakMap<Outcome, (call: ToolCall, budget?: number) => ToolCall>()
 // A projected call can certify its individual edits only against this exact group receipt.
 export const replayGroups = new WeakMap<ToolCall, (receipt: Outcome, parts: Outcome[]) => void>()
 
@@ -131,7 +131,7 @@ export function coveredReads(
   const read = block.messages[0]
   if (read?.role !== 'assistant' || read.content || read.reasoning || !read.calls.length)
     return false
-  const paths = new Set<string>()
+  const paths = new Map<string, boolean>()
   for (const [index, call] of edits.entries()) {
     const result = results[index]
     if (!result?.ok || result.access !== 'write' || result.transformed) return false
@@ -142,12 +142,13 @@ export function coveredReads(
     )
       return false
     const args = toolArgs(call)
-    if (call.name !== 'edit' || typeof args?.path !== 'string' || args.whole) return false
-    if (typeof args.old !== 'string' && !Array.isArray(args.edits)) return false
-    paths.add(args.path)
+    if (call.name !== 'edit' || typeof args?.path !== 'string') return false
+    // A whole rewrite of a different file does not invalidate a covered read.
+    const exact = !args.whole && (typeof args.old === 'string' || Array.isArray(args.edits))
+    paths.set(args.path, exact && !paths.has(args.path))
   }
   return read.calls.every((_, i) =>
-    sources.get(block.messages[i + 1]!)?.every((path) => paths.has(path)),
+    sources.get(block.messages[i + 1]!)?.every((path) => paths.get(path)),
   )
 }
 

@@ -1,7 +1,7 @@
 import { resolve } from 'node:path'
 import type { Context } from 'cordis'
 import type { Message, ToolCall } from '../../contracts.ts'
-import { pageEnd, toolArgs } from '../../shared.ts'
+import { estimate, pageEnd, toolArgs } from '../../shared.ts'
 import { outputReference } from '../context.ts'
 import { checkedWrites, confirmVersion, replayCalls, replayGroups } from '../context-reads.ts'
 import { maxToolOutput, type Outcome } from '../tools.ts'
@@ -162,10 +162,11 @@ export function visibleVersions(ctx: Context, root: string) {
         const start = pageEnd(submitted, 0, submitted.length - tail)
         const content = `[Saved ${bytes} bytes, prefix omitted]\n${submitted.slice(start)}`
         const compact = JSON.stringify({ path: args.path, content })
-        replayCalls.set(result, (c, single) => {
+        replayCalls.set(result, (c, budget) => {
           const checked = checkedWrites.get(result)
-          return single &&
+          return budget !== undefined &&
             source.matches(c) &&
+            estimate(c) > budget &&
             !result.transformed &&
             ctx.tools.has('read') &&
             !ctx.bail('agent/block', signal) &&

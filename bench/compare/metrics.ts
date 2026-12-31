@@ -14,10 +14,10 @@ function revision(path: string, version: string) {
 function readKey(call: ToolCall, content: string) {
   const header = /^version ([a-f0-9]{16}) \((\d+) lines\)/.exec(content)
   if (!header) return
-  const { path, start = 1, limit = 120 } = JSON.parse(call.arguments)
+  const { path, start = 1 } = JSON.parse(call.arguments)
   const file = revision(path, header[1]!)
   const next = /\n\[(?:line \d+ clipped, )?next start=(\d+)\]$/.exec(content)
-  const end = next ? Number(next[1]) - 1 : Math.min(start + limit - 1, Number(header[2]))
+  const end = next ? Number(next[1]) - 1 : Number(header[2])
   return { file, range: JSON.stringify([file, start, end]), hasLines: start <= end }
 }
 
