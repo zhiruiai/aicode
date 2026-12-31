@@ -1,6 +1,8 @@
 import type { Context } from 'cordis'
 import type TS from 'typescript'
+import type { ToolContext } from '../../contracts.ts'
 import { clip } from '../../shared.ts'
+import { confirmRead, type Outcome } from '../tools.ts'
 import { candidateChecks, type Candidate } from './candidate.ts'
 import { independent } from './independent.ts'
 import { optionalGroup } from './optional.ts'
@@ -174,10 +176,10 @@ function assertions(
 
 // Only comment directives affect TypeScript. A string literal mentioning a
 // directive should never count as a negative assertion or suppress a check.
-function negativeDirective(ts: typeof TS, source: string) {
-  if (!source.includes('@ts-')) return false
+function withoutDirectives(ts: typeof TS, source: string) {
+  if (!source.includes('@ts-')) return
   const scan = ts.createScanner(ts.ScriptTarget.Latest, false, ts.LanguageVariant.Standard, source)
-  let negative = false
+  let plain = source
   for (let kind = scan.scan(); kind !== ts.SyntaxKind.EndOfFileToken; kind = scan.scan()) {
     if (
       kind !== ts.SyntaxKind.SingleLineCommentTrivia &&
@@ -189,9 +191,13 @@ function negativeDirective(ts: typeof TS, source: string) {
       throw Error(
         'Remove diagnostic suppressions from probes. Use // @ts-expect-error for negative examples.',
       )
-    if (/@ts-expect-error\b/.test(comment)) negative = true
+    const offset = comment.search(/@ts-expect-error\b/)
+    if (offset >= 0) {
+      const at = scan.getTokenPos() + offset
+      plain = plain.slice(0, at) + ' ' + plain.slice(at + 1)
+    }
   }
-  return negative
+  return plain === source ? undefined : plain
 }
 
 // An unused negative directive may be above the wrong line of a multiline
@@ -256,7 +262,8 @@ function inspect(
   query?: string,
   edited?: ReadonlySet<string>,
 ) {
-  const negative = negativeDirective(p.ts, source)
+  const plain = withoutDirectives(p.ts, source)
+  const negative = !!plain
   using probe = p.probe(source, signal)
   const { file, service } = probe
   const program = service.getProgram()!
@@ -364,6 +371,8 @@ function inspect(
     limit,
     resolved,
     reusable,
+    plain,
+    comparable: resolved && !issues.length && !query && !observation && !tests?.dependent,
     observation: observation && !inconclusive,
     alternative: negative && watchable ? optionalGroup(p, program, unit, issues) : undefined,
     inconclusive,
@@ -375,7 +384,6 @@ function inspect(
 type Example = ReturnType<typeof inspect>
 
 export const verifiedProbe = 'TypeScript probe passed. Reuse this result only for unchanged inputs.'
-export const reusedProbe = 'TypeScript probe passed (reused, unchanged inputs).'
 
 function changedInputs(p: Project, previous: Example) {
   if (p.revision === previous.revision) return false
@@ -394,6 +402,7 @@ function changedInputs(p: Project, previous: Example) {
 /** Model examples are advisory. Neither an old assumption nor a failed
  * experiment may override a user contract or prevent a valid answer. */
 export function examples(ctx: Context, getProject: () => Project, verify: boolean) {
+  const receipts = new WeakMap<Outcome, Example>()
   const saved = new WeakMap<AbortSignal, Example>()
   // Keep at most one independent, previously verified consumer for a fresh
   // regression check. Only the latest example can ever answer a cache hit.
@@ -475,6 +484,7 @@ export function examples(ctx: Context, getProject: () => Project, verify: boolea
   return {
     visible,
     suggestion,
+    receipts,
     changed(signal: AbortSignal, files: Iterable<string>) {
       const paths = edited.get(signal) ?? new Set<string>()
       for (const file of files) paths.add(file)
@@ -484,7 +494,16 @@ export function examples(ctx: Context, getProject: () => Project, verify: boolea
     rememberCandidate(signal: AbortSignal, candidate: Candidate) {
       candidates.set(signal, { candidate, sampled: false })
     },
-    async run(signal: AbortSignal, source: string, limit: number, query?: string, target?: string) {
+    async run(
+      context: ToolContext,
+      source: string,
+      limit: number,
+      query?: string,
+      target?: string,
+    ) {
+      const { signal } = context
+      const confirm = (example: Example, text: string) =>
+        confirmRead(context, text, (result) => receipts.set(result, example))
       const p = getProject()
       const roots = p.probeImports(source)
       // Empty relative roots alone miss some re-exports. Refresh on any possible
@@ -508,7 +527,7 @@ export function examples(ctx: Context, getProject: () => Project, verify: boolea
         // enforce the latest requested path even when the assertion is cached.
         last.target = target
         ctx.emit('code/probe', { passed: true, recheck: false, cached: true }, signal)
-        return reusedProbe
+        return confirm(last, 'TypeScript probe passed (reused, unchanged inputs).')
       }
       const result = inspect(p, signal, { source, roots, limit, target }, query, edited.get(signal))
       const tracked = verify && roots.size && result.watchable
@@ -541,7 +560,9 @@ export function examples(ctx: Context, getProject: () => Project, verify: boolea
             ? 'For requested changes, edit the file and verify with ./ imports.\n'
             : 'Use ./ imports to check saved code.\n')
       const review = advice(signal, result)
-      if (!review && result.reusable) return verifiedProbe
+      if (!review && result.reusable) return confirm(result, verifiedProbe)
+      if (!review && result.comparable && target && !candidates.has(signal))
+        return confirm(result, text)
       return (
         scope + clip(text, 23000) + review + (workspace && p.partial ? '\n[partial index]' : '')
       )

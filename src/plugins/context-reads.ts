@@ -57,6 +57,15 @@ type Source = { content: string; paths: string[] }
 const groups = new WeakMap<Outcome, Source>()
 const sources = new WeakMap<Message, Source>()
 
+export function confirmedRead(result: Outcome) {
+  return (
+    result.ok &&
+    result.access === 'read' &&
+    !result.transformed &&
+    (confirmed.get(result)?.output ?? groups.get(result)?.content) === result.content
+  )
+}
+
 export function confirmGroup(result: Outcome, results: Outcome[], paths: string[]) {
   if (
     !paths.length ||

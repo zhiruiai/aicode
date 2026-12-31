@@ -13,7 +13,7 @@ import {
 } from '../contracts.ts'
 import type { Plugin } from '../core/index.ts'
 import { clip, positive } from '../shared.ts'
-import { checkedWrites, checkReferences, replayGroups } from './context-reads.ts'
+import { checkedWrites, checkReferences, confirmedRead, replayGroups } from './context-reads.ts'
 import type { ContextSource, Exchange } from './context.ts'
 import type { Outcome } from './tools.ts'
 import { AnswerReserved, RunMeter, TokenBudgetError, type ObserveRequest } from '../meter.ts'
@@ -236,6 +236,7 @@ async function loop(
   let retry: string | undefined
   let previous = ''
   let previousReads: readonly Outcome[] | undefined
+  let deliveryStep = 1
   let repeats = 0
   let emptyAt = 0
   const splitHint =
@@ -457,9 +458,14 @@ async function loop(
         steer(update)
         continue
       }
-      // Only the first reply can deliver with a write. A recovery step may
-      // intentionally be partial even when its static checks pass.
-      if (step !== 1 || blocked || original.calls.length !== 1) continue
+      // Only confirmed workspace reads may precede the first write. A retry,
+      // correction or partial batch permanently closes this path for the run.
+      if (step !== deliveryStep) continue
+      if (results.every(confirmedRead)) {
+        deliveryStep++
+        continue
+      }
+      if (original.calls.length !== 1) continue
       const saved = results.at(-1)
       if (!saved || results.some((r) => !r.ok || r.transformed || r.access !== 'write')) continue
       const check = checkedWrites.get(saved)

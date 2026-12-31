@@ -196,7 +196,7 @@ export async function registerTools(
         if (!args.source || args.line || args.column)
           throw new Error('Use {op:"probe",source:"..."} with ./ imports. Omit line and column.')
         const target = args.path ? await getProject().sourceName(args.path, signal) : undefined
-        return checks.run(signal, args.source, args.limit, args.query, target)
+        return checks.run(context, args.source, args.limit, args.query, target)
       } else if (args.source !== undefined)
         throw new Error('Use op="probe" for source or diagnostics(path) for a file.')
       if (args.op === 'diagnostics' && args.path && isPage(args.path))

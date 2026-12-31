@@ -25,6 +25,17 @@ export const maxToolOutput = 24000
 type Output = Pick<Outcome, 'content'>
 const pages = new WeakMap<Output, { content: string; render: (cap: number) => string }>()
 
+export function confirmRead(
+  context: ToolContext,
+  content: string,
+  confirm: (result: Outcome) => void,
+) {
+  onReadResult.set(context, (result) => {
+    if (result.content === content) confirm(result)
+  })
+  return content
+}
+
 // Let a read shorten its own receipt without undoing redactions or dropping diagnostics.
 export function pagedRead(
   context: ToolContext,
@@ -32,12 +43,10 @@ export function pagedRead(
   confirm?: (result: Outcome) => void,
 ) {
   const content = render(maxToolOutput)
-  onReadResult.set(context, (result) => {
-    if (result.content !== content) return
+  return confirmRead(context, content, (result) => {
     pages.set(result, { content, render })
     confirm?.(result)
   })
-  return content
 }
 
 export function fitOutput(result: Output, cap: number) {

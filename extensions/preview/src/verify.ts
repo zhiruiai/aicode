@@ -95,7 +95,10 @@ async function layout(listeners?: (target: EventTarget) => object) {
   }
   // A hit at the button's center can miss its label, especially on maps.
   function sampleLabel(button: HTMLButtonElement) {
-    const node = button.childElementCount === 1 ? button.firstElementChild! : button
+    if (button.childElementCount > 2) return
+    const [label, extra] = [...button.children].filter((el) => el.ariaHidden !== 'true')
+    if (extra) return
+    const node = label ?? button
     if (
       node.childNodes.length !== 1 ||
       node.firstChild?.nodeType !== Node.TEXT_NODE ||

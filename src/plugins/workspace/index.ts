@@ -37,7 +37,7 @@ export function batchEdits(): Plugin {
   const batch = z.strictObject({ files: editList(edit) })
   const checkedBatch = batch.extend({
     probe: probe.describe(
-      'Optional edge case beyond auto-checks: [actual,expected] (M=last file) or TS importing it via ./',
+      'Check the change with [actual,expected] (M=last file, tuples for multiple cases) or a TS consumer importing via ./ that fails before the edit.',
     ),
     final: z
       .string()

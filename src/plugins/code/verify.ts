@@ -12,7 +12,7 @@ import { inlineChecks, type Outcome } from '../tools.ts'
 import { isPage, pageDiagnostics, previewAdvice } from './page.ts'
 import type { typeCases } from './cases.ts'
 import { entryReview } from './exports.ts'
-import { describeIssue, reusedProbe, verifiedProbe, type examples } from './examples.ts'
+import { describeIssue, type examples } from './examples.ts'
 import { typeReview } from './probe.ts'
 import {
   diagnosticToken,
@@ -387,7 +387,7 @@ export function verifyEdits(
     if (call.name === 'code' && toolArgs(call)?.op === 'probe')
       transientReads.set(result, {
         content: result.content,
-        verified: result.ok && (result.content === verifiedProbe || result.content === reusedProbe),
+        verified: !!checks.receipts.get(result)?.reusable,
       })
     const name = paths.get(call)
     const renamed = call.name === 'rename' && renames.get(signal)
@@ -420,6 +420,42 @@ export function verifyEdits(
     if (access === 'exec') invalidate(signal)
   })
   ctx.on('process/exit', invalidate)
+  function confirmsEdit(probe: Outcome, state: Pending, signal: AbortSignal) {
+    const evidence = checks.receipts.get(probe)
+    const p = getProject()
+    if (!evidence || probe.transformed || !p.complete || evidence.revision !== p.revision)
+      return false
+    for (const file of state.files) if (!evidence.versions.has(file)) return false
+    if (evidence.reusable) return true
+    // A consumer can prove this change without being safe to cache. Replay it
+    // against the original files in memory. An unused negative directive alone
+    // is not evidence that a positive use of the API was repaired.
+    if (!state.before) return false
+    try {
+      // Ignore module and binding errors. Importing a new name alone tests no behavior.
+      function rejects(source: string, before?: TS.Program) {
+        using trial = p.probe(source, signal)
+        if (before)
+          for (const file of state.files) {
+            const original = before.getSourceFile(file)
+            if (!original) return false
+            trial.set(file, original.text)
+          }
+        const program = trial.service.getProgram()!
+        const errors = trial.service.getSemanticDiagnostics(trial.file)
+        const mismatch = (d: TS.Diagnostic) =>
+          ![2304, 2306, 2503, 2552, 2578, 18004].includes(d.code) &&
+          !missingModule(d) &&
+          !localBindingError(p, program, d) &&
+          contractIssue(d)
+        return before ? errors.some(mismatch) : errors.length > 0 && errors.every(mismatch)
+      }
+      return (!evidence.plain || rejects(evidence.plain)) && rejects(evidence.source, state.before)
+    } catch {
+      signal.throwIfAborted()
+      return false
+    }
+  }
   ctx.on('tools/complete', async (results, signal) => {
     const entries = pages.get(signal)
     const lastWrite = entries?.size && results.findLast((r) => r.ok && r.access === 'write')
@@ -499,12 +535,11 @@ export function verifyEdits(
         const answer =
           draft &&
           probe &&
-          transientReads.get(probe)?.verified &&
           before === draft.before + '\n' + probe.content &&
           result.content === receipt &&
           state.files.size === results.length &&
-          getProject().complete &&
-          !ctx.bail('verification/current')
+          !ctx.bail('verification/current') &&
+          confirmsEdit(probe, state, signal)
             ? draft.answer
             : undefined
         checkedWrites.set(result, { before, content: result.content, answer })
