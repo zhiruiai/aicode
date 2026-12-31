@@ -21,6 +21,17 @@ export interface HttpOptions {
 
 export const blockMarker = 'anthropic:'
 
+// Keep small SSE frames out of compression buffers. Some compatible
+// endpoints still return a single JSON document for streamed requests.
+export function modelHeaders(stream: boolean) {
+  const headers = new Headers({ 'content-type': 'application/json' })
+  if (stream) {
+    headers.set('accept', 'text/event-stream, application/json')
+    headers.set('accept-encoding', 'identity')
+  }
+  return headers
+}
+
 export function userContent(
   message: Extract<Message, { role: 'user' | 'system' }>,
   protocol: 'messages' | 'chat',
@@ -243,7 +254,7 @@ export function httpModel(options: HttpOptions, protocol: Protocol): Model {
   const prefix = endpoint.pathname.replace(/\/+$/, '') || (protocol.version ? '/v1' : '')
   endpoint.pathname = prefix + protocol.path
   const { fetch = globalThis.fetch, stream = true, model, apiKey, timeoutMs = 300_000 } = options
-  const headers = new Headers({ 'content-type': 'application/json' })
+  const headers = modelHeaders(stream)
   const provider = wireProvider(endpoint, !!protocol.version)
   const thinking = effort(provider, model, options.thinking)
   if (protocol.version) {

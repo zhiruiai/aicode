@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { z } from 'zod'
-import { frames } from '../../src/plugins/model/http.ts'
+import { frames, modelHeaders } from '../../src/plugins/model/http.ts'
 import { effort, wireProvider } from '../../src/plugins/model/thinking.ts'
 import { limit } from '../eval/runner.ts'
 import { maxOutput } from './options.ts'
@@ -22,12 +22,14 @@ export const requestUsage = z
     input: tokens,
     output: tokens,
     ms: tokens.optional(),
+    headersMs: tokens.optional(),
     firstDeltaMs: tokens.optional(),
     probeOnlyAfterEdit: z.literal(true).optional(),
     textChars: tokens.optional(),
     reasoningTokens: tokens.optional(),
   })
   .refine((u) => u.reasoningTokens === undefined || u.reasoningTokens <= u.output)
+  .refine((u) => u.headersMs === undefined || u.headersMs <= (u.firstDeltaMs ?? u.ms ?? -1))
   .refine((u) => u.firstDeltaMs === undefined || (u.ms !== undefined && u.firstDeltaMs <= u.ms))
 const part = z.object({
   content: z.string().nullish(),
@@ -125,14 +127,17 @@ export async function broker(
       stats.unmetered++
       stats.answered = false
       if (beforeRequest) await beforeRequest(index)
+      const headers = modelHeaders(stream)
+      headers.set('authorization', 'Bearer ' + target.key)
       const started = performance.now()
       const response = await send(target.url.replace(/\/$/, '') + '/chat/completions', {
         method: 'POST',
         signal,
         redirect: 'error',
-        headers: { 'content-type': 'application/json', authorization: 'Bearer ' + target.key },
+        headers,
         body: payload,
       })
+      const headersMs = Math.round(performance.now() - started)
       if (!response.ok) {
         await response.body?.cancel()
         return reject(response.status)
@@ -171,6 +176,7 @@ export async function broker(
           input: usage.prompt_tokens,
           output: usage.completion_tokens,
           ms,
+          headersMs,
           ...(firstDeltaMs !== undefined && { firstDeltaMs }),
           textChars: content.length,
           ...(reasoningTokens !== undefined &&

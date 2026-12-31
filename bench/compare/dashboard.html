@@ -498,6 +498,10 @@
       if (timed) {
         $('measure').add(new Option('启动至首次响应（秒）', 'activity.ms'))
         $('measure').add(new Option('网关首次响应（秒）', 'first.firstDeltaMs'))
+        if (all((r) => first(r).headersMs != null)) {
+          $('measure').add(new Option('首请求等待响应头（秒）', 'first.headersMs'))
+          $('measure').add(new Option('响应头到首段内容或工具名（秒）', 'first.afterHeadersMs'))
+        }
         $('measure').add(new Option('首个请求耗时（秒）', 'first.ms'))
         $('measure').add(new Option('首个请求输出 Token', 'first.output'))
       }
@@ -715,6 +719,7 @@
         const [scope, field] = key.split('.')
         const value = (r) => {
           if (scope === 'activity') return r.setupMs + first(r).firstDeltaMs
+          if (field === 'afterHeadersMs') return first(r).firstDeltaMs - first(r).headersMs
           if (scope === 'closing' && r.inlineDelivery) return 0
           const record =
             scope === 'first' ? first(r) : scope === 'last' || scope === 'closing' ? last(r) : r
@@ -737,7 +742,7 @@
           add(tr, 'td', p[left].round)
           function cell(r, cls) {
             const number =
-              key === 'ms' || field === 'ms' || field === 'firstDeltaMs'
+              key === 'ms' || field === 'ms' || field?.endsWith('Ms')
                 ? seconds(value(r))
                 : (known(r) ? '' : '≥') + fmt(value(r))
             const el = add(tr, 'td', number, cls)
@@ -764,6 +769,7 @@
                 if (r.inlineDelivery && i === r.requests - 1) line.push('随写入交付')
                 if (u?.probeOnlyAfterEdit) line.push('编辑后仅调用类型探针')
                 if (i === 0 && r.setupMs != null) line.push('启动 ' + r.setupMs + ' ms')
+                if (u?.headersMs != null) line.push('收到响应头 ' + u.headersMs + ' ms')
                 if (u?.firstDeltaMs != null) line.push('网关首响 ' + u.firstDeltaMs + ' ms')
                 if (u?.ms != null) line.push(seconds(u.ms) + ' 秒')
                 if (u?.textChars != null) line.push('正文 ' + fmt(u.textChars) + ' 字符')

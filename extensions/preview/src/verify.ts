@@ -212,7 +212,12 @@ async function layout(listeners?: (target: EventTarget) => object) {
             (display.endsWith('grid') ? ' and minmax(0,1fr) tracks' : '')
       }
     }
-    if (el instanceof SVGCircleElement || el instanceof HTMLCanvasElement) {
+    // Decorative background textures can intentionally stretch to fill the viewport.
+    if (
+      el instanceof SVGCircleElement ||
+      (el instanceof HTMLCanvasElement &&
+        (el.hasAttribute('role') || !(Number(getComputedStyle(el).zIndex) < 0)))
+    ) {
       const box = el.getBoundingClientRect()
       if (box.width >= 8 && box.height >= 8 && el.checkVisibility()) {
         const shape = el instanceof HTMLCanvasElement ? el.width / el.height : 1
@@ -475,7 +480,7 @@ function color(css: string) {
 }
 
 // Only use the first stack frame matching a document or script we served.
-function pageError(error: Error, sources: Map<string, string>) {
+function pageError(error: Error, sources: Map<string, string>, findings?: Set<string>) {
   const message = (error.name + ' · ' + error.message)
     .split(/[\r\n]/, 1)[0]!
     .replace(/(?:https?:\/\/|data:|blob:)\S+/gi, '[URL]')
@@ -485,7 +490,15 @@ function pageError(error: Error, sources: Map<string, string>) {
     const url = URL.parse(match[1]!)
     if (url?.origin !== origin) continue
     const path = sources.get(url.pathname)
-    if (path) return `${path.slice(-128)}:${match[2]}:${match[3]} · ${message}`
+    if (!path) continue
+    if (findings && findings.size < 6) {
+      // Use only a known exception class and coordinates within the served document.
+      const kind = /^(Reference|Type|Syntax|Range)Error$/.test(error.name)
+        ? error.name
+        : 'Script error'
+      findings.add(kind + ' at line ' + match[2] + ', column ' + match[3])
+    }
+    return `${path.slice(-128)}:${match[2]}:${match[3]} · ${message}`
   }
   return message
 }
@@ -621,6 +634,7 @@ async function check(
     offline: !!sample,
   })
   const errors = new Set<string>()
+  const findings = new Set<string>()
   const colors = new Set<string>()
   const advice = new Set<string>()
   const images: { state: string; image: ImageAttachment }[] = []
@@ -646,6 +660,7 @@ async function check(
         if (target.origin !== origin || request.method() !== 'GET') throw Error('Blocked request')
         if (sample) {
           if (requests !== 1 || request.url() !== url) throw Error('Standalone document only')
+          sources.set(target.pathname, 'HTML')
           await route.fulfill({
             body: sample.html,
             contentType: 'text/html; charset=utf-8',
@@ -692,7 +707,7 @@ async function check(
           "Failed to read the 'serviceWorker' property from 'Navigator': Service worker is disabled because the context is sandboxed and lacks the 'allow-same-origin' flag."
       ) {
         workerProbe = false
-      } else report(pageError(error, sources))
+      } else report(pageError(error, sources, sample && findings))
     })
     page.on('console', (msg) => {
       if (msg.type() !== 'error') return
@@ -708,7 +723,10 @@ async function check(
       if (!e.url || e.stackTrace?.callFrames.length) return
       const source = URL.parse(e.url)
       const path = source?.origin === origin && sources.get(source.pathname)
-      if (path) report(`${path.slice(-128)}:${e.lineNumber + 1}:${e.columnNumber + 1}`)
+      if (!path) return
+      report(`${path.slice(-128)}:${e.lineNumber + 1}:${e.columnNumber + 1}`)
+      if (sample && findings.size < 6)
+        findings.add(`Script error at line ${e.lineNumber + 1}, column ${e.columnNumber + 1}`)
     })
     await session.send('Runtime.enable')
     if (clicks.length || sample) {
@@ -740,7 +758,15 @@ async function check(
         const current = clicks[step - 1]!
         const { action, output } = current
         phase = `Step ${step} ${action.startsWith('+') ? '' : '#'}${action}${output ? '=' + output : ''} · `
-        await interact(page, session, current, width === 320)
+        try {
+          await interact(page, session, current, width === 320)
+        } catch (error) {
+          if (!sample || page.isClosed()) throw error
+          // Preserve both views without forwarding expected values or browser logs.
+          const failed = `Step ${step} failed`
+          report(failed)
+          findings.add(failed)
+        }
         if (errors.size) break
       }
       const { result, exceptionDetails } = await session.send('Runtime.evaluate', {
@@ -751,7 +777,16 @@ async function check(
       })
       if (exceptionDetails || !Array.isArray(result.value?.issues))
         throw Error('Page inspection failed')
-      for (const issue of result.value.issues) report(issue)
+      // Read only built-in categories in SDK feedback. Never forward DOM text.
+      const capture = sample?.screenshots && !errors.size && page.url().split('#')[0] === url
+      for (const issue of result.value.issues) {
+        report(issue)
+        const kind =
+          /^(Horizontal overflow|Broken image|Tiny hit area|No click handler|Clipped|Offscreen|Covered|Visible despite hidden) · /.exec(
+            issue,
+          )
+        if (kind) findings.add(kind[1]!)
+      }
       // Compare observed states only. Border or icon changes can still be sufficient.
       if (Array.isArray(result.value.buttons))
         for (const pair of result.value.buttons.slice(0, 32)) {
@@ -764,16 +799,22 @@ async function check(
       if (result.value.shortHeading === true) advice.add('AICODE_HEADING')
       if (result.value.placeholderOnly === true) advice.add('AICODE_LABEL')
       if (result.value.clippedPlaceholder === true) advice.add('AICODE_PLACEHOLDER')
-      const { overlap } = result.value
-      const { stretch } = result.value
+      const { overlap, stretch } = result.value
       if (typeof stretch === 'number' && stretch >= 1.5 && stretch < 100)
         advice.add('AICODE_STRETCH ' + stretch.toFixed(1))
       if (typeof overlap === 'string' && /^\d{1,4},\d{1,4}$/.test(overlap))
         advice.add('AICODE_OVERLAP ' + overlap)
       if (Array.isArray(result.value.colors))
         for (const pair of result.value.colors.slice(0, 32)) colors.add(pair)
-      if (sample?.screenshots && !errors.size && page.url().split('#')[0] === url) {
+      if (capture && (!step || (width === 320 && (tap || step === clicks.length || errors.size)))) {
         const jpeg = await page.screenshot({
+          // Include controls below the fold without changing the viewport or
+          // allowing the document to choose an unbounded image size.
+          ...(width === 320 &&
+            (!step || (await page.evaluate(() => scrollY <= 800))) && {
+              fullPage: true,
+              clip: { x: 0, y: 0, width, height: 1600 },
+            }),
           type: 'jpeg',
           quality: 70,
           animations: 'disabled',
@@ -781,7 +822,7 @@ async function check(
         })
         if (jpeg.length <= 180000)
           images.push({
-            state: width + (step ? 'px after tap' : 'px initial'),
+            state: width + (!step ? 'px initial' : tap ? 'px after tap' : 'px after step ' + step),
             image: { mimeType: 'image/jpeg', data: jpeg.toString('base64') },
           })
       }
@@ -791,11 +832,19 @@ async function check(
   } finally {
     await context.close()
   }
-  const ok = clicks.length ? `OK · ${clicks.length} steps` : 'OK'
+  const ok = clicks.length
+    ? `OK · ${clicks.length} steps`
+    : sample?.interact && width === 320 && !phase
+      ? 'Initial only, no tap'
+      : 'OK'
   const reportText =
     width +
     'px · ' +
-    (errors.size ? (sample ? 'Browser check failed' : [...errors].join('\n').slice(0, 1200)) : ok)
+    (errors.size
+      ? sample
+        ? [...findings].join(', ') || 'Browser check failed'
+        : [...errors].join('\n').slice(0, 1200)
+      : ok)
   return {
     reportText,
     colors: [...colors],
@@ -803,7 +852,7 @@ async function check(
     width,
     images,
     failed: !!errors.size,
-    tapped: !!phase,
+    tapped: !!phase && !clicks.length,
   }
 }
 
@@ -880,8 +929,19 @@ async function render(
 /** Explicit opt-in for one standalone document. Never serve the project directory. */
 export function browserReview(
   entry: string,
-  options: Omit<Sample, 'html'> & { channel?: 'chrome' | 'msedge' } = {},
+  {
+    channel = 'chrome',
+    screenshots,
+    interact,
+  }: {
+    channel?: 'chrome' | 'msedge'
+    screenshots?: boolean
+    interact?: boolean | readonly string[]
+  } = {},
 ): Plugin {
+  const steps = typeof interact === 'object' ? interact : []
+  if (steps.length > 4) throw Error('Expected up to four preview steps')
+  const clicks = steps.map(parseStep)
   return {
     name: 'browser-review',
     apply(ctx) {
@@ -896,9 +956,9 @@ export function browserReview(
         try {
           const { reports, diagnostics } = await render(
             entry,
-            options.channel ?? 'chrome',
-            [],
-            { ...options, html },
+            channel,
+            clicks,
+            { html, screenshots, interact: interact === true },
             signal,
           )
           const states = reports.map(
@@ -909,7 +969,9 @@ export function browserReview(
             'Offline browser · ' + states.join(' · '),
             frames.length && 'Captured views: ' + frames.map((f) => f.state).join(', '),
             previewNotes(diagnostics),
-            'Review readability, occlusion and control states. Fix concrete defects only.',
+            reports.some((r) => r.failed)
+              ? 'Fix reported page defects and check the next preview before finishing.'
+              : 'Compare the drawing to the displayed values. Check legibility, collisions and control states in each view. Fix concrete defects only.',
           ]
             .filter(Boolean)
             .join('\n')

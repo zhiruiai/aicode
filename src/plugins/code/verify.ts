@@ -558,6 +558,9 @@ export function verifyEdits(
     const summary = await cases?.recheck(signal, refresh)
     if (!result) return
     const before = result.content
+    const probe = inlineChecks.get(result)
+    if (failure && probe && checks.receipts.get(probe)?.passed)
+      result.content += '\nOnly the example passed. Project checks failed.'
     if (changed || previous !== failure) {
       const contracts = pinned.size ? 'TypeScript contracts passed. ' : ''
       const existing = state.diagnostics ? ' Existing: ' + state.diagnostics + '.' : ''
@@ -571,7 +574,6 @@ export function verifyEdits(
     }
     if (summary) result.content += '\n' + summary
     const receipt = result.content
-    const probe = inlineChecks.get(result)
     const shown = advised.get(signal) ?? []
     if (changed && (!failure || state.contractFailure) && shown.length < 2) {
       const review = typeReview(
