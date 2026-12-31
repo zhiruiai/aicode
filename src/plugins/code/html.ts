@@ -107,25 +107,37 @@ export async function inspectPage(root: string, path: string, signal: AbortSigna
     }
   }
   standalone &&= page && !base && /<\/html\s*>\s*$/i.test(html)
-  const unused = standalone && !issues.length && unmatchedClass(html, styles)
-  if (unused) issues.push('Check .' + unused + ': styled states but no class reference outside CSS')
+  const review = standalone && !issues.length && styleReview(html, styles)
+  if (review) issues.push(review)
   return { content: html, scripts, assets, issues, missing, standalone }
 }
 
-// A state selector needs its base class. Count references in markup and JS
-// so dynamically created controls do not need duplicate template markup.
-function unmatchedClass(html: string, styles: [number, number][]) {
+function styleReview(html: string, styles: [number, number][]) {
   const classes = new Set<string>()
   for (const [from, to] of styles) {
     const css = html.slice(from, to)
+    // Reserve review for a stroke plus tight tracking and over 20% horizontal compression.
+    if (/text-stroke/i.test(css)) {
+      const rules = css.replace(/\/\*[\s\S]*?(?:\*\/|$)/g, '').split(/[{}]/)
+      for (const rule of rules) {
+        if (
+          /\btext-stroke(?:-width)?\s*:\s*(?:[1-9]|0?\.0*[1-9])/i.test(rule) &&
+          /\bletter-spacing\s*:\s*-(?:[1-9]|0?\.0*[1-9])/i.test(rule) &&
+          /\bscaleX\(\s*0?\.[0-7]/i.test(rule)
+        )
+          return 'Check legibility: squeezed, tightly spaced letters with strokes may merge. Try normal weight and spacing without the stroke.'
+      }
+    }
     for (const [, name] of css.matchAll(/(?:^|[{},>+~\s])\.([a-z_][\w-]{0,63})(?=[:.[])/gi))
       classes.add(name!)
   }
+  // A state selector needs its base class. Count references in markup and JS.
   let start = 0
   for (const [from, to] of [...styles, [html.length, html.length] as const]) {
     if (!classes.size) return
     for (const [word] of html.slice(start, from).matchAll(/[\w-]+/g)) classes.delete(word)
     start = to
   }
-  return classes.values().next().value
+  const unused = classes.values().next().value
+  return unused && 'Check .' + unused + ': styled states but no class reference outside CSS'
 }

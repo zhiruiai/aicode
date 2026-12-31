@@ -356,7 +356,7 @@ export function verifyEdits(
           defer: count === 0 ? ['list', 'search', 'read', 'edit', 'rename'] : undefined,
           text:
             count === 0
-              ? '\nEmpty workspace. For a standalone page write once with final. Make the main interaction a distinctive visual with precise geometry, strong type and visible state changes. Reuse shapes, CSS and one data-driven render. At 320px keep labels clear and controls beside results. Check contrast, focus and edge states.'
+              ? '\nEmpty workspace. For a standalone page, lead with one brief layout choice and call write once with final in this reply. Make the interaction the visual centerpiece. Reuse shapes, CSS and one render. At 320px keep type legible, labels clear of art and controls near results. Check contrast and focus. Make disabled states distinct even on selected or primary controls.'
               : `\nInitial workspace: ${count} visible file${count === 1 ? '' : 's'} total.`,
         })
     }

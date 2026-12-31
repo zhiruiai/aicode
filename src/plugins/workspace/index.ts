@@ -168,7 +168,7 @@ export function workspaceTools(
     defineTool({
       name: 'edit',
       description:
-        'Short unique {old,new} or disjoint edits against the original. Whole needs full read, attachment or version.',
+        'Disjoint {old,new} edits. Match unique text in the original, including context for repeated names. Whole needs full read, attachment or version.',
       access: 'write',
       schema: checkCode ? checkedEdit : edit,
       async run(args, { signal }) {
