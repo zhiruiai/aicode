@@ -59,7 +59,7 @@ export function readPage(
   label: string,
   text: string,
   start: number,
-  limit: number,
+  limit = start === 1 && text.length <= 8192 ? 300 : 120,
 ) {
   const { rows, count } = numberedLines(text, limit, start)
   if (start > Math.max(1, count))

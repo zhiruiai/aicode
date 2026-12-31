@@ -1,9 +1,9 @@
 import { resolve } from 'node:path'
 import type { Context } from 'cordis'
 import type { Message, ToolCall } from '../../contracts.ts'
-import { toolArgs } from '../../shared.ts'
+import { pageEnd, toolArgs } from '../../shared.ts'
 import { outputReference } from '../context.ts'
-import { confirmVersion, replayCalls, replayGroups } from '../context-reads.ts'
+import { checkedWrites, confirmVersion, replayCalls, replayGroups } from '../context-reads.ts'
 import { maxToolOutput, type Outcome } from '../tools.ts'
 import { identity, type Snapshot } from './files.ts'
 import { numberedLines } from './scan.ts'
@@ -152,6 +152,29 @@ export function visibleVersions(ctx: Context, root: string) {
     if (call.name === 'read') {
       pending.reads.set(call, { source: evidence.source, output: evidence.output })
       confirmVersion(result, file, evidence.version)
+    } else if (call.name === 'write' && evidence.submitted) {
+      const bytes = Buffer.byteLength(evidence.submitted)
+      if (bytes > 4096 && signal) {
+        // Only the original call proves visibility of the full file. An abbreviated
+        // replay can still use the returned version, never an implicit whole edit.
+        const { source, output, submitted } = evidence
+        const tail = Math.min(4096, Math.floor(submitted.length / 2))
+        const start = pageEnd(submitted, 0, submitted.length - tail)
+        const content = `[Saved ${bytes} bytes, prefix omitted]\n${submitted.slice(start)}`
+        const compact = JSON.stringify({ path: args.path, content })
+        replayCalls.set(result, (c, single) => {
+          const checked = checkedWrites.get(result)
+          return single &&
+            source.matches(c) &&
+            !result.transformed &&
+            ctx.tools.has('read') &&
+            !ctx.bail('agent/block', signal) &&
+            (result.content === output ||
+              (checked?.before === output && checked.content === result.content))
+            ? { ...c, arguments: compact }
+            : c
+        })
+      }
     } else if (
       call.name === 'edit' &&
       evidence.submitted !== undefined &&

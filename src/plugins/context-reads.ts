@@ -6,9 +6,9 @@ export const minSharedOutput = 160
 
 // A verification plugin may append a durable receipt after the read finishes.
 export const transientReads = new WeakMap<Outcome, { content: string; verified: boolean }>()
-export const checkedWrites = new WeakSet<Outcome>()
+export const checkedWrites = new WeakMap<Outcome, { before: string; content: string }>()
 // Only the tool that verified the receipt can shorten its model-facing call.
-export const replayCalls = new WeakMap<Outcome, (call: ToolCall) => ToolCall>()
+export const replayCalls = new WeakMap<Outcome, (call: ToolCall, single: boolean) => ToolCall>()
 // A projected call can certify its individual edits only against this exact group receipt.
 export const replayGroups = new WeakMap<ToolCall, (receipt: Outcome, parts: Outcome[]) => void>()
 

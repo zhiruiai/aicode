@@ -51,7 +51,11 @@ export async function pageDiagnostics(
   signal: AbortSignal,
   limit = 6,
 ) {
-  const unavailable = { text: 'Static HTML check unavailable for ' + path, pending: false }
+  const unavailable = {
+    text: 'Static HTML check unavailable for ' + path,
+    pending: false,
+    checked: false,
+  }
   try {
     const page = await inspectPage(root, path, signal)
     if (!page) return unavailable
@@ -75,7 +79,11 @@ export async function pageDiagnostics(
     const summary =
       issues.slice(0, limit).join('; ') ||
       'checked ' + scripts.length + ' inline scripts and ' + assets.size + ' local references'
-    return { text: 'Static HTML ' + path + ': ' + summary, pending: missing.length > 0 }
+    return {
+      text: 'Static HTML ' + path + ': ' + summary,
+      pending: missing.length > 0,
+      checked: !issues.length,
+    }
   } catch {
     signal.throwIfAborted()
     return unavailable

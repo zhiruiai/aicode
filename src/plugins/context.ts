@@ -275,7 +275,7 @@ function fit(reply: Reply, results: readonly Outcome[], limit: number, margin: n
   if (results.some((r) => replayCalls.has(r) || (!r.ok && !r.access))) {
     const calls = reply.calls.map((call, i) => {
       const result = results[i]!
-      if (result.ok) return replayCalls.get(result)?.(call) ?? call
+      if (result.ok) return replayCalls.get(result)?.(call, results.length === 1) ?? call
       return result.access || toolArgs(call) ? call : { ...call, arguments: '{}' }
     })
     reply = { ...reply, calls }
@@ -593,10 +593,11 @@ export function contextWindow(capacity = 32000): Plugin {
                 }
                 if (budget.signal && budget.step && tools.length) {
                   const last = rounds.at(-1)
+                  const current = last?.step === budget.step - 1
+                  if (current && last.checked && !ctx.bail('agent/block', budget.signal))
+                    hint('\n[Harness: Use save receipts. Reread only for missing context.]')
                   const verifiedBatch =
-                    last?.step === budget.step - 1 &&
-                    !!last.verified &&
-                    last.verified === last.messages.length - 1
+                    current && !!last.verified && last.verified === last.messages.length - 1
                   const projected = ctx.bail(
                     'context/tools',
                     budget.signal,
@@ -690,6 +691,7 @@ export function contextWindow(capacity = 32000): Plugin {
               )
               const prior = rounds.at(-1)
               const edit = next.messages[0]
+              const last = outcomes.at(-1)
               add({
                 ...next,
                 step,
@@ -698,7 +700,10 @@ export function contextWindow(capacity = 32000): Plugin {
                   !!prior &&
                   edit?.role === 'assistant' &&
                   coveredReads(prior, replay ? executed.calls : edit.calls, outcomes),
-                checked: checkedWrites.has(outcomes.at(-1)!),
+                checked:
+                  !!last &&
+                  checkedWrites.get(last)?.content === last.content &&
+                  outcomes.every((r) => r.ok),
                 attemptedChange: sideEffects.length > 0,
                 changed: sideEffects.some((r) => r.ok),
                 reads: retainedReads(results, next.messages),

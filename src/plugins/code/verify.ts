@@ -413,9 +413,12 @@ export function verifyEdits(
     const lastWrite = entries?.size && results.findLast((r) => r.ok && r.access === 'write')
     if (entries && lastWrite && ctx.tools.has('read')) {
       for (const [path, previous] of entries) {
-        const { text, pending } = await pageDiagnostics(workspace, path, signal)
+        const { text, pending, checked } = await pageDiagnostics(workspace, path, signal)
         const target = typeof previous === 'string' ? lastWrite : previous
+        const before = target.content
         if (text !== previous) target.content += '\n' + text
+        if (checked && results.length === 1 && entries.size === 1 && results[0] === previous)
+          checkedWrites.set(target, { before, content: target.content })
         if (pending) entries.set(path, text)
         else entries.delete(path)
       }
@@ -432,6 +435,7 @@ export function verifyEdits(
     if (signal.aborted) return
     const summary = await cases?.recheck(signal, refresh)
     if (!result) return
+    const before = result.content
     if (changed || previous !== failure) {
       const contracts = pinned.size ? 'TypeScript contracts passed. ' : ''
       const existing = state.diagnostics ? ' Existing: ' + state.diagnostics + '.' : ''
@@ -467,7 +471,7 @@ export function verifyEdits(
       const feedback = checks.recheck(signal)
       if (feedback) result.content += '\n' + feedback
       if (!state.warning && !state.diagnostics && !missing && !feedback && !summary)
-        checkedWrites.add(result)
+        checkedWrites.set(result, { before, content: result.content })
     }
   })
   ctx.on('agent/block', (signal) => states.get(signal)?.failure ?? cases?.failure(signal))
