@@ -392,7 +392,7 @@
             </select></label
           >
           <label hidden id="stageLabel"
-            >任一版<select id="stage">
+            >进展<select id="stage">
               <option value="">全部进展</option>
             </select></label
           >
@@ -499,7 +499,10 @@
         $('measure').add(new Option('启动至首次响应（秒）', 'activity.ms'))
         $('measure').add(new Option('网关首次响应（秒）', 'first.firstDeltaMs'))
         $('measure').add(new Option('首个请求耗时（秒）', 'first.ms'))
+        $('measure').add(new Option('首个请求输出 Token', 'first.output'))
       }
+      if (all((r) => last(r)?.firstDeltaMs != null))
+        $('measure').add(new Option('末次请求等待首个增量（秒）', 'last.firstDeltaMs'))
       if (all((r) => last(r)?.ms != null)) {
         $('measure').add(new Option('末次请求耗时（秒）', 'last.ms'))
         $('measure').add(new Option('末次请求总 Token', 'last.tokens'))
@@ -518,7 +521,8 @@
       ]
       if (s[left].firstEditPassed != null && s[right].firstEditPassed != null) {
         $('changes').hidden = $('stageLabel').hidden = false
-        for (const [key, label] of stages) $('stage').add(new Option(label, key))
+        $('stage').add(new Option('双方首轮写入', 'direct'))
+        for (const [key, label] of stages) $('stage').add(new Option('任一方' + label, key))
         $('measure').add(new Option('首改请求号', 'firstEditRequest'))
         $('measure').value = timed ? 'activity.ms' : 'requests'
         for (const [id, name, cls] of sides) {
@@ -689,12 +693,14 @@
       )
       function draw() {
         const key = $('measure').value
-        const matches = stages.find(([id]) => id === $('stage').value)?.[2]
+        const stage = $('stage').value
+        const matches = stages.find(([id]) => id === stage)?.[2]
         const query = $('query').value.trim().toLowerCase()
         const rows = pairs.filter(
           (p) =>
             (!$('round').value || p[left].round === +$('round').value) &&
             (!$('outcome').value || category(p) === $('outcome').value) &&
+            (stage !== 'direct' || sides.every(([id]) => p[id].firstEditRequest === 1)) &&
             (!matches || matches(p[left]) || matches(p[right])) &&
             p[left].task.toLowerCase().includes(query),
         )

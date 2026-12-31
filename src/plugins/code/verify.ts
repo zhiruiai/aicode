@@ -317,7 +317,7 @@ export function verifyEdits(
           defer: count === 0 ? ['list', 'search', 'read', 'edit', 'rename'] : undefined,
           text:
             count === 0
-              ? '\nEmpty workspace. For a standalone page, state the layout in one line and write one file in the same reply. Make the interaction the focal point. Use distinctive type and one original graphic. Share CSS and render repeated elements from data. At 320px keep art clear of text and controls near results. Check contrast and edge cases.'
+              ? '\nEmpty workspace. For a standalone page, name the layout briefly and write one file in this reply. Build around one distinctive interactive visual. Skip filler. Use compact readable code, shared CSS and one data-driven render. At 320px keep labels in bounds and controls by results. Check contrast and edge states.'
               : `\nInitial workspace: ${count} visible file${count === 1 ? '' : 's'} total.`,
         })
     }

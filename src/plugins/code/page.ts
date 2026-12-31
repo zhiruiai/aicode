@@ -41,6 +41,11 @@ export function previewAdvice([program, script]: readonly string[]) {
       notes.push(
         `Placeholder may be clipped at ${clipped}px. Shorten it or widen the input (advisory).`,
       )
+    const overlap = /^AICODE_OVERLAP (\d{1,4},\d{1,4}) (320|1280)$/m.exec(output)
+    if (overlap)
+      notes.push(
+        `A neighboring button may cover a label at (${overlap[1]}) in the ${overlap[2]}px viewport (advisory).`,
+      )
     return notes.join('\n') || undefined
   }
 }

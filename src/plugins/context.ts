@@ -100,6 +100,10 @@ const answerInstructions = instructions.replace(
   toolAdvice,
   'Final answer only. Report the outcome now.',
 )
+const checkedInstructions = instructions.replace(
+  toolAdvice,
+  'Saved. If complete, report now. Revise only for a specific defect or unmet requirement.',
+)
 const answerRequest = '[Harness: Answer now from results. Include check status.]'
 
 const checkpointNote = z.strictObject({ note: z.string().trim().min(1).max(2000) })
@@ -548,10 +552,13 @@ export function contextWindow(capacity = 32000): Plugin {
               const body = render()
               const messages = pinned.messages.concat(body.messages)
               let tokens = schemaTokens + pinned.tokens + body.tokens - saved
-              if (finalAnswerOnly && tools.length) {
+              if ((finalAnswerOnly || checked) && tools.length) {
                 messages[0] = {
                   ...system,
-                  content: system.content.replace(instructions, answerInstructions),
+                  content: system.content.replace(
+                    instructions,
+                    finalAnswerOnly ? answerInstructions : checkedInstructions,
+                  ),
                 }
               }
               if (evicted.length) {
@@ -609,10 +616,6 @@ export function contextWindow(capacity = 32000): Plugin {
                   hint(`\n[Harness: ${usage}${turns}. If done, report results briefly.]`)
                 }
                 if (budget.signal && budget.step && tools.length) {
-                  if (checked)
-                    hint(
-                      '\n[Harness: Save confirmed. If done, default to one line on the outcome and checks or gaps. Skip the recap.]',
-                    )
                   const verifiedBatch =
                     current && !!last.verified && last.verified === last.messages.length - 1
                   const deferred =

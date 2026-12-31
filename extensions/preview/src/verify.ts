@@ -36,6 +36,9 @@ async function layout(listeners?: (target: EventTarget) => object) {
   let shortHeading = false
   let placeholderOnly = false
   let clippedPlaceholder = false
+  let overlap = ''
+  let sampled = 0
+  const range = document.createRange()
   let measure: CanvasRenderingContext2D | null | undefined
   function sampleInput(
     el: HTMLInputElement | HTMLTextAreaElement,
@@ -78,7 +81,6 @@ async function layout(listeners?: (target: EventTarget) => object) {
     )
       return
     const em = parseFloat(style.fontSize)
-    const range = document.createRange()
     range.selectNodeContents(el)
     // Inline spans and their text can produce overlapping fragments on the same line.
     const fragments = range.getClientRects()
@@ -91,11 +93,30 @@ async function layout(listeners?: (target: EventTarget) => object) {
     const width = Math.max(...tail.map((r) => r.right)) - Math.min(...tail.map((r) => r.left))
     shortHeading = width <= 1.5 * em && rects.some((r) => r.bottom < y && r.width >= 2 * em)
   }
+  // A hit at the button's center can miss its label, especially on maps.
+  function sampleLabel(button: HTMLButtonElement) {
+    const node = button.childElementCount === 1 ? button.firstElementChild! : button
+    if (
+      node.childNodes.length !== 1 ||
+      node.firstChild?.nodeType !== Node.TEXT_NODE ||
+      !node.checkVisibility({ visibilityProperty: true, opacityProperty: true })
+    )
+      return
+    range.selectNodeContents(node)
+    const [rect, wrapped] = range.getClientRects()
+    if (!rect || wrapped || rect.width < 8) return
+    const { left, top, width, height } = rect
+    const y = top + height / 2
+    for (const x of [left + width * 0.15, left + width * 0.85]) {
+      const hit = document.elementFromPoint(x, y)?.closest('button')
+      if (hit && hit !== button && hit.parentElement === button.parentElement)
+        return `${Math.round(x)},${Math.round(y)}`
+    }
+  }
   function sampleText(el: Element, style: CSSStyleDeclaration) {
     let text = style
     if (el instanceof HTMLButtonElement) {
       if (el.childNodes.length !== 1 || el.firstChild?.nodeType !== Node.TEXT_NODE) return
-      const range = document.createRange()
       range.selectNodeContents(el)
       if (!range.getBoundingClientRect().width) return
     } else {
@@ -219,6 +240,14 @@ async function layout(listeners?: (target: EventTarget) => object) {
     }
     const style = getComputedStyle(el)
     if (
+      !overlap &&
+      el instanceof HTMLButtonElement &&
+      top < root.clientHeight &&
+      rect.bottom > 0 &&
+      sampled++ < 32
+    )
+      overlap = sampleLabel(el) ?? ''
+    if (
       el.matches(':disabled,[aria-disabled=true],[tabindex="-1"]') ||
       style.pointerEvents === 'none' ||
       style.transform !== 'none'
@@ -302,7 +331,14 @@ async function layout(listeners?: (target: EventTarget) => object) {
       `Horizontal overflow · content ${content}px exceeds viewport ${viewport}px` +
         (outside.size ? ' · inspect ' + (container || [...outside.values()].join(', ')) : ''),
     )
-  return { issues: result, colors: [...colors], shortHeading, placeholderOnly, clippedPlaceholder }
+  return {
+    issues: result,
+    colors: [...colors],
+    shortHeading,
+    placeholderOnly,
+    clippedPlaceholder,
+    overlap,
+  }
 }
 
 // Compute the ratio outside the page. Only opaque, byte-valued sRGB is accepted.
@@ -523,6 +559,9 @@ async function check(browser: Browser, url: string, width: number, clicks: Step[
       if (result.value.shortHeading === true) advice.add('AICODE_HEADING')
       if (result.value.placeholderOnly === true) advice.add('AICODE_LABEL')
       if (result.value.clippedPlaceholder === true) advice.add('AICODE_PLACEHOLDER')
+      const { overlap } = result.value
+      if (typeof overlap === 'string' && /^\d{1,4},\d{1,4}$/.test(overlap))
+        advice.add('AICODE_OVERLAP ' + overlap)
       if (Array.isArray(result.value.colors))
         for (const pair of result.value.colors.slice(0, 32)) colors.add(pair)
     }
