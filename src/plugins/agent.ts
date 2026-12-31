@@ -13,7 +13,7 @@ import {
 } from '../contracts.ts'
 import type { Plugin } from '../core/index.ts'
 import { clip, positive } from '../shared.ts'
-import { checkReferences, replayGroups } from './context-reads.ts'
+import { checkedWrites, checkReferences, replayGroups } from './context-reads.ts'
 import type { ContextSource, Exchange } from './context.ts'
 import type { Outcome } from './tools.ts'
 import { AnswerReserved, RunMeter, TokenBudgetError, type ObserveRequest } from '../meter.ts'
@@ -414,81 +414,96 @@ async function loop(
       continue
     }
     validate(reply)
-    if (!reply.calls.length) {
-      // A second session may have invalidated a check while the provider
-      // was answering. Settle the new evidence before accepting this turn.
-      if (!finalAnswerOnly) await ctx.parallel('agent/settle', signal, 'answer')
-      if (!blocked || !ctx.bail('agent/block', signal)) await ctx.parallel('agent/finalize', signal)
-      signal.throwIfAborted()
-      blocked = ctx.bail('agent/block', signal)
+    let delivered: string | undefined
+    if (reply.calls.length) {
+      if (finalAnswerOnly || meter.steps >= end) break
+      const original = reply
+      const groups = presentation && reply.calls.map(presentation.expand)
+      if (groups?.some((group, i) => group.length !== 1 || group[0] !== original.calls[i])) {
+        if (groups.some((group, i) => group[0]?.id !== original.calls[i]!.id))
+          throw Error('Tool expansion must preserve the original call ID')
+        reply = { ...reply, calls: groups.flat() }
+        validate(reply)
+      }
+      meter.beforeTool()
+      // Omit volatile call IDs so a stuck model cannot loop by changing IDs.
+      const key = JSON.stringify(reply.calls.map((c) => [c.name, c.arguments]))
+      repeats = key === previous ? repeats + 1 : 1
+      if (repeats >= 3) throw new Error('Loop stopped after repeated identical tool requests')
+      previous = key
+      view.reserve(original)
+      ctx.emit('agent/calls', signal, reply)
+      emit({ type: 'tools', names: reply.calls.map((c) => c.name) })
+      const results = await ctx.tools.batch(reply.calls, signal, meter)
+      // Only a confirmed write earns another split. Reads and denials cannot
+      // keep a failed generation alive, and the run meter never resets.
+      const wrote = results.some((r) => r.ok && r.access === 'write')
+      if (wrote && recovery?.split) recovery = undefined
+      changed ||= wrote || results.some((r) => r.access === 'exec')
+      // Polling a changing read (e.g. a build log) is progress.
+      if (repeats === 2 && previousReads?.some((r, i) => r.content !== results[i]?.content))
+        repeats = 1
+      previousReads = results.every((r) => r.access === 'read') ? results : undefined
+      task.record?.batch(step, task.prompt, reply.calls, results, tools)
+      ctx.emit('agent/batch', signal, step, reply.calls, results)
+      emit({ type: 'results', ok: results.map((r) => r.ok) })
       const update = correction()
+      const replay =
+        groups && reply !== original
+          ? { reply: original, results: groupedResults(original, groups, results) }
+          : undefined
+      view.append(reply, results, update, step, replay)
       if (update) {
-        if (finalAnswerOnly) break
-        steer(update, blocked ? undefined : reply.content)
+        steer(update)
         continue
       }
-      if (blocked) {
-        // A rejected answer has no place in history. Leave room for a fix AND a final
-        // answer, and never reset the call/token limits or retry the same failure.
-        if (
-          !changed ||
-          repairs.has(blocked) ||
-          repairs.size >= 2 ||
-          end - meter.steps < 2 ||
-          meter.remaining <= tokens + 512
-        )
-          throw new Error(blocked)
-        repairs.add(blocked)
-        changed = false
-        retry = blocked
-        ctx.emit('agent/repair', signal, repairs.size, session)
-        continue
-      }
-      return {
-        answer: task.mask(reply.content),
-        steps: meter.steps,
-        usage: { ...meter.usage },
-        estimated: meter.estimated,
-      }
+      // Only the first reply can deliver with a write. A recovery step may
+      // intentionally be partial even when its static checks pass.
+      if (step !== 1 || blocked || original.calls.length !== 1) continue
+      const saved = results.at(-1)
+      if (!saved || results.some((r) => !r.ok || r.transformed || r.access !== 'write')) continue
+      const check = checkedWrites.get(saved)
+      if (!check?.answer || check.content !== saved.content) continue
+      if (ctx.get('processes')?.busy() || ctx.bail('agent/block', signal)) continue
+      delivered = check.answer
     }
-    if (finalAnswerOnly || meter.steps >= end) break
-    const original = reply
-    const groups = presentation && reply.calls.map(presentation.expand)
-    if (groups?.some((group, i) => group.length !== 1 || group[0] !== original.calls[i])) {
-      if (groups.some((group, i) => group[0]?.id !== original.calls[i]!.id))
-        throw Error('Tool expansion must preserve the original call ID')
-      reply = { ...reply, calls: groups.flat() }
-      validate(reply)
-    }
-    meter.beforeTool()
-    // Omit volatile call IDs so a stuck model cannot loop by changing IDs.
-    const key = JSON.stringify(reply.calls.map((c) => [c.name, c.arguments]))
-    repeats = key === previous ? repeats + 1 : 1
-    if (repeats >= 3) throw new Error('Loop stopped after repeated identical tool requests')
-    previous = key
-    view.reserve(original)
-    ctx.emit('agent/calls', signal, reply)
-    emit({ type: 'tools', names: reply.calls.map((c) => c.name) })
-    const results = await ctx.tools.batch(reply.calls, signal, meter)
-    // Only a confirmed write earns another split. Reads and denials cannot
-    // keep a failed generation alive, and the run meter never resets.
-    const wrote = results.some((r) => r.ok && r.access === 'write')
-    if (wrote && recovery?.split) recovery = undefined
-    changed ||= wrote || results.some((r) => r.access === 'exec')
-    // Polling a changing read (e.g. a build log) is progress.
-    if (repeats === 2 && previousReads?.some((r, i) => r.content !== results[i]?.content))
-      repeats = 1
-    previousReads = results.every((r) => r.access === 'read') ? results : undefined
-    task.record?.batch(step, task.prompt, reply.calls, results, tools)
-    ctx.emit('agent/batch', signal, step, reply.calls, results)
-    emit({ type: 'results', ok: results.map((r) => r.ok) })
+    // A second session may have invalidated a check while the provider
+    // was answering. Settle the new evidence before accepting this turn.
+    if (!finalAnswerOnly) await ctx.parallel('agent/settle', signal, 'answer')
+    if (!blocked || !ctx.bail('agent/block', signal)) await ctx.parallel('agent/finalize', signal)
+    signal.throwIfAborted()
+    blocked = ctx.bail('agent/block', signal)
     const update = correction()
-    const replay =
-      groups && reply !== original
-        ? { reply: original, results: groupedResults(original, groups, results) }
-        : undefined
-    view.append(reply, results, update, step, replay)
-    if (update) steer(update)
+    if (update) {
+      if (finalAnswerOnly) break
+      steer(update, blocked || delivered ? undefined : reply.content)
+      continue
+    }
+    if (blocked) {
+      // A rejected answer has no place in history. Leave room for a fix AND a final
+      // answer, and never reset the call/token limits or retry the same failure.
+      if (
+        !changed ||
+        repairs.has(blocked) ||
+        repairs.size >= 2 ||
+        end - meter.steps < 2 ||
+        meter.remaining <= tokens + 512
+      )
+        throw new Error(blocked)
+      repairs.add(blocked)
+      changed = false
+      retry = blocked
+      ctx.emit('agent/repair', signal, repairs.size, session)
+      continue
+    }
+    const answer = task.mask(delivered ?? reply.content)
+    if (delivered) emit({ type: 'text', text: (streamed ? '\n\n' : '') + answer })
+    return {
+      answer,
+      steps: meter.steps,
+      usage: { ...meter.usage },
+      estimated: meter.estimated,
+    }
   }
   throw new RangeError('Step limit reached before final answer')
 }

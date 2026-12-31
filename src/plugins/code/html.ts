@@ -16,10 +16,12 @@ export async function inspectPage(root: string, path: string, signal: AbortSigna
   const assets = new Set<string>()
   const ids = new Set<string>()
   const scripts: { text: string; offset: number }[] = []
+  const styles: [number, number][] = []
   const issues: string[] = []
   let base = false
   let viewport = false
   let page = false
+  let standalone = true
   for (let tag; (tag = tags.exec(html));) {
     const name = tag[1]?.toLowerCase()
     if (!name) continue
@@ -44,6 +46,7 @@ export async function inspectPage(root: string, path: string, signal: AbortSigna
       }
       tags.lastIndex = end.lastIndex
       if (name === 'script') body = html.slice(offset, close.index)
+      if (name === 'style') styles.push([offset, close.index])
     }
     const resource = name === 'script' || name === 'link'
     if (!resource && name !== 'meta' && !/\sid\s*=/i.test(tag[2])) continue
@@ -63,6 +66,8 @@ export async function inspectPage(root: string, path: string, signal: AbortSigna
       continue
     }
     if (!resource) continue
+    if (name === 'script' ? attrs.has('src') : attrs.get('rel')?.toLowerCase() === 'stylesheet')
+      standalone = false
     if (
       name === 'link' &&
       (attrs.get('rel')?.toLowerCase() !== 'stylesheet' || /\s(?:media|disabled)\b/i.test(tag[2]))
@@ -83,7 +88,10 @@ export async function inspectPage(root: string, path: string, signal: AbortSigna
       /^(?:\.\/)?[\w.-]+(?:\/[\w.-]+)*\.(?:m?js|css)$/i.test(url)
     )
       assets.add(url)
-    if (!attrs.has('src') && body.trim() && scripts.length < 8) scripts.push({ text: body, offset })
+    if (!attrs.has('src') && body.trim()) {
+      if (scripts.length < 8) scripts.push({ text: body, offset })
+      else standalone = false
+    }
   }
   if (base) assets.clear()
   if (page && !viewport) issues.push('no mobile viewport meta')
@@ -98,5 +106,26 @@ export async function inspectPage(root: string, path: string, signal: AbortSigna
       else issues.push('unchecked local asset')
     }
   }
-  return { content: html, scripts, assets, issues, missing }
+  standalone &&= page && !base && /<\/html\s*>\s*$/i.test(html)
+  const unused = standalone && !issues.length && unmatchedClass(html, styles)
+  if (unused) issues.push('Check .' + unused + ': styled states but no class reference outside CSS')
+  return { content: html, scripts, assets, issues, missing, standalone }
+}
+
+// A state selector needs its base class. Count references in markup and JS
+// so dynamically created controls do not need duplicate template markup.
+function unmatchedClass(html: string, styles: [number, number][]) {
+  const classes = new Set<string>()
+  for (const [from, to] of styles) {
+    const css = html.slice(from, to)
+    for (const [, name] of css.matchAll(/(?:^|[{},>+~\s])\.([a-z_][\w-]{0,63})(?=[:.[])/gi))
+      classes.add(name!)
+  }
+  let start = 0
+  for (const [from, to] of [...styles, [html.length, html.length] as const]) {
+    if (!classes.size) return
+    for (const [word] of html.slice(start, from).matchAll(/[\w-]+/g)) classes.delete(word)
+    start = to
+  }
+  return classes.values().next().value
 }

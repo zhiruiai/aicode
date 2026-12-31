@@ -4,11 +4,11 @@ import type { Context } from 'cordis'
 import type TS from 'typescript'
 import type { ToolCall } from '../../contracts.ts'
 import { clip, toolArgs } from '../../shared.ts'
-import { checkedWrites, transientReads } from '../context-reads.ts'
+import { batchReplies, checkedWrites, submittedReplies, transientReads } from '../context-reads.ts'
 import { checkCreate } from '../workspace/files.ts'
 import { rootFileCount } from '../workspace/scan.ts'
 import { probeSource } from '../workspace/schema.ts'
-import type { Outcome } from '../tools.ts'
+import { inlineChecks, type Outcome } from '../tools.ts'
 import { isPage, pageDiagnostics, previewAdvice } from './page.ts'
 import type { typeCases } from './cases.ts'
 import { entryReview } from './exports.ts'
@@ -257,6 +257,7 @@ export function verifyEdits(
 ) {
   const { root, getProject, contracts: pinned } = workspace
   ctx.on('verification/advice', previewAdvice)
+  const empty = new WeakSet<AbortSignal>()
   const advised = new WeakMap<AbortSignal, string[]>()
   const paths = new WeakMap<ToolCall, string>()
   // Keep only the final write per page, then only outstanding asset reports.
@@ -311,13 +312,14 @@ export function verifyEdits(
       ctx.get('workspaceEdits')?.root === root
     ) {
       const count = await rootFileCount(root, signal)
+      if (count === 0 && !ctx.bail('verification/current')) empty.add(signal)
       if (count !== undefined)
         initial.push({
           transient: true,
           defer: count === 0 ? ['list', 'search', 'read', 'edit', 'rename'] : undefined,
           text:
             count === 0
-              ? '\nEmpty workspace. For a standalone page, name the layout briefly and write one file in this reply. Build around one distinctive interactive visual. Skip filler. Use compact readable code, shared CSS and one data-driven render. At 320px keep labels in bounds and controls by results. Check contrast and edge states.'
+              ? '\nEmpty workspace. For a standalone page, write one file directly with final. Build around one distinctive interactive visual. Use compact readable code, shared CSS and one data-driven render. At 320px keep labels in bounds and controls by results. Check contrast, focus and edge states.'
               : `\nInitial workspace: ${count} visible file${count === 1 ? '' : 's'} total.`,
         })
     }
@@ -401,6 +403,8 @@ export function verifyEdits(
     const changed = renamed || [name!]
     for (const file of changed) state.files.add(file)
     checks.changed(signal, changed)
+    const answer = batchReplies.get(call)
+    if (answer) submittedReplies.set(result, { before: result.content, answer })
     state.last = result
     cases?.markChanged(signal)
     states.set(signal, state)
@@ -421,12 +425,22 @@ export function verifyEdits(
     const lastWrite = entries?.size && results.findLast((r) => r.ok && r.access === 'write')
     if (entries && lastWrite && ctx.tools.has('read')) {
       for (const [path, previous] of entries) {
-        const { text, pending, checked } = await pageDiagnostics(workspace, path, signal)
+        const { text, pending, checked, standalone } = await pageDiagnostics(
+          workspace,
+          path,
+          signal,
+        )
         const target = typeof previous === 'string' ? lastWrite : previous
         const before = target.content
         if (text !== previous) target.content += '\n' + text
-        if (checked && results.length === 1 && entries.size === 1 && results[0] === previous)
-          checkedWrites.set(target, { before, content: target.content })
+        if (checked && results.length === 1 && entries.size === 1 && results[0] === previous) {
+          const draft = empty.has(signal) ? submittedReplies.get(target) : undefined
+          const answer =
+            standalone && draft?.before === before && draft.source === standalone
+              ? draft.answer
+              : undefined
+          checkedWrites.set(target, { before, content: target.content, answer })
+        }
         if (pending) entries.set(path, text)
         else entries.delete(path)
       }
@@ -456,6 +470,7 @@ export function verifyEdits(
             (state.warning ?? `No new errors (TS/JS edits + importers, ${scope}).` + existing))
     }
     if (summary) result.content += '\n' + summary
+    const receipt = result.content
     const shown = advised.get(signal) ?? []
     if (changed && (!failure || state.contractFailure) && shown.length < 2) {
       const review = typeReview(getProject(), state.files, signal, state.before)
@@ -478,8 +493,22 @@ export function verifyEdits(
       if (missing) result.content += '\n' + missing
       const feedback = checks.recheck(signal)
       if (feedback) result.content += '\n' + feedback
-      if (!state.warning && !state.diagnostics && !missing && !feedback && !summary)
-        checkedWrites.set(result, { before, content: result.content })
+      if (!state.warning && !state.diagnostics && !missing && !feedback && !summary) {
+        const draft = submittedReplies.get(result)
+        const probe = inlineChecks.get(result)
+        const answer =
+          draft &&
+          probe &&
+          transientReads.get(probe)?.verified &&
+          before === draft.before + '\n' + probe.content &&
+          result.content === receipt &&
+          state.files.size === results.length &&
+          getProject().complete &&
+          !ctx.bail('verification/current')
+            ? draft.answer
+            : undefined
+        checkedWrites.set(result, { before, content: result.content, answer })
+      }
     }
   })
   ctx.on('agent/block', (signal) => states.get(signal)?.failure ?? cases?.failure(signal))

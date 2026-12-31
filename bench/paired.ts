@@ -312,6 +312,7 @@ const attempt = z.object({
   unmetered: count,
   usageByRequest: z.array(requestUsage.nullable()).max(limit).optional(),
   answered: z.boolean(),
+  inlineDelivery: z.literal(true).optional(),
   // Only known stop codes belong in the offline report, never provider text.
   incomplete: z
     .enum(['timeout', 'empty', 'length', 'steps', 'tokens', 'loop', 'verification'])
@@ -344,8 +345,12 @@ function totals(rows: Attempt[]) {
       : undefined
   // Mixed suites also contain named-file tasks where no map was requested.
   const mapRows = rows.filter((row) => row.repoMapSent !== undefined)
-  // An interrupted attempt's last tool request isn't a final reply.
-  const replies = rows.flatMap((r) => (r.answered && r.usageByRequest?.at(-1)) || [])
+  // A write carrying its own answer counts in full toward totals, never as a
+  // separate closing request. Incomplete attempts still suppress the breakdown.
+  const inline = rows.filter((r) => r.answered && r.inlineDelivery).length
+  const replies = rows.flatMap(
+    (r) => (r.answered && !r.inlineDelivery && r.usageByRequest?.at(-1)) || [],
+  )
   const first = rows.flatMap((r) => {
     const u = r.usageByRequest?.[0]
     return r.setupMs !== undefined && u?.firstDeltaMs !== undefined
@@ -363,8 +368,9 @@ function totals(rows: Attempt[]) {
         readsOfSavedVersion: rows.reduce((n, r) => n + r.readsOfSavedVersion!, 0),
       }),
     ...(rows.length > 0 &&
-      replies.length === rows.length && {
+      replies.length + inline === rows.length && {
         finalReplies: {
+          ...(inline && { inline }),
           input: replies.reduce((n, r) => n + r.input, 0),
           output: replies.reduce((n, r) => n + r.output, 0),
           ...(replies.every((r) => r.ms !== undefined) && {
@@ -506,6 +512,11 @@ function analyze(records: readonly unknown[]) {
     const id = [row.round, row.agent, row.task].join(':')
     if (seen.has(id)) throw Error('Duplicate trial')
     seen.add(id)
+    if (
+      row.inlineDelivery &&
+      (!row.answered || row.denied || !row.firstMutationOk || row.firstEditRequest !== row.requests)
+    )
+      throw Error('Inconsistent inline delivery')
     if (row.unmetered > row.requests || (row.status === 'passed' && (!row.answered || row.denied)))
       throw Error('Inconsistent trial outcome')
   }

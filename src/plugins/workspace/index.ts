@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { defineTool, toolParameters, type Tool } from '../../contracts.ts'
 import type { Plugin } from '../../core/index.ts'
 import { toolArgs } from '../../shared.ts'
+import { batchReplies } from '../context-reads.ts'
 import { inputErrors } from '../tools.ts'
 import type { FileApproval } from './approval.ts'
 import { edit, editList, plan } from './edit.ts'
@@ -14,6 +15,15 @@ import { readPage, scan } from './scan.ts'
 import { listing, path, probeSource, readRange, search } from './schema.ts'
 
 const probe = z.union([z.array(probeSource).length(2), probeSource]).optional()
+const create = z.strictObject({ path, content: z.string() })
+const checkedCreate = create.extend({
+  final: z
+    .string()
+    .optional()
+    .describe(
+      'For a complete standalone HTML page, include a brief final reply to send if static checks pass. Omit if more work remains. No browser claims.',
+    ),
+})
 const checkedEdit = edit.safeExtend({
   probe: probe.describe(
     'Type edge case on last edit: [actual,expected] (M=this module) or TS importing it via ./',
@@ -29,6 +39,12 @@ export function batchEdits(): Plugin {
     probe: probe.describe(
       'Optional edge case beyond auto-checks: [actual,expected] (M=last file) or TS importing it via ./',
     ),
+    final: z
+      .string()
+      .optional()
+      .describe(
+        'With probe, include a brief final reply if this completes the task and type checks pass. Omit if more work remains.',
+      ),
   })
   const legacyBatch = z.strictObject({ files: editList(checkedEdit) })
   return {
@@ -52,7 +68,7 @@ export function batchEdits(): Plugin {
             const args = toolArgs(call)
             if (!args || !('files' in args)) return [call]
             // Old calls may check individual files. Never mix the two forms.
-            const parser = checked && !('probe' in args) ? legacyBatch : input
+            const parser = checked && !('probe' in args || 'final' in args) ? legacyBatch : input
             const result = parser.safeParse(args)
             if (!result.success) {
               const invalid = { ...call }
@@ -69,6 +85,8 @@ export function batchEdits(): Plugin {
               ),
             }))
             if (files.some((file) => file.whole)) bindGroup(call, calls)
+            if (check && typeof args.final === 'string' && args.final.trim())
+              batchReplies.set(calls.at(-1)!, args.final.trim())
             return calls
           },
         }
@@ -170,7 +188,7 @@ export function workspaceTools(
       name: 'write',
       description: 'Create only. Use edit for existing files.',
       access: 'write',
-      schema: z.strictObject({ path, content: z.string() }),
+      schema: checkCode ? checkedCreate : create,
       async run({ path, content }, { signal }) {
         const revision = await commit(base, path, content, signal, undefined, journal, approve)
         return published(signal, 'Created ' + path, revision, content)

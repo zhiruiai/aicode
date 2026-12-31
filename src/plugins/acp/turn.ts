@@ -286,7 +286,14 @@ export function turn(
           : grants && (call.name === 'write' || call.name === 'edit')
             ? fileScope(input?.path)
             : undefined
-      const action = call.name + '\n' + text
+      // Changing the proposed reply does not change a refused file creation.
+      const identity =
+        call.name === 'write' &&
+        typeof input?.path === 'string' &&
+        typeof input.content === 'string'
+          ? JSON.stringify([input.path, input.content])
+          : text
+      const action = call.name + '\n' + identity
       if (refused.has(action)) throw Error('Already declined this turn. Do not retry.')
       if (!scope || !grants || !(await grants.permits(scope))) {
         const choices = scope && grants ? grants.choices(scope) : []

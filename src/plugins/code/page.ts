@@ -60,6 +60,7 @@ export async function pageDiagnostics(
     text: 'Static HTML check unavailable for ' + path,
     pending: false,
     checked: false,
+    standalone: undefined,
   }
   try {
     const page = await inspectPage(root, path, signal)
@@ -88,6 +89,7 @@ export async function pageDiagnostics(
       text: 'Static HTML ' + path + ': ' + summary,
       pending: missing.length > 0,
       checked: !issues.length,
+      standalone: page.standalone ? content : undefined,
     }
   } catch {
     signal.throwIfAborted()

@@ -57,6 +57,7 @@ export function metrics(
     caseRevisions: 0,
   }
   let calls: readonly ToolCall[] = []
+  let lastCall: ToolCall | undefined
   let grouped = 0
   let toolCalls = 0
   let toolErrors = 0
@@ -98,6 +99,7 @@ export function metrics(
             initial = undefined
             const reply = await model.complete(request)
             calls = reply.calls
+            lastCall = calls.length === 1 ? calls[0] : undefined
             if (!calls.length && !reply.content.trim()) emptyResponse = true
             return reply
           } catch (error) {
@@ -108,6 +110,11 @@ export function metrics(
           }
         },
       }
+    },
+    delivered(answer?: string) {
+      if (!answer?.trim() || !lastCall || !wrote || toolErrors) return false
+      const proposal = toolArgs(lastCall)?.final
+      return typeof proposal === 'string' && answer === proposal.trim()
     },
     attach(ctx: Context) {
       attached = true

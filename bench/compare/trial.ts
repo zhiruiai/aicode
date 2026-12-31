@@ -96,6 +96,7 @@ export async function execute(
   try {
     stats?.attach(app)
     const result = await app.agent.run(opts.prompt, { signal: opts.signal })
+    opts.onAnswer?.(result.answer)
     return !!result.answer.trim()
   } finally {
     await app.fiber.dispose()
@@ -161,7 +162,11 @@ export async function trial(
     pluginFocus?: boolean
     sharedFocus?: boolean
     /** Local review only. Keep submitted source out of trial records. */
-    onSubmission?: (sample: { first?: Task['files']; final: Task['files'] }) => void | Promise<void>
+    onSubmission?: (sample: {
+      first?: Task['files']
+      final: Task['files']
+      answer?: string
+    }) => void | Promise<void>
   } = {},
 ) {
   await using dir = await mkdtempDisposable(join(tmpdir(), 'aicode-compare-'))
@@ -184,6 +189,7 @@ export async function trial(
   // Pi has no SDK batch receipts. Its next dispatch follows the previous batch,
   // and the broker has already counted this request, including retries.
   let setupMs: number | undefined
+  let answer: string | undefined
   await using service = await broker(target, signal, send, {
     async beforeRequest(index) {
       if (index === 0) setupMs = Math.round(performance.now() - started)
@@ -196,6 +202,9 @@ export async function trial(
     paths,
     repoMap: task.repoMap,
     sharedFocus: options.sharedFocus,
+    onAnswer(text: string) {
+      answer = text
+    },
     prompt:
       task.prompt + ' Edit only existing files. TypeScript strict mode. No external dependencies.',
     model: target.model,
@@ -225,6 +234,9 @@ export async function trial(
   const ms = Math.round(performance.now() - started)
   const timedOut = signal.aborted
   const stats = service.stats
+  const inlineDelivery =
+    !stats.answered && completed && !timedOut && !stats.denied && observations.delivered(answer)
+  const answered = stats.answered || inlineDelivery
   if (!stats.requests)
     throw Error('No model requests. Check ' + agent + ' installation and configuration.')
   const final = await snapshot(root, task.files)
@@ -241,7 +253,7 @@ export async function trial(
   if (invalid && !timedOut) {
     status = 'files'
     diagnostics = [{ location: 'workspace', kind: invalid, count: 1 }]
-  } else if (!finalCode || !completed || !stats.answered || stats.denied) {
+  } else if (!finalCode || !completed || !answered || stats.denied) {
     status = 'agent'
     const kind = stats.denied ? 'request-limit' : !completed ? 'incomplete' : 'unanswered'
     diagnostics = [{ location: 'agent', kind, count: 1 }]
@@ -249,7 +261,7 @@ export async function trial(
     diagnostics = errors
     status = finalCode
   }
-  const observed = observations.report(failure, completed, stats.answered, stats.denied)
+  const observed = observations.report(failure, completed, answered, stats.denied)
   let firstEdit: 'passed' | 'assertions' | 'files' | null = null
   const initial = first.snapshot
   if (initial) {
@@ -275,6 +287,7 @@ export async function trial(
     await options.onSubmission({
       ...(initial && !initial.invalid && { first: changes(initial) }),
       final: changes(final),
+      ...(inlineDelivery && { answer }),
     })
   }
   return {
@@ -287,6 +300,7 @@ export async function trial(
     ...(setupMs !== undefined && { setupMs }),
     changed,
     ...stats,
+    ...(inlineDelivery && { answered, inlineDelivery: true as const, wireAnswered: false }),
     ...(service.usageByRequest.length && { usageByRequest: service.usageByRequest }),
     ...observed,
     ...(watchPi && !completed && !stats.denied && { incomplete: 'client' as const }),

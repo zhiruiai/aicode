@@ -507,6 +507,10 @@
         $('measure').add(new Option('末次请求耗时（秒）', 'last.ms'))
         $('measure').add(new Option('末次请求总 Token', 'last.tokens'))
         $('measure').add(new Option('末次请求输出 Token', 'last.output'))
+        if (!all((r) => !r.inlineDelivery) && all((r) => r.answered)) {
+          $('measure').add(new Option('独立收尾请求耗时（秒）', 'closing.ms'))
+          $('measure').add(new Option('独立收尾请求总 Token', 'closing.tokens'))
+        }
       }
       const interrupted = (r) => r.firstEdit === null && (r.changed || r.status === 'files')
       const stages = [
@@ -634,7 +638,9 @@
         const detail =
           last?.ms == null
             ? ''
-            : '，其中末轮共 ' +
+            : (last.inline
+                ? '，其中 ' + last.inline + ' 次随写入交付，独立收尾共 '
+                : '，独立收尾共 ') +
               fmt(last.input + last.output) +
               ' Token，耗时 ' +
               seconds(last.ms) +
@@ -709,7 +715,9 @@
         const [scope, field] = key.split('.')
         const value = (r) => {
           if (scope === 'activity') return r.setupMs + first(r).firstDeltaMs
-          const record = scope === 'first' ? first(r) : scope === 'last' ? last(r) : r
+          if (scope === 'closing' && r.inlineDelivery) return 0
+          const record =
+            scope === 'first' ? first(r) : scope === 'last' || scope === 'closing' ? last(r) : r
           const metric = field ?? key
           return metric === 'tokens' ? record.input + record.output : record[metric]
         }
@@ -753,6 +761,7 @@
               r.usageByRequest.forEach((u, i) => {
                 const amounts = u ? fmt(u.input) + ' / ' + fmt(u.output) : '缺少用量'
                 const line = ['#' + (i + 1), amounts]
+                if (r.inlineDelivery && i === r.requests - 1) line.push('随写入交付')
                 if (u?.probeOnlyAfterEdit) line.push('编辑后仅调用类型探针')
                 if (i === 0 && r.setupMs != null) line.push('启动 ' + r.setupMs + ' ms')
                 if (u?.firstDeltaMs != null) line.push('网关首响 ' + u.firstDeltaMs + ' ms')
