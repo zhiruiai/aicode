@@ -3,7 +3,13 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import * as local from '../../src/index.ts'
-import { grade, gradeDiagnostics, type GradeDiagnostic } from '../eval/grade.ts'
+import {
+  codeLib,
+  grade,
+  gradeDiagnostics,
+  taskPrompt,
+  type GradeDiagnostic,
+} from '../eval/grade.ts'
 import { limit } from '../eval/runner.ts'
 import type { Task } from '../eval/cases.ts'
 import { broker, type Target } from './broker.ts'
@@ -84,6 +90,7 @@ export async function execute(
     steps: opts.maxRequests ?? limit,
     maxOutput,
     checkCode: !opts.svg,
+    codeLib: opts.codeLib,
     focus: pluginFocus ? undefined : agent === 'focus' && opts.sharedFocus ? 'shared' : focus,
     plugins,
     ...(map && { repoMap: true }),
@@ -205,8 +212,8 @@ export async function trial(
     onAnswer(text: string) {
       answer = text
     },
-    prompt:
-      task.prompt + ' Edit only existing files. TypeScript strict mode. No external dependencies.',
+    codeLib,
+    prompt: taskPrompt(task),
     model: target.model,
     maxRequests: service.maxRequests,
     signal,

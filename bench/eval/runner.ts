@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createHarness, type Model, RunMeter } from '../../src/index.ts'
 import type { Task } from './cases.ts'
-import { grade } from './grade.ts'
+import { codeLib, grade, taskPrompt } from './grade.ts'
 
 export const limit = 12
 const tokenLimit = 250000
@@ -52,6 +52,7 @@ export async function runCase(
     contracts: contracts ? [examples] : undefined,
     write: true,
     checkCode: true,
+    codeLib,
     testFirst,
     learn: false,
     steps: limit,
@@ -101,10 +102,8 @@ export async function runCase(
   let status = 'passed'
   let error: string | undefined
   try {
-    const prompt =
-      task.prompt + ' Edit only existing files. TypeScript strict mode. No external dependencies.'
     await ctx.agent.run(
-      prompt +
+      taskPrompt(task) +
         (contracts ? ' See acceptance.ts for read-only examples. Fix all contract errors.' : ''),
       { parentMeter: meter },
     )

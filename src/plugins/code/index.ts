@@ -35,11 +35,13 @@ export function codeIntelligence(
     repoMap = false,
     testFirst = false,
     contracts = [],
+    codeLib,
   }: {
     verify?: boolean
     repoMap?: boolean
     testFirst?: boolean
     contracts?: readonly string[]
+    codeLib?: string
   } = {},
 ): Plugin {
   return {
@@ -60,7 +62,7 @@ export function codeIntelligence(
       let active: Project | undefined
       function getProject() {
         ctx.fiber.assertRunning()
-        return (active ??= project(require(compiler), base, pinned))
+        return (active ??= project(require(compiler), base, pinned, codeLib))
       }
       ctx.effect(() => () => active?.service.dispose())
       const { registerTools } = await import('./tools.ts')

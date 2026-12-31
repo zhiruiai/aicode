@@ -548,10 +548,11 @@ export function examples(ctx: Context, getProject: () => Project, verify: boolea
           ? ('TypeScript probe passed. ' + result.detail).trimEnd()
           : result.inconclusive
             ? result.detail
-            : 'TypeScript probe failed.' +
-              (tracked ? ' Related edits recheck the latest probe.' : '') +
-              '\n' +
-              result.detail
+            : 'TypeScript probe failed.\n' +
+              result.detail +
+              (tracked
+                ? '\nResolve this mismatch or explain it before finishing. Related edits recheck the probe.'
+                : '')
       // Keep the scope visible even if a long diagnostic is clipped.
       const scope = result.versions.size
         ? ''

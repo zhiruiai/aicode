@@ -296,6 +296,7 @@ export function typeReview(
   files: ReadonlySet<string>,
   signal: AbortSignal,
   before?: TS.Program,
+  verifiedExample = false,
 ) {
   const program = p.service.getProgram()
   if (!program) return
@@ -389,7 +390,7 @@ export function typeReview(
     // Optional type exploration must not invalidate a completed edit.
     signal.throwIfAborted()
   }
-  if (!review && conditional && !sample?.callback) review = advice
+  if (!review && conditional && !sample?.callback && !verifiedExample) review = advice
   const message = [boundary, review].filter(Boolean).join('\n')
   // A silent trial still consumes one review slot.
   if (!message && !compare && !fallback && !sample) return

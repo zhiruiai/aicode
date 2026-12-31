@@ -45,6 +45,8 @@ export interface HarnessOptions extends Limits, CommandOptions {
   recall?: boolean
   code?: boolean
   checkCode?: boolean
+  /** Bundled TypeScript standard library for code tools, e.g. es5 or es2022. */
+  codeLib?: string
   /** Attach named sources. 'shared' lets one file use the entire 8 KiB allowance. */
   focus?: boolean | 'shared'
   /** Attach a limited TS/JS map to the first request when no source path is named. */
@@ -115,6 +117,7 @@ export function codingPreset(options: HarnessOptions): Plugin[] {
   )
     plugins.push(
       codeIntelligence(root, {
+        codeLib: options.codeLib,
         verify: options.checkCode,
         repoMap: options.repoMap,
         testFirst: options.testFirst,

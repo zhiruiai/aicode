@@ -35,7 +35,7 @@ export function batchEdits(): Plugin {
   const batch = z.strictObject({ files: editList(edit) })
   const checkedBatch = batch.extend({
     probe: probe.describe(
-      'One focused check covering the edits: [actual,expected] (M=last file) or a short TS consumer via ./ that fails before the edit.',
+      'TS consumer via ./ covering all edits. Assert exact returns of changed callers and an API boundary. Or [actual,expected] (M=last file).',
     ),
     final: final.describe(
       'With probe, if complete on success, give one short sentence on outcome and checks. Omit if work remains.',
@@ -168,7 +168,7 @@ export function workspaceTools(
     defineTool({
       name: 'edit',
       description:
-        'Disjoint {old,new} edits. Match unique text in the original, including context for repeated names. Whole needs full read, attachment or version.',
+        'For search hits, use disjoint {old,new} edits. Each old must be unique in the original. Include import braces or call arguments.',
       access: 'write',
       schema: checkCode ? checkedEdit : edit,
       async run(args, { signal }) {

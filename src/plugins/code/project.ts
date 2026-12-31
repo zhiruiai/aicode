@@ -152,6 +152,7 @@ export function project(
   ts: typeof TS,
   root: string,
   contracts: ReadonlyMap<string, string> = new Map(),
+  codeLib?: string,
 ) {
   const nameOf = (file: string) => virtual(root, file)
   async function sourceName(path: string, signal: AbortSignal) {
@@ -197,6 +198,10 @@ export function project(
       .filter((entry) => entry.isFile() && /^lib\..*\.d\.ts$/.test(entry.name))
       .map((entry) => ['/lib/' + entry.name, join(libDir, entry.name)]),
   )
+  const standard = codeLib ?? 'es2024'
+  const library = '/lib/lib.' + standard + '.d.ts'
+  if (!/^es(?:5|20\d\d|next)$/.test(standard) || !manifest.has(library))
+    throw new Error('Expected a bundled ECMAScript library such as es5 or es2024')
   const libraries: Files = new Map()
   function lookup(name: string) {
     const path = manifest.get(name)
@@ -211,7 +216,7 @@ export function project(
     getScriptVersion: (name) => lookup(name)?.version ?? '',
     getScriptSnapshot: (name) => lookup(name)?.snapshot,
     getCurrentDirectory: () => base,
-    getDefaultLibFileName: () => '/lib/lib.es2024.d.ts',
+    getDefaultLibFileName: () => library,
     useCaseSensitiveFileNames: () => true,
     fileExists: (name) => files.has(name) || manifest.has(name),
     readFile: (name) => lookup(name)?.text,
@@ -560,6 +565,7 @@ export function project(
   return {
     ts,
     contracts,
+    codeLib,
     service,
     host,
     nameOf,

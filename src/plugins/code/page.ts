@@ -36,6 +36,10 @@ export function previewAdvice([program, script]: readonly string[]) {
       )
     if (/^AICODE_LABEL (320|1280)$/m.test(output))
       notes.push('A field relies on its placeholder. Add a persistent label (advisory).')
+    if (/^AICODE_DISABLED (320|1280)$/m.test(output))
+      notes.push(
+        'A button kept its colors and opacity when disabled. Check its state is obvious without hovering (advisory).',
+      )
     const clipped = /^AICODE_PLACEHOLDER (320|1280)$/m.exec(output)?.[1]
     if (clipped)
       notes.push(
@@ -44,7 +48,7 @@ export function previewAdvice([program, script]: readonly string[]) {
     const overlap = /^AICODE_OVERLAP (\d{1,4},\d{1,4}) (320|1280)$/m.exec(output)
     if (overlap)
       notes.push(
-        `A neighboring button may cover a label at (${overlap[1]}) in the ${overlap[2]}px viewport (advisory).`,
+        `A label may be covered at (${overlap[1]}) in the ${overlap[2]}px viewport. Check spacing and drawing order (advisory).`,
       )
     return notes.join('\n') || undefined
   }

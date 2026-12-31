@@ -33,11 +33,13 @@ async function layout(listeners?: (target: EventTarget) => object) {
   let container = ''
   const issues = new Set<string>()
   const colors = new Set<string>()
+  const buttons: [string, boolean][] = []
   let shortHeading = false
   let placeholderOnly = false
   let clippedPlaceholder = false
   let overlap = ''
   let sampled = 0
+  let labels = 0
   const range = document.createRange()
   let measure: CanvasRenderingContext2D | null | undefined
   function sampleInput(
@@ -205,6 +207,22 @@ async function layout(listeners?: (target: EventTarget) => object) {
             (display.endsWith('grid') ? ' and minmax(0,1fr) tracks' : '')
       }
     }
+    if (!overlap && el instanceof SVGTextElement && labels++ < 32) {
+      const { left, top, width, height } = el.getBoundingClientRect()
+      const x = left + width / 2
+      let visible = false,
+        covered = ''
+      for (const y of [top + height * 0.3, top + height * 0.7]) {
+        const stack = document.elementsFromPoint(x, y)
+        if (stack[0] === el) visible = true
+        else if (
+          (stack[0] instanceof SVGGeometryElement || stack[0] instanceof SVGUseElement) &&
+          stack.includes(el)
+        )
+          covered = `${Math.round(x)},${Math.round(y)}`
+      }
+      if (visible) overlap = covered
+    }
     const hidden =
       el.hasAttribute('hidden') ||
       (el instanceof SVGElement && Object.getOwnPropertyDescriptor(el, 'hidden')?.value === true)
@@ -242,6 +260,24 @@ async function layout(listeners?: (target: EventTarget) => object) {
       continue
     }
     const style = getComputedStyle(el)
+    if (
+      el instanceof HTMLButtonElement &&
+      el.id &&
+      height <= 80 &&
+      buttons.length < 32 &&
+      style.backgroundImage === 'none'
+    ) {
+      const key = JSON.stringify([
+        el.id,
+        el.ariaPressed,
+        style.color,
+        style.backgroundColor,
+        style.opacity,
+        style.filter,
+        style.textDecorationLine,
+      ])
+      if (key.length <= 256) buttons.push([key, el.matches(':disabled')])
+    }
     if (
       !overlap &&
       el instanceof HTMLButtonElement &&
@@ -337,6 +373,7 @@ async function layout(listeners?: (target: EventTarget) => object) {
   return {
     issues: result,
     colors: [...colors],
+    buttons,
     shortHeading,
     placeholderOnly,
     clippedPlaceholder,
@@ -468,6 +505,7 @@ async function check(browser: Browser, url: string, width: number, clicks: Step[
   const errors = new Set<string>()
   const colors = new Set<string>()
   const advice = new Set<string>()
+  const buttons = new Map<string, boolean>()
   let phase = ''
   const sources = new Map<string, string>()
   function report(message: string) {
@@ -559,6 +597,15 @@ async function check(browser: Browser, url: string, width: number, clicks: Step[
       if (exceptionDetails || !Array.isArray(result.value?.issues))
         throw Error('Page inspection failed')
       for (const issue of result.value.issues) report(issue)
+      // Compare observed states only. Border or icon changes can still be sufficient.
+      if (Array.isArray(result.value.buttons))
+        for (const pair of result.value.buttons.slice(0, 32)) {
+          if (!Array.isArray(pair)) continue
+          const [key, disabled] = pair
+          if (typeof key !== 'string' || key.length > 256 || typeof disabled !== 'boolean') continue
+          if (buttons.get(key) === !disabled) advice.add('AICODE_DISABLED')
+          buttons.set(key, disabled)
+        }
       if (result.value.shortHeading === true) advice.add('AICODE_HEADING')
       if (result.value.placeholderOnly === true) advice.add('AICODE_LABEL')
       if (result.value.clippedPlaceholder === true) advice.add('AICODE_PLACEHOLDER')

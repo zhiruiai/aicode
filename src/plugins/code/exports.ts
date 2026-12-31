@@ -73,15 +73,15 @@ function request(prompt: string, sourceName: (path: string) => string) {
     }
   }
   const pair = /\bboth types\b|两个类型|两种类型/i.test(text)
-  if (!names.size && !pair)
-    for (const name of text.match(/[A-Za-z_$][\w$]*/g) ?? []) names.add(name)
+  const inferred = !names.size && !pair
+  if (inferred) for (const name of text.match(/[A-Za-z_$][\w$]*/g) ?? []) names.add(name)
   const aliases = new Map<string, string>()
   for (const m of text.matchAll(/([A-Za-z_$][\w$]*)\s+as\s+(?:(?:a|an)\s+)?([A-Za-z_$][\w$]*)/g)) {
     if (/^(?:type|interface)$/.test(m[2]!)) types.add(m[1]!)
     if (/^(?:a|an|the|type|interface|default)$/.test(m[2]!)) continue
     aliases.set(m[1]!, m[2]!)
   }
-  return { files, entry, source, names, types, aliases, pair, excluded }
+  return { files, entry, source, names, types, aliases, pair, excluded, inferred }
 }
 
 // Never suggest a path that would resolve to a different same-stem file.
@@ -142,6 +142,8 @@ function review(
   const origins = new Map<string, { file: string; target: TS.Symbol } | null>()
   for (const source of modules) {
     if (source === entry || (task.source && source.fileName !== task.source)) continue
+    // Incidental mentions in caller instructions don't request exports from untouched inputs.
+    if (task.inferred && !task.source && task.excluded.has(source.fileName)) continue
     for (const symbol of exportsOf(source)) {
       const { name } = symbol
       if (name === 'default' || (!task.names.has(name) && !task.pair)) continue

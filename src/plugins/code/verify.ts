@@ -212,7 +212,10 @@ async function compare(
       let known: ReturnType<typeof resolvedBindings> | undefined
       return issues.filter((d) => {
         // Incomplete declarations can hide array constraints, index keys or paired types.
-        if ([2313, 2321, 2370, 2536, 2540, 2574, 2578, 2684, 2749].includes(d.code))
+        if (
+          [2313, 2321, 2352, 2370, 2536, 2540, 2574, 2578, 2684, 2749].includes(d.code) ||
+          (p.codeLib && (d.code === 2550 || d.code === 2583))
+        )
           return p.complete && !missing
         if (localErrors.has(d.code)) return !(missing && (d.code === 2339 || d.code === 2551))
         if (localBindingError(p, program, d)) return true
@@ -353,10 +356,11 @@ export function verifyEdits(
       if (count !== undefined)
         initial.push({
           transient: true,
-          defer: count === 0 ? ['list', 'search', 'read', 'edit', 'rename'] : undefined,
+          defer:
+            count === 0 ? ['list', 'search', 'read', 'edit', 'rename', 'checkpoint'] : undefined,
           text:
             count === 0
-              ? '\nEmpty workspace. For a standalone page, lead with one brief layout choice and call write once with final in this reply. Make the interaction the visual centerpiece. Reuse shapes, CSS and one render. At 320px keep type legible, labels clear of art and controls near results. Check contrast and focus. Make disabled states distinct even on selected or primary controls.'
+              ? '\nEmpty workspace. For a standalone page, open with one design choice and write once with final when ready. Give the main visual depth and material detail. Draw values to scale, including zero. Keep labels above graphics through state changes. Distinguish selection, focus and disabled states. At 320px keep controls in reach and numbers legible.'
               : `\nInitial workspace: ${count} visible file${count === 1 ? '' : 's'} total.`,
         })
     }
@@ -550,9 +554,16 @@ export function verifyEdits(
     }
     if (summary) result.content += '\n' + summary
     const receipt = result.content
+    const probe = inlineChecks.get(result)
     const shown = advised.get(signal) ?? []
     if (changed && (!failure || state.contractFailure) && shown.length < 2) {
-      const review = typeReview(getProject(), state.files, signal, state.before)
+      const review = typeReview(
+        getProject(),
+        state.files,
+        signal,
+        state.before,
+        !!probe && checks.receipts.has(probe),
+      )
       if (review) {
         const { candidate, message } = review
         if (message && !shown.includes(message) && checks.visible(signal, message)) {
@@ -574,7 +585,6 @@ export function verifyEdits(
       if (feedback) result.content += '\n' + feedback
       if (!state.warning && !state.diagnostics && !missing && !feedback && !summary) {
         const draft = submittedReplies.get(result)
-        const probe = inlineChecks.get(result)
         const answer =
           draft &&
           probe &&

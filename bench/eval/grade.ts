@@ -4,7 +4,14 @@ import ts from 'typescript'
 import type { Task } from './cases.ts'
 
 // No generated code runs. Only fixture files and this library are visible to the compiler.
-const lib = await readFile(join(dirname(ts.getDefaultLibFilePath({})), 'lib.es5.d.ts'), 'utf8')
+export const codeLib = 'es5'
+const library = 'lib.' + codeLib + '.d.ts'
+const lib = await readFile(join(dirname(ts.getDefaultLibFilePath({})), library), 'utf8')
+export const taskPrompt = (task: Task) =>
+  task.prompt +
+  ' Edit only existing files. TypeScript strict mode, ' +
+  codeLib.toUpperCase() +
+  ' standard library only. No external dependencies.'
 const checks = `
 type Check<T extends true> = T
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends
@@ -68,7 +75,7 @@ const heldOut = '/held-out.ts'
 
 async function evaluate(task: Task, root: string): Promise<Failure | undefined> {
   const files = new Map([
-    ['/lib.es5.d.ts', lib],
+    ['/' + library, lib],
     [heldOut, checks + task.assertions],
   ])
   for (const name of Object.keys(task.files)) {
@@ -95,7 +102,7 @@ async function evaluate(task: Task, root: string): Promise<Failure | undefined> 
         const source = files.get(name)
         return source === undefined ? undefined : ts.createSourceFile(name, source, version)
       },
-      getDefaultLibFileName: () => '/lib.es5.d.ts',
+      getDefaultLibFileName: () => '/' + library,
       getCurrentDirectory: () => '/',
       getCanonicalFileName: (name) => name,
       useCaseSensitiveFileNames: () => true,
@@ -147,7 +154,7 @@ export interface GradeDiagnostic {
 }
 
 function location(task: Task, name?: string) {
-  if (!name || name === '/lib.es5.d.ts') return 'compiler'
+  if (!name || name === '/' + library) return 'compiler'
   if (name === heldOut) return 'checks'
   return task.unchanged?.includes(name.slice(1)) ? 'protected' : 'source'
 }

@@ -23,7 +23,12 @@ export function editList<T extends z.ZodObject>(item: T) {
 export const edit = z
   .strictObject({
     path,
-    whole: z.boolean().optional().describe('True for a complete file in new. Omit old.'),
+    whole: z
+      .boolean()
+      .optional()
+      .describe(
+        'Replace a complete file in new. Omit old. Requires read, attachment or version. Search snippets do not count.',
+      ),
     ...hunk.partial().shape,
     edits: editList(hunk).optional(),
     version: z.string().optional(),

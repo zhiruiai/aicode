@@ -14,6 +14,7 @@ export interface ReferenceOptions {
   /** Also permit creation at the explicitly listed fixture paths. */
   allowCreate?: boolean
   repoMap?: boolean
+  codeLib?: string
   sharedFocus?: boolean
   /** Actual SDK delivery. Tool-call arguments alone are not an answer. */
   onAnswer?: (answer: string) => void

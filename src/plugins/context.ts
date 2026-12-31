@@ -606,7 +606,7 @@ export function contextWindow(capacity = 32000): Plugin {
                   : 0
                 if (files.some((s) => s.requestedFiles) && tools.some((t) => t.name === 'read'))
                   hint(
-                    '\n[Harness: Reuse attached sources. Batch read only missing files. For a refactor, briefly name the contract change and act in this reply.]',
+                    '\n[Harness: Reuse attachments. For refactors, briefly name the API change, then act. Read missing callers together and check their exact return types.]',
                   )
                 const pressure = tokens >= limit * 0.8 || budget.remaining < tokens * 2
                 if (pressure || (budget.steps <= 3 && !checked)) {
