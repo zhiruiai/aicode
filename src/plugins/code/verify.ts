@@ -368,7 +368,7 @@ export function verifyEdits(
               : undefined,
           text:
             count === 0
-              ? '\nEmpty workspace. For a new page, open with one brief layout choice and write in the same reply. Make the working object the centerpiece. Use authentic materials, depth and precise markings. Align readouts and controls with the parts they affect. Compose for phone and desktop. Keep changing values legible, disabled states clear and keyboard focus visible.'
+              ? '\nEmpty workspace. For a new page, open with one brief layout choice and write in the same reply. Center the working object. Use convincing materials, depth and calibrated marks. Link controls to effects by position and labels, not color alone. Design for phone and desktop. Keep changing values legible, disabled states clear and keyboard focus visible.'
               : `\nInitial workspace: ${count} visible file${count === 1 ? '' : 's'} total.`,
         })
     }

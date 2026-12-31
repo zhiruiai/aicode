@@ -4,10 +4,7 @@ import type { Snapshot } from './files.ts'
 import { path } from './schema.ts'
 
 const hunk = z.strictObject({
-  old: z
-    .string()
-    .min(1)
-    .describe('Unique original text. Include surrounding syntax for repeated names.'),
+  old: z.string().min(1),
   new: z.string(),
 })
 

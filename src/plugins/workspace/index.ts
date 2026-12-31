@@ -181,7 +181,7 @@ export function workspaceTools(
     defineTool({
       name: 'edit',
       description:
-        'For short complete files use whole:true and new. For snippets, match unique original lines in {old,new}. Merge nearby changes.',
+        'For short complete files use whole:true and new. In {old,new} or edits, match unique original text. Include surrounding syntax for repeated names. Merge nearby changes.',
       access: 'write',
       schema: checkCode ? checkedEdit : edit,
       async run(args, { signal }) {

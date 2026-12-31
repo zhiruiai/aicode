@@ -480,7 +480,7 @@ function color(css: string) {
 }
 
 // Only use the first stack frame matching a document or script we served.
-function pageError(error: Error, sources: Map<string, string>, findings?: Set<string>) {
+function pageError(error: Error, sources: Map<string, string>, record: (issue: string) => void) {
   const message = (error.name + ' · ' + error.message)
     .split(/[\r\n]/, 1)[0]!
     .replace(/(?:https?:\/\/|data:|blob:)\S+/gi, '[URL]')
@@ -491,13 +491,11 @@ function pageError(error: Error, sources: Map<string, string>, findings?: Set<st
     if (url?.origin !== origin) continue
     const path = sources.get(url.pathname)
     if (!path) continue
-    if (findings && findings.size < 6) {
-      // Use only a known exception class and coordinates within the served document.
-      const kind = /^(Reference|Type|Syntax|Range)Error$/.test(error.name)
-        ? error.name
-        : 'Script error'
-      findings.add(kind + ' at line ' + match[2] + ', column ' + match[3])
-    }
+    // Use only a known exception class and coordinates within the served document.
+    const kind = /^(Reference|Type|Syntax|Range)Error$/.test(error.name)
+      ? error.name
+      : 'Script error'
+    record(kind + ' at line ' + match[2] + ', column ' + match[3])
     return `${path.slice(-128)}:${match[2]}:${match[3]} · ${message}`
   }
   return message
@@ -635,6 +633,11 @@ async function check(
   })
   const errors = new Set<string>()
   const findings = new Set<string>()
+  let defect: string | undefined
+  function record(issue: string, required = true) {
+    if (required) defect ??= issue
+    if (findings.size < 6) findings.add(issue)
+  }
   const colors = new Set<string>()
   const advice = new Set<string>()
   const images: { state: string; image: ImageAttachment }[] = []
@@ -707,7 +710,7 @@ async function check(
           "Failed to read the 'serviceWorker' property from 'Navigator': Service worker is disabled because the context is sandboxed and lacks the 'allow-same-origin' flag."
       ) {
         workerProbe = false
-      } else report(pageError(error, sources, sample && findings))
+      } else report(pageError(error, sources, record))
     })
     page.on('console', (msg) => {
       if (msg.type() !== 'error') return
@@ -720,10 +723,14 @@ async function check(
     // Chromium can draw a partial shape without throwing a script exception.
     session.on('Log.entryAdded', ({ entry }) => {
       if (entry.source !== 'rendering' || entry.level !== 'error') return
-      const issue = entry.text.includes('<path> attribute d:')
-        ? 'Invalid SVG path data'
-        : 'Browser rendering error'
-      findings.add(issue)
+      const path = entry.text.includes('<path> attribute d:')
+      let issue = path ? 'Invalid SVG path data' : 'Browser rendering error'
+      // Point to the drawing call without relaying page-controlled log text or URLs.
+      const frame = entry.stackTrace?.callFrames.find((f) => f.url === url)
+      if (frame) issue += ` at line ${frame.lineNumber + 1}, column ${frame.columnNumber + 1}`
+      if (entry.text.includes('Unexpected end of attribute'))
+        issue += ' (check incomplete commands or extra coordinates)'
+      record(issue, path)
       report(issue)
     })
     await session.send('Log.enable')
@@ -735,8 +742,7 @@ async function check(
       const path = source?.origin === origin && sources.get(source.pathname)
       if (!path) return
       report(`${path.slice(-128)}:${e.lineNumber + 1}:${e.columnNumber + 1}`)
-      if (sample && findings.size < 6)
-        findings.add(`Script error at line ${e.lineNumber + 1}, column ${e.columnNumber + 1}`)
+      record(`Script error at line ${e.lineNumber + 1}, column ${e.columnNumber + 1}`)
     })
     await session.send('Runtime.enable')
     if (clicks.length || sample) {
@@ -775,7 +781,7 @@ async function check(
           // Preserve both views without forwarding expected values or browser logs.
           const failed = `Step ${step} failed`
           report(failed)
-          findings.add(failed)
+          record(failed)
         }
         if (errors.size) break
       }
@@ -795,7 +801,13 @@ async function check(
           /^(Horizontal overflow|Broken image|Tiny hit area|No click handler|Clipped|Offscreen|Covered|Visible despite hidden) · /.exec(
             issue,
           )
-        if (kind) findings.add(kind[1]!)
+        if (kind && findings.size < 6) {
+          const bounds =
+            /content \d{1,6}px exceeds viewport \d{1,6}px|\d{1,5}×\d{1,5} at -?\d{1,5},-?\d{1,5}/.exec(
+              issue,
+            )
+          record(kind[1]! + (bounds ? ' · ' + bounds[0] : ''), false)
+        }
       }
       // Compare observed states only. Border or icon changes can still be sufficient.
       if (Array.isArray(result.value.buttons))
@@ -862,6 +874,7 @@ async function check(
     width,
     images,
     failed: !!errors.size,
+    defect,
     tapped: !!phase && !clicks.length,
   }
 }
@@ -943,10 +956,12 @@ export function browserReview(
     channel = 'chrome',
     screenshots,
     interact,
+    requireRepair,
   }: {
     channel?: 'chrome' | 'msedge'
     screenshots?: boolean
     interact?: boolean | readonly string[]
+    requireRepair?: boolean
   } = {},
 ): Plugin {
   const steps = typeof interact === 'object' ? interact : []
@@ -956,6 +971,8 @@ export function browserReview(
     name: 'browser-review',
     apply(ctx) {
       const masks = new WeakMap<AbortSignal, (s: string) => string>()
+      const failures = new WeakMap<AbortSignal, string>()
+      if (requireRepair) ctx.on('agent/block', (signal) => failures.get(signal))
       ctx.on('agent/open', (signal, { mask }) => {
         masks.set(signal, mask)
       })
@@ -976,12 +993,16 @@ export function browserReview(
           )
           const frames = reports.flatMap((r) => r.images)
           const failed = reports.some((r) => r.failed)
+          // Only confirmed defects use the agent's existing bounded repair loop.
+          const defect = requireRepair && reports.find((r) => r.defect)?.defect
+          if (defect) failures.set(signal, defect)
+          else if (!failed) failures.delete(signal)
           const note = [
             'Offline browser · ' + states.join(' · '),
             frames.length && 'Captured views: ' + frames.map((f) => f.state).join(', '),
             previewNotes(diagnostics),
             failed
-              ? 'Fix reported page defects and check the next preview before finishing.'
+              ? 'Fix the standalone page in a single-file edit and check the next preview before finishing.'
               : 'Compare the drawing to the displayed values. Check legibility, collisions and control states in each view. Fix concrete defects only.',
           ]
             .filter(Boolean)
