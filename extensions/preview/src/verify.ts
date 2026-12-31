@@ -717,6 +717,16 @@ async function check(
       else if (/(?:script|style).*Content Security Policy/i.test(text)) report(text)
     })
     const session = await context.newCDPSession(page)
+    // Chromium can draw a partial shape without throwing a script exception.
+    session.on('Log.entryAdded', ({ entry }) => {
+      if (entry.source !== 'rendering' || entry.level !== 'error') return
+      const issue = entry.text.includes('<path> attribute d:')
+        ? 'Invalid SVG path data'
+        : 'Browser rendering error'
+      findings.add(issue)
+      report(issue)
+    })
+    await session.send('Log.enable')
     // Parse errors have no JavaScript stack. Chromium still reports their
     // zero-based source position separately from Playwright's pageerror.
     session.on('Runtime.exceptionThrown', ({ exceptionDetails: e }) => {
@@ -965,17 +975,18 @@ export function browserReview(
             (r) => r.reportText + (r.tapped ? ' (initial and after first enabled button tap)' : ''),
           )
           const frames = reports.flatMap((r) => r.images)
+          const failed = reports.some((r) => r.failed)
           const note = [
             'Offline browser · ' + states.join(' · '),
             frames.length && 'Captured views: ' + frames.map((f) => f.state).join(', '),
             previewNotes(diagnostics),
-            reports.some((r) => r.failed)
+            failed
               ? 'Fix reported page defects and check the next preview before finishing.'
               : 'Compare the drawing to the displayed values. Check legibility, collisions and control states in each view. Fix concrete defects only.',
           ]
             .filter(Boolean)
             .join('\n')
-          return { note, images: frames.map((f) => f.image) }
+          return { note, images: frames.map((f) => f.image), passed: !failed && !diagnostics }
         } catch {
           signal.throwIfAborted()
           return {

@@ -73,7 +73,7 @@ AICode 实现了 [Agent Client Protocol v1](https://agentclientprotocol.com/prot
 
 客户端在 `initialize` 的 `clientCapabilities._meta` 中按需设置下列布尔字段。仅使用 `agentCapabilities._meta` 明确返回 `true` 的功能。
 
-- `aicode/progress` 通过 `agent_thought_chunk` 发送公开状态。请求超过 2.5 秒仍无正文或工具调用时，区分等待响应和网关已响应两种状态。后者仅表示收到成功的 HTTP 响应头。工具名尚未确定时，首段参数到达即显示已接收的字节数，确认名称后补充工具名。进度不含参数原文，也不代表已批准或执行。不要将这些状态拼到回答里。每次模型请求结束时，`session_info_update` 的 `_meta["aicode/request"]` 提供单次用量，未报告时为 `null`。最终轮次用量已包含这些请求，不能再次累加。
+- `aicode/progress` 通过 `agent_thought_chunk` 发送公开状态。每轮首个模型请求等待 1.2 秒仍无正文或工具调用时提示进度，后续请求等 2.5 秒。网关已响应仅表示收到成功的 HTTP 响应头。工具名尚未确定时，首段参数到达即显示已接收的字节数，确认名称后补充工具名。进度不含参数原文，也不代表已批准或执行。不要将这些状态拼到回答里。每次模型请求结束时，`session_info_update` 的 `_meta["aicode/request"]` 提供单次用量，未报告时为 `null`。最终轮次用量已包含这些请求，不能再次累加。
 - `aicode/commands` 需同时启用 `--acp-grants`。单段纯文本 `/permissions`（可选 `session` 或 `reset`）和 `/compact`（可追加压缩要求）成功时返回 `_meta["aicode/ephemeral"] = true`。这类结果不写入问答历史，客户端须保留原修订号和中断草稿。`/compact` 可请求当前模型并产生费用，其用量单独计量。未协商此功能的客户端仍使用旧的权限查询逻辑。
 - `aicode/steer` 允许给正在运行的 `session/prompt` 添加要求。发起该轮时在 `_meta["aicode/turnId"]` 中提供唯一标识（1 至 256 个 UTF-16 单元）。随后请求 `_aicode/steer`，参数为 `{ sessionId, turnId, prompt }`。每条最多 32768 个 UTF-16 单元，最多同时等待 8 条。客户端等回执时仍须处理审批、取消等消息。
 

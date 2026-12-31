@@ -24,6 +24,7 @@ export const requestUsage = z
     ms: tokens.optional(),
     headersMs: tokens.optional(),
     firstDeltaMs: tokens.optional(),
+    firstToolMs: tokens.optional(),
     probeOnlyAfterEdit: z.literal(true).optional(),
     textChars: tokens.optional(),
     reasoningTokens: tokens.optional(),
@@ -31,6 +32,11 @@ export const requestUsage = z
   .refine((u) => u.reasoningTokens === undefined || u.reasoningTokens <= u.output)
   .refine((u) => u.headersMs === undefined || u.headersMs <= (u.firstDeltaMs ?? u.ms ?? -1))
   .refine((u) => u.firstDeltaMs === undefined || (u.ms !== undefined && u.firstDeltaMs <= u.ms))
+  .refine(
+    (u) =>
+      u.firstToolMs === undefined ||
+      (u.firstDeltaMs !== undefined && u.firstDeltaMs <= u.firstToolMs && u.firstToolMs <= u.ms!),
+  )
 const part = z.object({
   content: z.string().nullish(),
   tool_calls: z
@@ -151,6 +157,7 @@ export async function broker(
       const type = response.headers.get('content-type') ?? 'application/json'
       let usage
       let firstDeltaMs
+      let firstToolMs
       let stop = false
       let content = ''
       for await (const data of frames(response, signal)) {
@@ -159,8 +166,10 @@ export async function broker(
         const choice = item.choices[0]
         if (choice?.finish_reason === 'stop') stop = true
         const delta = choice?.message ?? choice?.delta
-        if (delta?.content?.trim() || delta?.tool_calls?.some((t) => t.function?.name?.trim()))
-          firstDeltaMs ??= Math.round(performance.now() - started)
+        if (delta?.tool_calls?.some((t) => t.function?.name?.trim()))
+          firstToolMs ??= Math.round(performance.now() - started)
+        if (delta?.content?.trim() || firstToolMs !== undefined)
+          firstDeltaMs ??= firstToolMs ?? Math.round(performance.now() - started)
         content += delta?.content ?? ''
       }
       const raw = await bodyText
@@ -178,6 +187,7 @@ export async function broker(
           ms,
           headersMs,
           ...(firstDeltaMs !== undefined && { firstDeltaMs }),
+          ...(firstToolMs !== undefined && { firstToolMs }),
           textChars: content.length,
           ...(reasoningTokens !== undefined &&
             reasoningTokens <= usage.completion_tokens && {

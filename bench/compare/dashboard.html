@@ -498,6 +498,8 @@
       if (timed) {
         $('measure').add(new Option('启动至首次响应（秒）', 'activity.ms'))
         $('measure').add(new Option('网关首次响应（秒）', 'first.firstDeltaMs'))
+        if (all((r) => first(r).firstToolMs != null))
+          $('measure').add(new Option('首请求出现工具名（秒）', 'first.firstToolMs'))
         if (all((r) => first(r).headersMs != null)) {
           $('measure').add(new Option('首请求等待响应头（秒）', 'first.headersMs'))
           $('measure').add(new Option('响应头到首段内容或工具名（秒）', 'first.afterHeadersMs'))
@@ -771,6 +773,7 @@
                 if (i === 0 && r.setupMs != null) line.push('启动 ' + r.setupMs + ' ms')
                 if (u?.headersMs != null) line.push('收到响应头 ' + u.headersMs + ' ms')
                 if (u?.firstDeltaMs != null) line.push('网关首响 ' + u.firstDeltaMs + ' ms')
+                if (u?.firstToolMs != null) line.push('首个工具名 ' + u.firstToolMs + ' ms')
                 if (u?.ms != null) line.push(seconds(u.ms) + ' 秒')
                 if (u?.textChars != null) line.push('正文 ' + fmt(u.textChars) + ' 字符')
                 if (u?.reasoningTokens != null)

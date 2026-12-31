@@ -368,7 +368,7 @@ export function verifyEdits(
               : undefined,
           text:
             count === 0
-              ? '\nEmpty workspace. For a new interface, lead with one concrete design choice and build around the working object. Give it authentic materials, dimensional lighting and precise markings. Align the controls and readouts with what they affect. Compose for phone and desktop separately. Reserve space for changing values, show why actions are unavailable and keep keyboard focus visible.'
+              ? '\nEmpty workspace. For a new page, open with one brief layout choice and write in the same reply. Make the working object the centerpiece. Use authentic materials, depth and precise markings. Align readouts and controls with the parts they affect. Compose for phone and desktop. Keep changing values legible, disabled states clear and keyboard focus visible.'
               : `\nInitial workspace: ${count} visible file${count === 1 ? '' : 's'} total.`,
         })
     }
@@ -536,6 +536,8 @@ export function verifyEdits(
             (await ctx.serial('code/preview', path, standalone, signal))
           if (rendered) {
             target.content += '\n' + rendered.note
+            // Allow a later checked edit to retire this source. The model still reviews the views.
+            if (rendered.passed) checkedWrites.set(target, { before, content: target.content })
             if (rendered.images.length)
               previews.set(target, { content: target.content, images: rendered.images })
           } else if (review && empty.has(signal)) target.content += '\n' + review

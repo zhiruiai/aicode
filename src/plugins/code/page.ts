@@ -11,7 +11,7 @@ declare module 'cordis' {
       path: string,
       html: string,
       signal: AbortSignal,
-    ): Promise<{ note: string; images: ImageAttachment[] } | undefined>
+    ): Promise<{ note: string; images: ImageAttachment[]; passed?: boolean } | undefined>
   }
 }
 

@@ -46,6 +46,7 @@ function requestProgress(update: (event: object) => void, mask: (value: string) 
       _meta: { 'aicode/request': usage ? tokenUsage(usage) : null },
     })
   let onText: (() => void) | undefined
+  let silenceMs = 1200
   const observe: ObserveRequest = (worker) => {
     if (worker) return { finish: charge } // Workers already have separate activity rows.
     let bytes = 0,
@@ -68,7 +69,8 @@ function requestProgress(update: (event: object) => void, mask: (value: string) 
         waiting = true
         status(responded ? receiving : '等待模型响应')
       }
-    }, 2500)
+    }, silenceMs)
+    silenceMs = 2500
     onText = () => {
       clearTimeout(timer)
       if (waiting) status(' · 已收到正文\n')

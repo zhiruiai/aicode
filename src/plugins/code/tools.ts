@@ -181,7 +181,9 @@ export async function registerTools(
     verifyEdits(ctx, workspace, checks, cases)
   }
   const description =
-    (checking ? 'TS/JS edits auto-check indexed importers and recheck examples. ' : 'TS/JS. ') +
+    (checking
+      ? 'TS/JS edits recheck indexed importers and examples. For complex generics prefer precise overloads over unsafe casts. '
+      : 'TS/JS. ') +
     'readImpact(path): preview importers only (direct tool). impact: paths. map(query/path), retrieve(query), diagnostics(path) incl. HTML. Preview renamePublic for API + callers, rename keeps re-exports. 1-based line,column. query=new name.'
   const tool = defineTool({
     name: 'code',
