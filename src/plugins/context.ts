@@ -28,6 +28,8 @@ export interface Exchange {
 export interface ContextSource {
   /** A transient source is included on the first request only. */
   transient?: true
+  /** Tools unnecessary on the first request while this transient observation is visible. */
+  defer?: readonly string[]
   text: string
   /** More names than attached files means discovery is incomplete. */
   requestedFiles?: number
@@ -613,14 +615,20 @@ export function contextWindow(capacity = 32000): Plugin {
                     )
                   const verifiedBatch =
                     current && !!last.verified && last.verified === last.messages.length - 1
-                  const projected = ctx.bail(
-                    'context/tools',
-                    budget.signal,
-                    tools,
-                    { step: budget.step, left: budget.steps, focused, verifiedBatch },
-                    hint,
-                  )
-                  if (projected && projected !== tools) {
+                  const deferred =
+                    budget.step === 1 ? sources.flatMap((s) => (s.transient && s.defer) || []) : []
+                  const candidates = deferred.length
+                    ? tools.filter((t) => !deferred.includes(t.name))
+                    : tools
+                  const projected =
+                    ctx.bail(
+                      'context/tools',
+                      budget.signal,
+                      candidates,
+                      { step: budget.step, left: budget.steps, focused, verifiedBatch },
+                      hint,
+                    ) ?? candidates
+                  if (projected !== tools) {
                     const savings = definitions - estimate(projected)
                     if (savings >= 0) {
                       tokens -= savings

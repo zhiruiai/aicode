@@ -302,14 +302,22 @@ export function verifyEdits(
   ctx.on('agent/start', async (signal, notes, data, initial) => {
     const resumed: readonly string[] = (await ctx.get('tasks')?.resuming(signal)) ?? []
     const tools = ctx.tools
-    if (initial && !resumed.length && !pinned.size && tools.has('list') && tools.has('write')) {
+    if (
+      initial &&
+      !resumed.length &&
+      !pinned.size &&
+      tools.has('list') &&
+      tools.has('write') &&
+      ctx.get('workspaceEdits')?.root === root
+    ) {
       const count = await rootFileCount(root, signal)
       if (count !== undefined)
         initial.push({
           transient: true,
+          defer: count === 0 ? ['list', 'search', 'read', 'edit', 'rename'] : undefined,
           text:
             count === 0
-              ? '\nWorkspace scan found no visible files. No need to list again. For a standalone page, write one self-contained file. Use distinctive type and a crafted visual. At 320px keep key values legible and touch targets near results. Label inputs. Check errors, undo and repeat use.'
+              ? '\nEmpty workspace. For a standalone page, write one file. Lead with the working UI. Use expressive type, one original visual and reusable styles. At 320px keep diagrams fully visible, text clear of artwork and controls near results. Check contrast and edge cases.'
               : `\nInitial workspace: ${count} visible file${count === 1 ? '' : 's'} total.`,
         })
     }
