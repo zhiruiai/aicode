@@ -611,7 +611,7 @@ export function contextWindow(capacity = 32000): Plugin {
                 if (budget.signal && budget.step && tools.length) {
                   if (checked)
                     hint(
-                      '\n[Harness: Save confirmed. If done, report results and check scope now.]',
+                      '\n[Harness: Save confirmed. If done, default to one line on the outcome and checks or gaps. Skip the recap.]',
                     )
                   const verifiedBatch =
                     current && !!last.verified && last.verified === last.messages.length - 1

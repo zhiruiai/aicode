@@ -29,7 +29,7 @@ async function layout(listeners?: (target: EventTarget) => object) {
   const root = document.documentElement
   const viewport = root.clientWidth
   const content = root.scrollWidth
-  const outside = new Set<string>()
+  const outside = new Map<string, string>()
   let container = ''
   const issues = new Set<string>()
   const colors = new Set<string>()
@@ -159,13 +159,14 @@ async function layout(listeners?: (target: EventTarget) => object) {
   const elements = document.body.getElementsByTagName('*')
   inspect: for (let i = 0; i < Math.min(2048, elements.length) && issues.size < 6; i++) {
     const el = elements[i]!
-    if (
-      content > viewport &&
-      !container &&
-      outside.size < 4 &&
-      el.getBoundingClientRect().right > viewport
-    ) {
-      outside.add(label(el))
+    const bounds =
+      content > viewport && !container && outside.size < 4 ? el.getBoundingClientRect() : undefined
+    if (bounds && bounds.right > viewport) {
+      const name = label(el)
+      outside.set(
+        name,
+        `${name} (${getComputedStyle(el).position}, x=${Math.round(bounds.left)}..${Math.round(bounds.right)}px)`,
+      )
       // A single oversized track can push every sibling beyond the viewport.
       const parent = el.parentElement
       if (
@@ -186,7 +187,7 @@ async function layout(listeners?: (target: EventTarget) => object) {
     const target = el.matches('img,button,input[type=submit],input[type=button],[role=button]')
     if (!hidden && !target && !el.matches('h1,:placeholder-shown')) continue
     if (!el.checkVisibility({ visibilityProperty: true, opacityProperty: true })) continue
-    const rect = el.getBoundingClientRect()
+    const rect = bounds ?? el.getBoundingClientRect()
     const { left, top, width, height } = rect
     const box = `${label(el)} ${size(rect)} at ${Math.round(left)},${Math.round(top)}`
     // CSS may override the HTML hidden state. SVG elements do not implement
@@ -299,7 +300,7 @@ async function layout(listeners?: (target: EventTarget) => object) {
   if (content > viewport)
     result.unshift(
       `Horizontal overflow · content ${content}px exceeds viewport ${viewport}px` +
-        (outside.size ? ' · inspect ' + (container || [...outside].join(', ')) : ''),
+        (outside.size ? ' · inspect ' + (container || [...outside.values()].join(', ')) : ''),
     )
   return { issues: result, colors: [...colors], shortHeading, placeholderOnly, clippedPlaceholder }
 }
