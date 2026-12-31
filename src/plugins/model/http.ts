@@ -161,6 +161,13 @@ export async function jsonOnce(
   return firstFrame(response, signal, 1024 * 1024)
 }
 
+export function retryAfterMs(headers: Headers) {
+  const after = headers.get('retry-after')
+  if (!after) return
+  const ms = /^\d+$/.test(after) ? Number(after) * 1000 : Date.parse(after) - Date.now()
+  return Number.isFinite(ms) ? Math.max(0, ms) : undefined
+}
+
 async function backoff(response: Response, signal: AbortSignal, wait: number) {
   const { status } = response
   if (status === 400 || status === 422) {
@@ -172,12 +179,8 @@ async function backoff(response: Response, signal: AbortSignal, wait: number) {
       if (error instanceof IncompleteResponse) throw error
     }
   } else await response.body?.cancel()
-  const after = response.headers.get('retry-after')
-  if (after) {
-    const ms = /^\d+$/.test(after) ? Number(after) * 1000 : Date.parse(after) - Date.now()
-    if (Number.isFinite(ms)) wait = Math.max(0, ms)
-  }
-  return [408, 429, 500, 502, 503, 504, 529].includes(status) ? wait : undefined
+  if (![408, 429, 500, 502, 503, 504, 529].includes(status)) return
+  return retryAfterMs(response.headers) ?? wait
 }
 
 // Retrying after an SSE delta could duplicate visible output or a tool invocation.

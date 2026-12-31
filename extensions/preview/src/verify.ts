@@ -635,6 +635,7 @@ async function check(
   const findings = new Set<string>()
   let defect: string | undefined
   function record(issue: string, required = true) {
+    if (phase === 'After tap · ') issue = phase + issue
     if (required) defect ??= issue
     if (findings.size < 6) findings.add(issue)
   }
@@ -797,15 +798,28 @@ async function check(
       const capture = sample?.screenshots && !errors.size && page.url().split('#')[0] === url
       for (const issue of result.value.issues) {
         report(issue)
+        if (sample && issue.startsWith('Horizontal overflow · ')) {
+          // Confirm the document, not an intentionally scrollable panel, with Chromium.
+          const { cssContentSize, cssLayoutViewport } = await session.send('Page.getLayoutMetrics')
+          const viewport = cssLayoutViewport.clientWidth
+          const content = cssContentSize.width
+          if (content > viewport) {
+            const track = /\((?:inline-)?(?:grid|flex), \d{1,6}px wide, contents \d{1,6}px\)/.exec(
+              issue,
+            )
+            const hint = track ? ' · check child min-width ' + track[0] : ''
+            record(
+              `Horizontal overflow · content ${content}px exceeds viewport ${viewport}px` + hint,
+            )
+          }
+          continue
+        }
         const kind =
-          /^(Horizontal overflow|Broken image|Tiny hit area|No click handler|Clipped|Offscreen|Covered|Visible despite hidden) · /.exec(
+          /^(Broken image|Tiny hit area|No click handler|Clipped|Offscreen|Covered|Visible despite hidden) · /.exec(
             issue,
           )
         if (kind && findings.size < 6) {
-          const bounds =
-            /content \d{1,6}px exceeds viewport \d{1,6}px|\d{1,5}×\d{1,5} at -?\d{1,5},-?\d{1,5}/.exec(
-              issue,
-            )
+          const bounds = /\d{1,5}×\d{1,5} at -?\d{1,5},-?\d{1,5}/.exec(issue)
           record(kind[1]! + (bounds ? ' · ' + bounds[0] : ''), false)
         }
       }
@@ -978,6 +992,7 @@ export function browserReview(
       })
       ctx.on('code/preview', async (path, html, signal) => {
         if (path !== entry) return
+        if (failures.has(signal)) failures.set(signal, 'Browser recheck incomplete.')
         if (masks.get(signal)?.(html) !== html)
           return { note: 'Browser preview skipped for protected content.', images: [] }
         try {

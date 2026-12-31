@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { z } from 'zod'
-import { frames, modelHeaders } from '../../src/plugins/model/http.ts'
+import { frames, modelHeaders, retryAfterMs } from '../../src/plugins/model/http.ts'
 import { effort, wireProvider } from '../../src/plugins/model/thinking.ts'
 import { limit } from '../eval/runner.ts'
 import { maxOutput } from './options.ts'
@@ -146,6 +146,9 @@ export async function broker(
       const headersMs = Math.round(performance.now() - started)
       if (!response.ok) {
         await response.body?.cancel()
+        // Preserve provider backoff without forwarding arbitrary headers or error bodies.
+        const wait = retryAfterMs(response.headers)
+        if (wait !== undefined) res.setHeader('retry-after', Math.ceil(wait / 1000))
         return reject(response.status)
       }
       // Time the upstream stream as it arrives. Keep forwarding gated on the

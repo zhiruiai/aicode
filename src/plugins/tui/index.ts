@@ -63,6 +63,7 @@ export function tui(options: TuiOptions) {
     (text) => feed.add(text),
   )
   let step = ''
+  let generating = ''
   // An approval can replace a queued transcript frame before it is painted.
   // Keep the latest redacted check visible alongside the pending change.
   let lastCheck = ''
@@ -231,7 +232,7 @@ export function tui(options: TuiOptions) {
       frame = undefined
       if (signal.aborted || suspended) return
       const status = current
-        ? [`运行中 ${Math.floor((Date.now() - started) / 1000)}s`, step, 'Ctrl+C 取消']
+        ? [`运行中 ${Math.floor((Date.now() - started) / 1000)}s`, generating, step, 'Ctrl+C 取消']
             .filter(Boolean)
             .join(' · ')
         : usage
@@ -378,7 +379,22 @@ export function tui(options: TuiOptions) {
         let result
         try {
           result = await agent.run(packet.prompt, {
-            observeRequest: stream?.observeRequest,
+            observeRequest(worker) {
+              const observer = stream?.observeRequest?.(worker)
+              return {
+                ...observer,
+                onToolStart(call) {
+                  observer?.onToolStart?.(call)
+                  if (worker || call.index || !/^[\w.-]{1,128}$/.test(call.name)) return
+                  generating = '正在生成工具调用 · ' + filter.mask(call.name)
+                  redraw()
+                },
+                finish(usage, outcome) {
+                  if (!worker) generating = ''
+                  observer?.finish(usage, outcome)
+                },
+              }
+            },
             images,
             references: packet.references,
             recoveryPrompt: line,
