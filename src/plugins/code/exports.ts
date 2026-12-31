@@ -20,7 +20,7 @@ function role(before: string, after: string) {
   if (/从\s*$/.test(before) && /^\s*(?:中|里)?导出/.test(after)) return 1
   if (
     /\b(?:re-?)?exports?\b[^.!?\n]{0,96}\b(?:in|at)\s*$/i.test(before) ||
-    /^\s*(?:(?:to |should |must )?(?:re-?)?exports?\b|中?(?:重新|再)?导出)/i.test(after)
+    /^\s*(?:(?:(?:to |should |must )(?:re-?)?|re-?)exports?\b|中?(?:重新|再)?导出)/i.test(after)
   )
     return 2
   return /\b(?:re-?)?exports?\b[^.!?\n]{0,96}\bfrom\s*$/i.test(before) ? 1 : 0
@@ -64,21 +64,23 @@ function request(prompt: string, sourceName: (path: string) => string) {
   const names = new Set<string>()
   const types = new Set<string>()
   for (const m of text.matchAll(
-    /\b(?:re-?)?exports?\s+(type\s+)?([A-Za-z_$][\w$]*)\s+(?:as|from|through|in|via|at|to)\b/gi,
+    /\b(?:re-?)?exports?\s+(type\s+)?([A-Za-z_$][\w$]*(?:(?:,\s*|\s+and\s+)[A-Za-z_$][\w$]*)*)\s+(?:as|from|through|in|via|at|to)\b/gi,
   )) {
-    const name = m[2]!
-    if (/^(?:it|them|this|these|that|all)$/i.test(name)) continue
-    names.add(name)
-    if (m[1]) types.add(name)
+    for (const name of m[2]!.split(/,\s*|\s+and\s+/i)) {
+      if (/^(?:it|them|this|these|that|all)$/i.test(name)) continue
+      names.add(name)
+      if (m[1]) types.add(name)
+    }
   }
-  if (!names.size) for (const name of text.match(/[A-Za-z_$][\w$]*/g) ?? []) names.add(name)
+  const pair = /\bboth types\b|两个类型|两种类型/i.test(text)
+  if (!names.size && !pair)
+    for (const name of text.match(/[A-Za-z_$][\w$]*/g) ?? []) names.add(name)
   const aliases = new Map<string, string>()
   for (const m of text.matchAll(/([A-Za-z_$][\w$]*)\s+as\s+(?:(?:a|an)\s+)?([A-Za-z_$][\w$]*)/g)) {
     if (/^(?:type|interface)$/.test(m[2]!)) types.add(m[1]!)
     if (/^(?:a|an|the|type|interface|default)$/.test(m[2]!)) continue
     aliases.set(m[1]!, m[2]!)
   }
-  const pair = /\bboth types\b|两个类型|两种类型/i.test(text)
   return { files, entry, source, names, types, aliases, pair, excluded }
 }
 

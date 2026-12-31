@@ -4,7 +4,7 @@ import { z } from 'zod'
 import { defineTool, toolParameters, type Tool } from '../../contracts.ts'
 import type { Plugin } from '../../core/index.ts'
 import { toolArgs } from '../../shared.ts'
-import { batchReplies } from '../context-reads.ts'
+import { batchChecks } from '../context-reads.ts'
 import { inputErrors } from '../tools.ts'
 import type { FileApproval } from './approval.ts'
 import { edit, editList, plan } from './edit.ts'
@@ -15,14 +15,12 @@ import { readPage, scan } from './scan.ts'
 import { listing, path, probeSource, readRange, search } from './schema.ts'
 
 const probe = z.union([z.array(probeSource).length(2), probeSource]).optional()
+const final = z.string().optional()
 const create = z.strictObject({ path, content: z.string() })
 const checkedCreate = create.extend({
-  final: z
-    .string()
-    .optional()
-    .describe(
-      'For a complete standalone HTML page, include a brief final reply to send if static checks pass. Omit if more work remains. No browser claims.',
-    ),
+  final: final.describe(
+    'Finished standalone page only. Name the file in one sentence. Checks cover HTML references and script syntax only, not behavior or layout.',
+  ),
 })
 const checkedEdit = edit.safeExtend({
   probe: probe.describe(
@@ -37,14 +35,11 @@ export function batchEdits(): Plugin {
   const batch = z.strictObject({ files: editList(edit) })
   const checkedBatch = batch.extend({
     probe: probe.describe(
-      'Check the change with [actual,expected] (M=last file, tuples for multiple cases) or a TS consumer importing via ./ that fails before the edit.',
+      'One focused check covering the edits: [actual,expected] (M=last file) or a short TS consumer via ./ that fails before the edit.',
     ),
-    final: z
-      .string()
-      .optional()
-      .describe(
-        'With probe, include a brief final reply if this completes the task and type checks pass. Omit if more work remains.',
-      ),
+    final: final.describe(
+      'With probe, if complete on success, give one short sentence on outcome and checks. Omit if work remains.',
+    ),
   })
   const legacyBatch = z.strictObject({ files: editList(checkedEdit) })
   return {
@@ -85,8 +80,11 @@ export function batchEdits(): Plugin {
               ),
             }))
             if (files.some((file) => file.whole)) bindGroup(call, calls)
-            if (check && typeof args.final === 'string' && args.final.trim())
-              batchReplies.set(calls.at(-1)!, args.final.trim())
+            if (check)
+              batchChecks.set(calls.at(-1)!, {
+                multiple: files.length > 1,
+                answer: typeof args.final === 'string' ? args.final.trim() : undefined,
+              })
             return calls
           },
         }

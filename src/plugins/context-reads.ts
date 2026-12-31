@@ -7,7 +7,7 @@ export const minSharedOutput = 160
 
 // A verification plugin may append a durable receipt after the read finishes.
 export const transientReads = new WeakMap<Outcome, { content: string; verified: boolean }>()
-export const batchReplies = new WeakMap<ToolCall, string>()
+export const batchChecks = new WeakMap<ToolCall, { multiple: boolean; answer?: string }>()
 export const submittedReplies = new WeakMap<
   Outcome,
   { before: string; source?: string; answer: string }

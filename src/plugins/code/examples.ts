@@ -561,8 +561,8 @@ export function examples(ctx: Context, getProject: () => Project, verify: boolea
             : 'Use ./ imports to check saved code.\n')
       const review = advice(signal, result)
       if (!review && result.reusable) return confirm(result, verifiedProbe)
-      if (!review && result.comparable && target && !candidates.has(signal))
-        return confirm(result, text)
+      // A batch can import through a public entry. The verifier checks every edited file.
+      if (!review && result.comparable && !candidates.has(signal)) return confirm(result, text)
       return (
         scope + clip(text, 23000) + review + (workspace && p.partial ? '\n[partial index]' : '')
       )

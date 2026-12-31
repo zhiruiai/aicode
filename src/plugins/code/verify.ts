@@ -4,7 +4,7 @@ import type { Context } from 'cordis'
 import type TS from 'typescript'
 import type { ToolCall } from '../../contracts.ts'
 import { clip, toolArgs } from '../../shared.ts'
-import { batchReplies, checkedWrites, submittedReplies, transientReads } from '../context-reads.ts'
+import { batchChecks, checkedWrites, submittedReplies, transientReads } from '../context-reads.ts'
 import { checkCreate } from '../workspace/files.ts'
 import { rootFileCount } from '../workspace/scan.ts'
 import { probeSource } from '../workspace/schema.ts'
@@ -59,6 +59,43 @@ function contractIssue(d: TS.Diagnostic) {
       diagnosticToken(d),
     )
   return true
+}
+
+// A newly rejected input only proves a stricter API when the same imported
+// function or type still accepts a separate example. Ignore bare declarations.
+function pairedUse(
+  p: Project,
+  program: TS.Program,
+  file: string,
+  errors: readonly TS.Diagnostic[],
+) {
+  const { ts } = p
+  const checker = program.getTypeChecker()
+  const accepted = new Set<TS.Symbol>()
+  const newlyRejected = new Set<TS.Symbol>()
+  const unit = program.getSourceFile(file)!
+  for (const s of unit.statements) {
+    const unused = errors.some(
+      ({ start }) => start !== undefined && s.pos <= start && start < s.end,
+    )
+    if (!unused && s.getFullText(unit).includes('@ts-')) continue
+    function record(value: TS.Expression, type?: TS.TypeNode) {
+      const ref =
+        type && ts.isTypeReferenceNode(type)
+          ? type.typeName
+          : ts.isCallExpression(value)
+            ? value.expression
+            : undefined
+      const symbol = ref && checker.getSymbolAtLocation(ref)
+      if (symbol && symbol.flags & ts.SymbolFlags.Alias)
+        (unused ? newlyRejected : accepted).add(symbol)
+    }
+    if (ts.isExpressionStatement(s)) record(s.expression)
+    if (ts.isVariableStatement(s))
+      for (const d of s.declarationList.declarations)
+        if (d.initializer) record(d.initializer, d.type)
+  }
+  return Array.from(newlyRejected).some((symbol) => accepted.has(symbol))
 }
 
 async function affected(p: Project, changed: Set<string>, signal: AbortSignal) {
@@ -175,7 +212,7 @@ async function compare(
       let known: ReturnType<typeof resolvedBindings> | undefined
       return issues.filter((d) => {
         // Incomplete declarations can hide array constraints, index keys or paired types.
-        if ([2313, 2321, 2370, 2536, 2574, 2578, 2749].includes(d.code))
+        if ([2313, 2321, 2370, 2536, 2540, 2574, 2578, 2684, 2749].includes(d.code))
           return p.complete && !missing
         if (localErrors.has(d.code)) return !(missing && (d.code === 2339 || d.code === 2551))
         if (localBindingError(p, program, d)) return true
@@ -319,7 +356,7 @@ export function verifyEdits(
           defer: count === 0 ? ['list', 'search', 'read', 'edit', 'rename'] : undefined,
           text:
             count === 0
-              ? '\nEmpty workspace. For a standalone page, write one file directly with final. Build around one distinctive interactive visual. Use compact readable code, shared CSS and one data-driven render. At 320px keep labels in bounds and controls by results. Check contrast, focus and edge states.'
+              ? '\nEmpty workspace. For a standalone page write once with final. Make the main interaction a distinctive visual with precise geometry, strong type and visible state changes. Reuse shapes, CSS and one data-driven render. At 320px keep labels clear and controls beside results. Check contrast, focus and edge states.'
               : `\nInitial workspace: ${count} visible file${count === 1 ? '' : 's'} total.`,
         })
     }
@@ -372,10 +409,12 @@ export function verifyEdits(
             typeAssertion('Check', args.probe[0], args.probe[1]),
         )
       : args.probe
+    // A batch consumer chooses its own imports. Only the shorthand binds M to the last file.
+    const batch = batchChecks.get(call)?.multiple && typeof args.probe === 'string'
     return {
       id: call.id + '/probe',
       name: 'code',
-      arguments: JSON.stringify({ op: 'probe', path: args.path, source }),
+      arguments: JSON.stringify({ op: 'probe', path: batch ? undefined : args.path, source }),
     }
   })
   ctx.on('code/renamed', (files, signal) => {
@@ -403,7 +442,7 @@ export function verifyEdits(
     const changed = renamed || [name!]
     for (const file of changed) state.files.add(file)
     checks.changed(signal, changed)
-    const answer = batchReplies.get(call)
+    const answer = batchChecks.get(call)?.answer
     if (answer) submittedReplies.set(result, { before: result.content, answer })
     state.last = result
     cases?.markChanged(signal)
@@ -428,11 +467,10 @@ export function verifyEdits(
     for (const file of state.files) if (!evidence.versions.has(file)) return false
     if (evidence.reusable) return true
     // A consumer can prove this change without being safe to cache. Replay it
-    // against the original files in memory. An unused negative directive alone
-    // is not evidence that a positive use of the API was repaired.
+    // against the original files in memory. A stricter API must also have a
+    // passing consumer outside the statements rejected by the new version.
     if (!state.before) return false
     try {
-      // Ignore module and binding errors. Importing a new name alone tests no behavior.
       function rejects(source: string, before?: TS.Program) {
         using trial = p.probe(source, signal)
         if (before)
@@ -448,7 +486,12 @@ export function verifyEdits(
           !missingModule(d) &&
           !localBindingError(p, program, d) &&
           contractIssue(d)
-        return before ? errors.some(mismatch) : errors.length > 0 && errors.every(mismatch)
+        if (!errors.length) return false
+        if (!before) return errors.every(mismatch)
+        return (
+          errors.some(mismatch) ||
+          (errors.every((d) => d.code === 2578) && pairedUse(p, program, trial.file, errors))
+        )
       }
       return (!evidence.plain || rejects(evidence.plain)) && rejects(evidence.source, state.before)
     } catch {
