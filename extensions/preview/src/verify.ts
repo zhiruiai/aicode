@@ -692,17 +692,18 @@ async function activate(button: Locator, touch: boolean, timeout = 2000, point?:
   else await button.click({ timeout, position })
 }
 
-async function press(page: Page, action: string, touch: boolean) {
+async function press(page: Page, action: string, touch: boolean, early: boolean) {
   const [id, point] = action.split('@')
   const selector = point ? '' : ':is(button,input[type=button],input[type=submit],[role=button])'
   const button = page.locator(`${selector}[id="${id}"]`)
   // Playwright call logs can include DOM excerpts and form values.
   try {
-    await activate(button, touch, 2000, point)
+    await activate(button, touch, early ? 250 : 2000, point)
   } catch (error) {
+    const wait = early ? ' after 250ms (provisional)' : ' within 2s'
     throw new StepError(
       error instanceof Error && error.name === 'TimeoutError'
-        ? 'Target not actionable within 2s'
+        ? 'Target not actionable' + wait
         : 'Expected a unique, actionable target',
     )
   }
@@ -734,7 +735,7 @@ async function interact(
     }))
   try {
     if (action.startsWith('+')) await advance(session, Number(action))
-    else await press(page, action, touch)
+    else await press(page, action, touch, early)
     if (check) {
       await page
         .waitForFunction((matches) => matches(), check, { timeout: early ? 250 : 2000 })
