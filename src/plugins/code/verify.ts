@@ -368,7 +368,7 @@ export function verifyEdits(
               : undefined,
           text:
             count === 0
-              ? '\nEmpty workspace. For a new page, open with one brief layout choice and write in the same reply. Center the working object. Use convincing materials, depth and calibrated marks. Link controls to effects by position and labels, not color alone. Design for phone and desktop. Keep changing values legible, disabled states clear and keyboard focus visible.'
+              ? '\nEmpty workspace. For a new page, open with one short visual decision, then write in the same reply. Lead with a distinctive finished example. Echo its shapes and typography in the controls. Give the work room, make changes visible, and keep labels and keyboard focus clear on desktop and phone.'
               : `\nInitial workspace: ${count} visible file${count === 1 ? '' : 's'} total.`,
         })
     }
@@ -525,16 +525,22 @@ export function verifyEdits(
         const before = target.content
         if (text !== previous) target.content += '\n' + text
         if (checked && results.length === 1 && entries.size === 1 && results[0] === previous) {
-          const draft = empty.has(signal) ? submittedReplies.get(target) : undefined
-          const answer =
-            standalone && draft?.before === before && draft.source === standalone
-              ? draft.answer
-              : undefined
+          const draft = submittedReplies.get(target)
           const receipt = target.content
           const rendered =
             standalone &&
             before.endsWith(' · version ' + contentVersion(standalone)) &&
             (await ctx.serial('code/preview', path, standalone, signal))
+          // A partial edit needs a real browser check, even when the caller
+          // supplies a handoff. A static-only receipt can release a new page.
+          const answer =
+            standalone &&
+            draft?.before === before &&
+            draft.source === standalone &&
+            (draft.edited ? rendered && rendered.deliver && !pinned.size : empty.has(signal)) &&
+            !ctx.bail('verification/current')
+              ? draft.answer
+              : undefined
           if (rendered) {
             target.content += '\n' + rendered.note
             // A browser check can outlive the write. Never release a proposed

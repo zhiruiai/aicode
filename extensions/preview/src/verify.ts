@@ -652,10 +652,17 @@ function observeText({ output, expected }: Step) {
 // A clipped button can share its bounding box with every other segment.
 // Choose a point owned by this button; Playwright still checks actionability.
 async function activate(button: Locator, touch: boolean, timeout = 2000, point?: string) {
+  // Normal controls already scroll and wait for actionability on click or tap.
+  if (
+    !point &&
+    (await button.evaluate((el) => getComputedStyle(el).clipPath === 'none', undefined, {
+      timeout,
+    }))
+  )
+    return touch ? button.tap({ timeout }) : button.click({ timeout })
   await button.scrollIntoViewIfNeeded({ timeout })
   const position = await button.evaluate(
     (el, point) => {
-      if (!point && getComputedStyle(el).clipPath === 'none') return
       const box = el.getBoundingClientRect()
       if (point) {
         const [x, y] = point.split(',').map(Number)
@@ -829,11 +836,40 @@ async function gridHint(page: Page, id: string) {
 
 interface Sample {
   html: string
+  rangeUndo?: string
   preflight?: boolean
   screenshots?: boolean
   interact?: boolean
   desktopPair?: readonly [string, string]
   desktopChange?: Change
+}
+
+// Exercise the keyboard path independently of pointer handlers. Report only
+// the control's ordinal, never values or text from the document.
+async function checkRanges(page: Page, undoId: string, fail: (issue: string) => void) {
+  const undo = page.locator(`button[id="${undoId}"]`)
+  const ranges = page.locator('input[type=range]:visible:enabled')
+  const count = Math.min(4, await ranges.count())
+  if (!count || (await undo.count()) !== 1) throw Error('Missing controls')
+  const options = { timeout: 1000 }
+  for (let i = 0; i < count; i++) {
+    const slider = ranges.nth(i)
+    const empty = await undo.isDisabled(options)
+    const original = await slider.inputValue(options)
+    const max = await slider.getAttribute('max', options)
+    await slider.press(+original >= Number(max ?? 100) ? 'ArrowDown' : 'ArrowUp', options)
+    const label = 'Slider ' + (i + 1) + ' · '
+    if ((await slider.inputValue(options)) === original) {
+      fail(label + 'arrow key did not change the value')
+      continue
+    }
+    if (!(await undo.isDisabled(options))) await undo.press('Enter', options)
+    if ((await slider.inputValue(options)) !== original)
+      fail(label + 'one undo did not restore the keyboard change')
+    else if (empty && !(await undo.isDisabled(options)))
+      fail(label + 'one keystroke added multiple undo entries')
+  }
+  return count
 }
 
 async function check(
@@ -1147,6 +1183,18 @@ async function check(
           })
       }
     }
+    if (!errors.size && width === 1280 && sample?.rangeUndo) {
+      try {
+        const checked = await checkRanges(page, sample.rangeUndo, (issue) => {
+          report(issue)
+          record(issue)
+        })
+        if (!errors.size) geometry += ' · keyboard undo on ' + checked + ' sliders'
+      } catch {
+        report('Slider check incomplete')
+        record('Slider check incomplete', false)
+      }
+    }
   } catch (error) {
     report(error instanceof Error ? error.message : 'Preview failed')
   } finally {
@@ -1262,6 +1310,7 @@ export function browserReview(
     interact,
     desktopPair,
     desktopChange,
+    rangeUndo,
     requireRepair,
     preflight,
   }: {
@@ -1270,6 +1319,7 @@ export function browserReview(
     interact?: boolean | readonly string[]
     desktopPair?: Sample['desktopPair']
     desktopChange?: Change
+    rangeUndo?: string
     requireRepair?: boolean
     preflight?: boolean
   } = {},
@@ -1277,6 +1327,8 @@ export function browserReview(
   const steps = typeof interact === 'object' ? interact : []
   if (steps.length > 4) throw Error('Expected up to four preview steps')
   const clicks = steps.map(parseStep)
+  if (rangeUndo !== undefined && !/^[\p{L}\p{N}_:.-]{1,80}$/u.test(rangeUndo))
+    throw Error('Expected an undo button ID')
   if (
     desktopChange &&
     (typeof desktopChange.id !== 'string' ||
@@ -1380,6 +1432,7 @@ export function browserReview(
               screenshots: !before && screenshots,
               desktopPair,
               desktopChange,
+              rangeUndo,
               interact: interact === true,
             },
             signal,
@@ -1395,6 +1448,7 @@ export function browserReview(
           else if (!failed) failures.delete(signal)
           const note = [
             'Offline browser · ' + states.join(' · '),
+            !failed && clicks.length && 'Actions: ' + clicks.map((step) => step.action).join(' → '),
             frames.length && 'Captured views: ' + frames.map((f) => f.state).join(', '),
             !defect && previewNotes(diagnostics),
             before
@@ -1404,8 +1458,8 @@ export function browserReview(
                 : frames.length
                   ? 'Review the views for concrete defects. If complete, report now.'
                   : diagnostics
-                    ? 'Review the findings. Report if complete.'
-                    : 'Configured checks passed. Report the result and scope now unless a requirement remains unmet.',
+                    ? 'Review these findings. Use edit.final if a fix completes the page.'
+                    : 'Checks passed. Report now unless a requirement is unmet. Claim only the interactions listed here.',
           ]
             .filter(Boolean)
             .join('\n')

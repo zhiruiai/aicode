@@ -12,7 +12,7 @@ export const transientReads = new WeakMap<Outcome, { content: string; verified: 
 export const batchChecks = new WeakMap<ToolCall, { multiple: boolean; answer?: string }>()
 export const submittedReplies = new WeakMap<
   Outcome,
-  { before: string; source?: string; answer: string }
+  { before: string; source?: string; answer: string; edited?: boolean }
 >()
 export const checkedWrites = new WeakMap<
   Outcome,

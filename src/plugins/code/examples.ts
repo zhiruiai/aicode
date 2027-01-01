@@ -2,7 +2,7 @@ import type { Context } from 'cordis'
 import type TS from 'typescript'
 import type { ToolContext } from '../../contracts.ts'
 import { clip } from '../../shared.ts'
-import { confirmRead, type Outcome } from '../tools.ts'
+import { confirmResult, type Outcome } from '../tools.ts'
 import { candidateChecks, type Candidate } from './candidate.ts'
 import { independent } from './independent.ts'
 import { optionalGroup } from './optional.ts'
@@ -503,7 +503,7 @@ export function examples(ctx: Context, getProject: () => Project, verify: boolea
     ) {
       const { signal } = context
       const confirm = (example: Example, text: string) =>
-        confirmRead(context, text, (result) => receipts.set(result, example))
+        confirmResult(context, text, (result) => receipts.set(result, example))
       const p = getProject()
       const roots = p.probeImports(source)
       // Empty relative roots alone miss some re-exports. Refresh on any possible

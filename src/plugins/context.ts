@@ -664,6 +664,18 @@ export function contextWindow(capacity = 32000): Plugin {
                     if (savings >= 0) {
                       tokens -= savings
                       available = projected
+                      if (
+                        deferred.length &&
+                        available.length === 1 &&
+                        available[0]?.name === 'write'
+                      ) {
+                        const content = system.content.replace(
+                          toolAdvice,
+                          'For UI, share one state across inputs, history and rendering.',
+                        )
+                        tokens -= estimate(system.content) - estimate(content)
+                        messages[0] = { ...system, content }
+                      }
                     }
                   }
                 }

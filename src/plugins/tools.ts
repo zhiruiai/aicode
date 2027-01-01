@@ -20,18 +20,19 @@ export interface Outcome {
 }
 
 // Bind metadata to the actual receipt, never a model-supplied call ID.
-const onReadResult = new WeakMap<ToolContext, (result: Outcome) => void>()
+const onResult = new WeakMap<ToolContext, (result: Outcome) => void>()
 export const maxToolOutput = 24000
 type Output = Pick<Outcome, 'content'>
 const pages = new WeakMap<Output, { content: string; render: (cap: number) => string }>()
 
-export function confirmRead(
+export function confirmResult(
   context: ToolContext,
   content: string,
   confirm: (result: Outcome) => void,
+  access: 'read' | 'write' = 'read',
 ) {
-  onReadResult.set(context, (result) => {
-    if (result.content === content) confirm(result)
+  onResult.set(context, (result) => {
+    if (result.access === access && result.content === content) confirm(result)
   })
   return content
 }
@@ -43,7 +44,7 @@ export function pagedRead(
   confirm?: (result: Outcome) => void,
 ) {
   const content = render(maxToolOutput)
-  return confirmRead(context, content, (result) => {
+  return confirmResult(context, content, (result) => {
     pages.set(result, { content, render })
     confirm?.(result)
   })
@@ -217,8 +218,7 @@ export function toolkit(
           result.content = clip(text, maxToolOutput)
           result.transformed = true
         }
-        if (result.ok && result.access === 'read' && !result.transformed)
-          onReadResult.get(context)?.(result)
+        if (result.ok && !result.transformed) onResult.get(context)?.(result)
         ctx.emit('tool/end', call, result, signal)
         if (result.ok && followUp) {
           try {

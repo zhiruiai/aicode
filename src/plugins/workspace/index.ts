@@ -1,11 +1,11 @@
 import { realpathSync } from 'node:fs'
 import type { Context } from 'cordis'
 import { z } from 'zod'
-import { defineTool, toolParameters, type Tool } from '../../contracts.ts'
+import { defineTool, toolParameters, type Tool, type ToolContext } from '../../contracts.ts'
 import type { Plugin } from '../../core/index.ts'
 import { toolArgs } from '../../shared.ts'
-import { batchChecks, confirmExcerpt } from '../context-reads.ts'
-import { inputErrors } from '../tools.ts'
+import { batchChecks, confirmExcerpt, submittedReplies } from '../context-reads.ts'
+import { confirmResult, inputErrors } from '../tools.ts'
 import type { FileApproval } from './approval.ts'
 import { edit, editList, plan } from './edit.ts'
 import { bindGroup, visibleVersions } from './versions.ts'
@@ -17,12 +17,12 @@ import { listing, path, probeSource, readRange, search } from './schema.ts'
 const probe = z.union([z.array(probeSource).length(2), probeSource]).optional()
 const final = z.string().optional()
 const create = z.strictObject({ path, content: z.string() })
-const checkedCreate = create.extend({
-  final: final.describe(
-    'If this completes a standalone page, include a one-sentence delivery on success. Name the file and limit claims to references and script syntax.',
-  ),
-})
+const pageAnswer = final.describe(
+  'Standalone page complete? Submit one sentence naming the file and result. Claim only observed checks.',
+)
+const checkedCreate = create.extend({ final: pageAnswer })
 const checkedEdit = edit.safeExtend({
+  final: pageAnswer,
   probe: probe.describe(
     'Type edge case on last edit: [actual,expected] (M=this module) or TS importing it via ./',
   ),
@@ -38,7 +38,7 @@ export function batchEdits(): Plugin {
       'TS consumer via ./ covering all edits. Assert exact returns of changed callers and an API boundary. Or [actual,expected] (M=last file).',
     ),
     final: final.describe(
-      'With probe, if complete on success, give one short sentence on outcome and checks. Omit if work remains.',
+      'For a completed probe or standalone page, give one sentence on outcome and observed checks.',
     ),
   })
   const legacyBatch = z.strictObject({ files: editList(checkedEdit) })
@@ -72,11 +72,16 @@ export function batchEdits(): Plugin {
             }
             const { files } = result.data
             const check = 'probe' in result.data && result.data.probe
+            const extra = check
+              ? { probe: check }
+              : files.length === 1 && args.final
+                ? { final: args.final }
+                : undefined
             const calls = files.map((file, i) => ({
               name: editor.name,
               id: i ? call.id + '_' + i : call.id,
               arguments: JSON.stringify(
-                check && i === files.length - 1 ? { ...file, probe: check } : file,
+                extra && i === files.length - 1 ? { ...file, ...extra } : file,
               ),
             }))
             if (files.some((file) => file.whole)) bindGroup(call, calls)
@@ -116,15 +121,27 @@ export function workspaceTools(
   const base = realpathSync.native(root)
   const versions = ctx && visibleVersions(ctx, base)
   function published(
-    signal: AbortSignal,
-    label: string,
+    context: ToolContext,
+    args: { path: string; final?: string; content?: string },
     revision: Awaited<ReturnType<typeof commit>>,
-    submitted?: string,
+    source: string,
+    submitted: string | undefined,
   ) {
-    const output = label + ' · version ' + revision.version
-    if (submitted === undefined) versions?.invalidate(signal, revision.file)
-    else versions?.remember(signal, revision.file, revision, output, submitted)
-    return output
+    const edited = args.content === undefined
+    const output = (edited ? 'Edited ' : 'Created ') + args.path + ' · version ' + revision.version
+    // Version evidence must match the original call, before BOM and EOL normalization.
+    if (submitted === undefined) versions?.invalidate(context.signal, revision.file)
+    else versions?.remember(context.signal, revision.file, revision, output, submitted)
+    const answer = args.final?.trim()
+    if (!answer || !/\.html?$/i.test(args.path)) return output
+    return confirmResult(
+      context,
+      output,
+      (result) => {
+        submittedReplies.set(result, { before: output, source, answer, edited })
+      },
+      'write',
+    )
   }
   const tools: Tool[] = [
     defineTool({
@@ -186,7 +203,8 @@ export function workspaceTools(
         'Use one edits:[{old,new}] per file. Match unique, non-overlapping original text. Merge nearby changes. For short complete files use whole:true and new.',
       access: 'write',
       schema: checkCode ? checkedEdit : edit,
-      async run(args, { signal }) {
+      async run(args, context) {
+        const { signal } = context
         const { path } = args
         const file = await resolvePath(base, path, signal)
         const before = await snapshot(file, signal)
@@ -194,7 +212,7 @@ export function workspaceTools(
         if (before.content === text) throw new Error('Edit would leave the file unchanged')
         const revision = await commit(base, path, text, signal, before, journal, approve, ranges)
         const complete = args.whole || (args.old === before.content && args.new === text)
-        return published(signal, 'Edited ' + path, revision, complete ? args.new : undefined)
+        return published(context, args, revision, text, complete ? args.new : undefined)
       },
     }),
     defineTool({
@@ -202,9 +220,11 @@ export function workspaceTools(
       description: 'Create a complete new file in one call. Use edit for existing files.',
       access: 'write',
       schema: checkCode ? checkedCreate : create,
-      async run({ path, content }, { signal }) {
+      async run(args, context) {
+        const { path, content } = args
+        const { signal } = context
         const revision = await commit(base, path, content, signal, undefined, journal, approve)
-        return published(signal, 'Created ' + path, revision, content)
+        return published(context, args, revision, content, content)
       },
     }),
   ]
