@@ -4,7 +4,12 @@ import { z } from 'zod'
 import { defineTool, toolParameters, type Tool, type ToolContext } from '../../contracts.ts'
 import type { Plugin } from '../../core/index.ts'
 import { toolArgs } from '../../shared.ts'
-import { batchChecks, confirmExcerpt, submittedReplies } from '../context-reads.ts'
+import {
+  batchChecks,
+  confirmExcerpt,
+  submittedReplies,
+  workspaceArgumentSpecs,
+} from '../context-reads.ts'
 import { confirmResult, inputErrors } from '../tools.ts'
 import type { FileApproval } from './approval.ts'
 import { edit, editList, plan } from './edit.ts'
@@ -228,6 +233,7 @@ export function workspaceTools(
       },
     }),
   ]
+  for (const tool of tools) workspaceArgumentSpecs.add(tool.parameters)
   const editor = tools.find((tool) => tool.name === 'edit')
   if (editor) editors.set(editor.parameters, checkCode ? checkedEdit : edit)
   if (ctx && versions) {

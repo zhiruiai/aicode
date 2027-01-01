@@ -1,4 +1,5 @@
 import { hash } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import type { Context } from 'cordis'
 import {
   IncompleteResponse,
@@ -13,8 +14,14 @@ import {
   type Usage,
 } from '../contracts.ts'
 import type { Plugin } from '../core/index.ts'
-import { clip, positive } from '../shared.ts'
-import { checkedWrites, checkReferences, confirmedRead, replayGroups } from './context-reads.ts'
+import { clip, positive, toolArgs } from '../shared.ts'
+import {
+  checkedWrites,
+  checkReferences,
+  confirmedRead,
+  replayGroups,
+  workspaceArgumentSpecs,
+} from './context-reads.ts'
 import type { ContextSource, Exchange } from './context.ts'
 import type { Outcome } from './tools.ts'
 import { AnswerReserved, RunMeter, TokenBudgetError, type ObserveRequest } from '../meter.ts'
@@ -163,6 +170,27 @@ function groupedResults(reply: Reply, groups: ToolCall[][], results: Outcome[]):
   })
 }
 
+function sameWorkspaceBatch(
+  calls: readonly ToolCall[],
+  previous: readonly ToolCall[],
+  workspace: ReadonlySet<string>,
+) {
+  if (calls.length !== previous.length) return false
+  try {
+    return calls.every((call, i) => {
+      const prior = previous[i]!
+      if (call.name !== prior.name) return false
+      if (call.arguments === prior.arguments) return true
+      if (!workspace.has(call.name)) return false
+      const args = toolArgs(call)
+      return args !== undefined && isDeepStrictEqual(args, toolArgs(prior))
+    })
+  } catch {
+    // Deep inputs can still follow the tool's normal validation path.
+    return false
+  }
+}
+
 function validate(reply: Reply) {
   if (!reply.calls.length && !reply.content.trim()) throw new Error('Empty model response')
   if (reply.calls.length > 32) throw new Error('Too many tool calls in a single step')
@@ -192,6 +220,11 @@ async function loop(
   const steps = Math.min(limits.steps, meter.stepsLeft)
   const end = meter.steps + steps
   const native = steps === 1 ? [] : ctx.tools.specs()
+  const workspaceTools = new Set(
+    native
+      .filter(({ parameters }) => workspaceArgumentSpecs.has(parameters))
+      .map(({ name }) => name),
+  )
   const presentation = native.length ? ctx.bail('agent/toolset', native) : undefined
   const tools = presentation?.tools ?? native
   const notes: string[] = []
@@ -236,6 +269,7 @@ async function loop(
     '\n[Harness: Verification failed. Repair the cause with tools. Preserve checks.]'
   let retry: string | undefined
   let previous = ''
+  let previousCalls: readonly ToolCall[] = []
   // Track observations, not just adjacent calls. Keep no file contents here.
   const observations = new Map<string, string>()
   let stale = 0
@@ -443,11 +477,14 @@ async function loop(
         validate(reply)
       }
       meter.beforeTool()
-      // Omit volatile call IDs so a stuck model cannot loop by changing IDs.
-      const key = hash('sha256', JSON.stringify(reply.calls.map((c) => [c.name, c.arguments])))
+      // Ignore call IDs and harmless workspace argument reformatting.
+      const key = sameWorkspaceBatch(reply.calls, previousCalls, workspaceTools)
+        ? previous
+        : hash('sha256', JSON.stringify(reply.calls.map((c) => [c.name, c.arguments])))
       repeats = key === previous ? repeats + 1 : 1
       if (repeats >= 3) throw new Error('Loop stopped after repeated identical tool requests')
       previous = key
+      previousCalls = reply.calls.map((call) => ({ ...call }))
       view.reserve(original)
       ctx.emit('agent/calls', signal, reply)
       emit({ type: 'tools', names: reply.calls.map((c) => c.name) })

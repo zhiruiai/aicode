@@ -850,7 +850,10 @@ async function checkRanges(page: Page, undoId: string, fail: (issue: string) => 
   const undo = page.locator(`button[id="${undoId}"]`)
   const ranges = page.locator('input[type=range]:visible:enabled')
   const count = Math.min(4, await ranges.count())
-  if (!count || (await undo.count()) !== 1) throw Error('Missing controls')
+  const missingUndo = (await undo.count()) !== 1 || !(await undo.isVisible())
+  if (!count) fail('Keyboard undo needs a visible, enabled slider')
+  if (missingUndo) fail('Keyboard undo needs one visible undo button')
+  if (!count || missingUndo) return 0
   const options = { timeout: 1000 }
   for (let i = 0; i < count; i++) {
     const slider = ranges.nth(i)

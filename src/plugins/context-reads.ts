@@ -4,6 +4,8 @@ import { toolArgs } from '../shared.ts'
 import { inlineChecks, type Outcome } from './tools.ts'
 
 export const minSharedOutput = 160
+// Native workspace schemas treat object keys as unordered fields.
+export const workspaceArgumentSpecs = new WeakSet<object>()
 // Rendered tool output is request-local. Never serialize pixels into a session.
 export const previews = new WeakMap<Outcome, { content: string; images: ImageAttachment[] }>()
 
