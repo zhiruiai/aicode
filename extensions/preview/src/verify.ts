@@ -696,6 +696,9 @@ async function press(page: Page, action: string, touch: boolean, early: boolean)
   const [id, point] = action.split('@')
   const selector = point ? '' : ':is(button,input[type=button],input[type=submit],[role=button])'
   const button = page.locator(`${selector}[id="${id}"]`)
+  // A preflight is a snapshot. Only the saved page must wait for delayed controls.
+  if (early && !(await button.isVisible().catch(() => false)))
+    throw new StepError('No unique visible target (provisional)')
   // Playwright call logs can include DOM excerpts and form values.
   try {
     await activate(button, touch, early ? 250 : 2000, point)
@@ -835,14 +838,27 @@ async function gridHint(page: Page, id: string) {
   return ` CSS grid renders ${counts[0]} columns × ${counts[1]} rows with ${counts[2]} children. Align track count, element creation and update indices together.`
 }
 
+const widths = [320, 1280]
+type Blanks = Map<number, Promise<Page | undefined>>
+
 interface Sample {
   html: string
+  blanks?: Blanks
   rangeUndo?: string
   preflight?: boolean
   screenshots?: boolean
   interact?: boolean
   desktopPair?: readonly [string, string]
   desktopChange?: Change
+}
+
+// Let Chromium align endpoints to the step without touching the live control.
+function rangeState(input: HTMLInputElement) {
+  const copy = input.cloneNode() as HTMLInputElement
+  copy.value = copy.min || '0'
+  const home = copy.value
+  copy.value = copy.max || '100'
+  return { original: input.value, home, end: copy.value }
 }
 
 // Exercise the keyboard path independently of pointer handlers. Report only
@@ -858,26 +874,49 @@ async function checkRanges(page: Page, undoId: string, fail: (issue: string) => 
   const options = { timeout: 1000 }
   for (let i = 0; i < count; i++) {
     const slider = ranges.nth(i)
-    const empty = await undo.isDisabled(options)
-    const original = await slider.inputValue(options)
-    const max = await slider.getAttribute('max', options)
-    await slider.press(+original >= Number(max ?? 100) ? 'ArrowDown' : 'ArrowUp', options)
-    const label = 'Slider ' + (i + 1) + ' · '
-    if ((await slider.inputValue(options)) === original) {
-      fail(label + 'arrow key did not change the value')
-      continue
+    const [empty, { original, home, end }] = await Promise.all([
+      undo.isDisabled(options),
+      slider.evaluate(rangeState, undefined, options),
+    ])
+    const arrow = original === end ? 'ArrowDown' : 'ArrowUp'
+    for (const key of [arrow, 'Home', 'End']) {
+      const label = 'Slider ' + (i + 1) + ' · ' + key + ' · '
+      await slider.press(key, options)
+      const value = await slider.inputValue(options)
+      const target = key === 'Home' ? home : key === 'End' ? end : undefined
+      if (target === undefined ? value === original : value !== target) {
+        fail(label + 'did not reach the expected value')
+        break
+      }
+      if (value !== original) {
+        if (await undo.isDisabled(options)) {
+          fail(label + 'input.value changed but undo is disabled')
+          break
+        }
+        await undo.press('Enter', options)
+        if ((await slider.inputValue(options)) !== original) {
+          fail(label + 'undo was enabled and pressed but input.value was not restored')
+          break
+        }
+      }
+      if (empty && !(await undo.isDisabled(options))) {
+        fail(label + 'unexpected extra undo entry')
+        break
+      }
     }
-    if (await undo.isDisabled(options)) {
-      fail(label + 'arrow changed input.value but undo is disabled')
-      continue
-    }
-    await undo.press('Enter', options)
-    if ((await slider.inputValue(options)) !== original)
-      fail(label + 'undo was enabled and pressed but input.value was not restored')
-    else if (empty && !(await undo.isDisabled(options)))
-      fail(label + 'one keystroke added multiple undo entries')
   }
   return count
+}
+
+function blank(browser: Browser, width: number, offline: boolean) {
+  // browser.newPage creates an isolated context for each tab.
+  return browser.newPage({
+    viewport: { width, height: 800 },
+    hasTouch: width === 320,
+    serviceWorkers: 'block',
+    acceptDownloads: false,
+    offline,
+  })
 }
 
 async function check(
@@ -887,13 +926,8 @@ async function check(
   clicks: Step[],
   sample?: Sample,
 ) {
-  const context = await browser.newContext({
-    viewport: { width, height: 800 },
-    hasTouch: width === 320,
-    serviceWorkers: 'block',
-    acceptDownloads: false,
-    offline: !!sample,
-  })
+  const page = (await sample?.blanks?.get(width)) ?? (await blank(browser, width, !!sample))
+  const context = page.context()
   const errors = new Set<string>()
   const findings = new Set<string>()
   let geometry = ''
@@ -964,7 +998,6 @@ async function check(
         await route.abort().catch(() => {})
       }
     })
-    const page = await context.newPage()
     // Playwright's worker blocker probes an unavailable getter in opaque origins.
     let workerProbe = !!sample
     page.on('pageerror', (error) => {
@@ -1193,7 +1226,7 @@ async function check(
     }
     const undo = width === 1280 && sample?.rangeUndo
     if (undo && errors.size)
-      geometry += ' · Not run: slider ↑/↓ → ' + undo + ' → original input.value'
+      geometry += ' · Not run: slider ↑/↓ or Home/End → ' + undo + ' → original input.value'
     else if (undo) {
       try {
         const checked = await checkRanges(page, undo, (issue) => {
@@ -1206,6 +1239,9 @@ async function check(
         record('Slider check incomplete', false)
       }
     }
+    if (undo && errors.size)
+      geometry +=
+        ' · Capture prior state on first input regardless of key or pointer. Sync each input.value from restored state on redraw.'
   } catch (error) {
     report(error instanceof Error ? error.message : 'Preview failed')
   } finally {
@@ -1291,7 +1327,7 @@ async function render(
   try {
     signal?.throwIfAborted()
     const reports = await Promise.all(
-      [320, 1280].map((width) => check(browser, url, width, clicks, sample)),
+      widths.map((width) => check(browser, url, width, clicks, sample)),
     )
     const hints = new Set<string>()
     for (const pair of reports.flatMap((r) => r.colors)) {
@@ -1373,6 +1409,7 @@ export function browserReview(
       const failures = new WeakMap<AbortSignal, string>()
       // Reuse the process, never a page, storage or network routes.
       const browsers = new Map<AbortSignal, Promise<Browser>>()
+      const prepared = new WeakMap<Browser, Blanks>()
       let disposed = false
       function browserFor(signal: AbortSignal) {
         const current = browsers.get(signal)
@@ -1413,7 +1450,27 @@ export function browserReview(
       ctx.on('agent/open', (signal, { mask }) => {
         masks.set(signal, mask)
       })
-      const reviewed = new WeakSet<AbortSignal>()
+      const reviewed = new WeakMap<AbortSignal, boolean>()
+      // Ask for an explicit handoff decision only for a fully attached, checked page.
+      // An empty string keeps the task open. The actual editor and all approval gates stay intact.
+      if (preflight && deliver)
+        ctx.on('context/tools', (signal, tools, { focused }) => {
+          if (focused !== 1 || !reviewed.get(signal)) return
+          const edit = tools.find((tool) => tool.name === 'edit')
+          if (!edit) return
+          const { properties, required } = edit.parameters
+          const fields = properties as Record<string, { type?: string }> | undefined
+          if (fields?.final?.type !== 'string' || fields.edits?.type !== 'array') return
+          if (!Array.isArray(required) || !required.includes('path') || required.includes('final'))
+            return
+          const pageEdit = {
+            ...edit,
+            description:
+              'Group unique, non-overlapping edits:[{old,new}]. Set final to a change summary in the user’s language, or "" if unfinished.',
+            parameters: { ...edit.parameters, required: [...required, 'final'] },
+          }
+          return tools.map((tool) => (tool === edit ? pageEdit : tool))
+        })
       if (preflight)
         ctx.on('workspace/preflight', (path, signal) => {
           if (path !== entry || reviewed.has(signal) || !ctx.tools.has('edit')) return
@@ -1434,7 +1491,7 @@ export function browserReview(
                 256 * 1024,
               )
               if (identity(current.stat) === fileId && current.content === page.content) {
-                reviewed.add(signal)
+                reviewed.set(signal, !!result?.deliver)
                 return result?.note
               }
             } catch {
@@ -1446,18 +1503,22 @@ export function browserReview(
       ctx.on('code/preview', review)
       async function review(path: string, html: string, signal: AbortSignal, before = false) {
         if (path !== entry || disposed) return
-        if (!before) reviewed.add(signal)
+        if (!before) reviewed.set(signal, false)
         if (failures.has(signal)) failures.set(signal, 'Browser recheck incomplete.')
         if (masks.get(signal)?.(html) !== html)
           return { note: 'Browser preview skipped for protected content.', images: [] }
         try {
           signal.throwIfAborted()
+          const browser = await browserFor(signal)
+          const blanks = prepared.get(browser)
+          prepared.delete(browser)
           const { reports, diagnostics } = await render(
             entry,
-            await browserFor(signal),
+            browser,
             clicks,
             {
               html,
+              blanks,
               preflight: before,
               screenshots: !before && screenshots,
               desktopPair,
@@ -1467,6 +1528,12 @@ export function browserReview(
             },
             signal,
           )
+          // Overlap fresh, empty tabs with the model's edit. Never preload document content.
+          if (before && prewarm)
+            prepared.set(
+              browser,
+              new Map(widths.map((w) => [w, blank(browser, w, true).catch(() => undefined)])),
+            )
           const states = reports.map(
             (r) => r.reportText + (r.tapped ? ' (initial and after first enabled button tap)' : ''),
           )
@@ -1478,7 +1545,7 @@ export function browserReview(
           else if (!failed) failures.delete(signal)
           const note = [
             'Offline browser · ' + states.join(' · '),
-            !failed && actions && 'Actions: ' + actions,
+            actions && (!failed ? 'Actions: ' + actions : before && 'Planned actions: ' + actions),
             frames.length && 'Captured views: ' + frames.map((f) => f.state).join(', '),
             !defect && previewNotes(diagnostics),
             before
@@ -1505,7 +1572,7 @@ export function browserReview(
               deliver && !before && !failed && !diagnostics
                 ? '✓ 320px / 1280px · ' +
                   actions +
-                  (rangeUndo ? ' · 1280px ⌨ ↑/↓ → ' + rangeUndo : '')
+                  (rangeUndo ? ' · 1280px ⌨ ↑/↓, Home/End → ' + rangeUndo : '')
                 : undefined,
           }
         } catch {

@@ -19,7 +19,8 @@ const named =
 
 export function namedSources(prompt: string, includeWeb = false, limit = maxAttachments) {
   const paths = new Set<string>()
-  for (const match of prompt.replaceAll('\\', '/').matchAll(named)) {
+  const text = prompt.replaceAll('\\', '/').replace(/[“”‘’「」『』【】（）]/g, ' ')
+  for (const match of text.matchAll(named)) {
     if (!includeWeb && match[2]) continue
     if (match[1]!.length <= 256) paths.add(match[1]!)
     if (paths.size === limit) break
