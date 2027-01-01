@@ -66,6 +66,27 @@ function mismatch(reason: string, { content, version }: Snapshot, visible = fals
   )
 }
 
+// Locate an exact anchor on either side of a typo. Only a complete visible
+// revision may echo source. A hint never supplies a replacement range.
+function nearby(content: string, old: string, visible: boolean) {
+  const needle = old.trim()
+  for (const end of [false, true]) {
+    for (let n = Math.min(24, needle.length); n >= 8; n -= 8) {
+      const anchor = end ? needle.slice(-n) : needle.slice(0, n)
+      const at = content.indexOf(anchor)
+      if (at < 0) continue
+      if (content.indexOf(anchor, at + 1) >= 0) break
+      const start = Math.max(content.lastIndexOf('\n', at) + 1, at - 80)
+      let line = 1
+      for (let i = 0; i < start; i++) if (content[i] === '\n') line++
+      if (!visible) return `Read near line ${line} for exact old text.`
+      const fragment = content.slice(start, start + 240).split('\n', 1)[0]
+      return `Retry with exact text near line ${line} (data): ${JSON.stringify(fragment)}`
+    }
+  }
+  return
+}
+
 export function plan(
   before: Snapshot,
   args: z.output<typeof edit>,
@@ -124,6 +145,8 @@ export function plan(
           throw Error(
             `${label} not found. Match the original file or merge with edit ${prior.index} that creates this text.`,
           )
+        const hint = content.length > 1800 && nearby(content, original, current)
+        if (hint) throw Error(`${label} not found. ${hint}`)
         throw mismatch(label + ' not found.', before, current)
       }
       let line = 1

@@ -1,9 +1,16 @@
 import { extname } from 'node:path'
 import type { Browser, CDPSession, Locator, Page } from 'playwright-core'
 import type { ImageAttachment, Plugin } from '../../../dist/index.js'
+import type {} from '../../../dist/plugins/workspace/focus.js'
 import { inspectPage } from '../../../dist/plugins/code/html.js'
 import { previewNotes } from '../../../dist/plugins/code/page.js'
-import { readBytes, resolvePath } from '../../../dist/plugins/workspace/files.js'
+import {
+  contentVersion,
+  identity,
+  readBytes,
+  resolvePath,
+  snapshot,
+} from '../../../dist/plugins/workspace/files.js'
 
 const origin = 'https://aicode.invalid'
 const types: Record<string, string> = {
@@ -25,7 +32,7 @@ const types: Record<string, string> = {
 }
 
 // Runs in the page. Only return short identifiers, geometry and solid colors.
-async function layout(listeners?: (target: EventTarget) => object) {
+async function layout(listeners?: (target: EventTarget) => object, pair?: readonly string[]) {
   await document.fonts.ready
   await new Promise(requestAnimationFrame)
   const root = document.documentElement
@@ -122,6 +129,7 @@ async function layout(listeners?: (target: EventTarget) => object) {
       const hit = document.elementFromPoint(x, y)?.closest('button')
       if (hit && hit !== button && hit.parentElement === button.parentElement) return point(x, y)
     }
+    return
   }
   function sampleText(el: Element, style: CSSStyleDeclaration) {
     let text = style
@@ -188,8 +196,87 @@ async function layout(listeners?: (target: EventTarget) => object) {
     return active
   }
   const elements = document.body.getElementsByTagName('*')
+  const surfaces: string[] = []
+  let wrapped: number[] | undefined
+  let containerLabel = ''
+  let paired = false
+  if (pair) {
+    const panels = pair.map((id) => document.querySelectorAll(`[id="${id}"]`))
+    let parent = panels[0]?.[0]?.parentElement
+    while (parent && !parent.contains(panels[1]?.[0] ?? null)) parent = parent.parentElement
+    const [left, right] = panels.map((nodes, i) => {
+      const side = i ? 'right' : 'left'
+      const el = nodes[0]
+      if (!el || nodes.length !== 1) {
+        surfaces.push(side + ' missing or duplicate')
+        return
+      }
+      const box = el.getBoundingClientRect()
+      const visible = el.checkVisibility({ visibilityProperty: true, opacityProperty: true })
+      surfaces.push(`${side}${visible ? '' : ' hidden'} ${size(box)} at ${point(box.x, box.y)}`)
+      if (!visible || !box.width || !box.height || box.x < 0 || box.y < 0) return
+      if (box.right > viewport || box.bottom > root.clientHeight) return
+      return box
+    })
+    paired =
+      !!left &&
+      !!right &&
+      left.right <= right.left &&
+      Math.max(left.top, right.top) < Math.min(left.bottom, right.bottom)
+    if (parent) {
+      containerLabel = label(parent)
+      const row = getComputedStyle(parent)
+      const [a, b] = parent.children
+      // The requested surfaces may be tiny inside two oversized flex items.
+      if (
+        !paired &&
+        a &&
+        b &&
+        parent.childElementCount === 2 &&
+        row.display.endsWith('flex') &&
+        row.flexDirection === 'row' &&
+        row.flexWrap === 'wrap'
+      ) {
+        const first = a.getBoundingClientRect()
+        const second = b.getBoundingClientRect()
+        if (second.top >= first.bottom)
+          wrapped = [
+            first.width,
+            parseFloat(row.columnGap) || 0,
+            second.width,
+            parent.clientWidth - parseFloat(row.paddingLeft) - parseFloat(row.paddingRight),
+          ].map(Math.round)
+      }
+    }
+  }
   inspect: for (let i = 0; i < Math.min(2048, elements.length) && issues.size < 6; i++) {
     const el = elements[i]!
+    if (
+      !pair &&
+      viewport >= 900 &&
+      surfaces.length < 4 &&
+      el.matches('canvas,svg,[role=grid],[role=application]')
+    ) {
+      const box = el.getBoundingClientRect()
+      if (Math.min(box.width, box.height) >= 100 && el.checkVisibility()) {
+        surfaces.push(`${el.localName} ${size(box)} at ${point(box.x, box.y)}`)
+        if (box.top >= root.clientHeight && !containerLabel) {
+          for (let child = el; child.parentElement; child = child.parentElement) {
+            const parent = child.parentElement
+            const style = getComputedStyle(parent)
+            if (
+              style.display.endsWith('flex') &&
+              style.flexWrap === 'wrap' &&
+              parent.firstElementChild!.getBoundingClientRect().bottom <=
+                child.getBoundingClientRect().top
+            ) {
+              containerLabel = label(parent)
+              break
+            }
+          }
+        }
+      }
+    }
     const bounds =
       content > viewport && !container && outside.size < 4 ? el.getBoundingClientRect() : undefined
     if (bounds && bounds.right > viewport) {
@@ -455,6 +542,10 @@ async function layout(listeners?: (target: EventTarget) => object) {
     )
   return {
     issues: result,
+    surfaces,
+    paired,
+    wrapped,
+    containerLabel,
     colors: [...colors],
     buttons,
     shortHeading,
@@ -463,6 +554,29 @@ async function layout(listeners?: (target: EventTarget) => object) {
     stretch,
     overlap,
   }
+}
+
+// The page can choose its own identifiers. Use them only to look up candidate
+// rules in the saved document. Only report positions and simple pixel widths.
+function styleLocations(html: string, issue: string) {
+  const element = / · (?:inspect |(?!content ))([a-z][\w-]*)([.#][\w-]+)? /.exec(issue)
+  if (!element) return ''
+  const token = element[2] ?? element[1]!
+  const locations: string[] = []
+  styles: for (const style of html.matchAll(/<style\b[^>]*>[^<]*<\/style\s*>/gi)) {
+    for (const rule of style[0].matchAll(/(?:^|[{}])[^{}]+(?=\{)/g)) {
+      const match = [...rule[0].matchAll(/[.#]?[\w-]+/g)].find((m) => m[0] === token)
+      if (!match) continue
+      const before = html.slice(0, style.index + rule.index + match.index)
+      const position = before.split('\n').length + ':' + (before.length - before.lastIndexOf('\n'))
+      const start = rule.index + rule[0].length
+      const body = style[0].slice(start, start + 512).split('}', 1)[0]
+      const width = /[{;]\s*((?:min-)?width)\s*:\s*(\d{1,5})px\s*[;}]/.exec(body + '}')
+      locations.push(position + (width ? ` (${width[1]} ${width[2]}px)` : ''))
+      if (locations.length === 2) break styles
+    }
+  }
+  return locations.length ? ' · candidate CSS at ' + locations.join(', ') : ''
 }
 
 // Compute the ratio outside the page. Only opaque, byte-valued sRGB is accepted.
@@ -503,14 +617,15 @@ function pageError(error: Error, sources: Map<string, string>, record: (issue: s
 
 function parseStep(raw: string) {
   const match =
-    /^([\p{L}\p{N}_:.-]{1,80}|\+[1-9]\d{0,6})(?:=([\p{L}\p{N}_:.-]{1,80})(?:=([^\p{Cc}\p{Zl}\p{Zp}]{1,160}))?)?$/u.exec(
+    /^([\p{L}\p{N}_:.-]{1,80}(?:@[1-9]\d?,[1-9]\d?)?|\+[1-9]\d{0,6})(?:=([\p{L}\p{N}_:.-]{1,80})(?:=([^\p{Cc}\p{Zl}\p{Zp}]{1,160}))?)?$/u.exec(
       raw,
     )
   if (!match || (raw.startsWith('+') && Number(match[1]) > 3600000) || match[3]?.trim() === '')
-    throw Error('Expected (buttonId|+ms)[=outputId[=expected text]]')
+    throw Error('Expected (buttonId|id@x,y|+ms)[=outputId[=expected text]]')
   return { action: match[1]!, output: match[2], expected: match[3]?.trim() }
 }
 type Step = ReturnType<typeof parseStep>
+class StepError extends Error {}
 
 // Compare inside the page. Never interpolate the expected or rendered text into the report.
 function observeText({ output, expected }: Step) {
@@ -523,6 +638,7 @@ function observeText({ output, expected }: Step) {
       el.checkVisibility({ visibilityProperty: true, opacityProperty: true })
     )
       return el.innerText.trim()
+    return
   }
   if (expected !== undefined) return () => read() === expected
   const before = read()
@@ -535,12 +651,20 @@ function observeText({ output, expected }: Step) {
 
 // A clipped button can share its bounding box with every other segment.
 // Choose a point owned by this button; Playwright still checks actionability.
-async function activate(button: Locator, touch: boolean, timeout = 2000) {
+async function activate(button: Locator, touch: boolean, timeout = 2000, point?: string) {
   await button.scrollIntoViewIfNeeded({ timeout })
   const position = await button.evaluate(
-    (el) => {
-      if (getComputedStyle(el).clipPath === 'none') return
+    (el, point) => {
+      if (!point && getComputedStyle(el).clipPath === 'none') return
       const box = el.getBoundingClientRect()
+      if (point) {
+        const [x, y] = point.split(',').map(Number)
+        if (!box.width || !box.height) throw Error('Empty target')
+        return {
+          x: (box.width * x!) / 100 - el.clientLeft,
+          y: (box.height * y!) / 100 - el.clientTop,
+        }
+      }
       const hits = (x: number, y: number) =>
         el.contains(document.elementFromPoint(box.left + x, box.top + y))
       if (hits(box.width / 2, box.height / 2)) return
@@ -552,26 +676,27 @@ async function activate(button: Locator, touch: boolean, timeout = 2000) {
             return { x: x - el.clientLeft, y: y - el.clientTop }
         }
       }
+      return
     },
-    undefined,
+    point,
     { timeout },
   )
   if (touch) await button.tap({ timeout, position })
   else await button.click({ timeout, position })
 }
 
-async function press(page: Page, id: string, touch: boolean) {
-  const button = page.locator(
-    `:is(button,input[type=button],input[type=submit],[role=button])[id="${id}"]`,
-  )
+async function press(page: Page, action: string, touch: boolean) {
+  const [id, point] = action.split('@')
+  const selector = point ? '' : ':is(button,input[type=button],input[type=submit],[role=button])'
+  const button = page.locator(`${selector}[id="${id}"]`)
   // Playwright call logs can include DOM excerpts and form values.
   try {
-    await activate(button, touch)
+    await activate(button, touch, 2000, point)
   } catch (error) {
-    throw Error(
+    throw new StepError(
       error instanceof Error && error.name === 'TimeoutError'
-        ? 'Button not actionable within 2s'
-        : 'Expected a unique, actionable button',
+        ? 'Target not actionable within 2s'
+        : 'Expected a unique, actionable target',
     )
   }
 }
@@ -587,23 +712,29 @@ async function advance(session: CDPSession, budget: number) {
   ])
 }
 
-async function interact(page: Page, session: CDPSession, step: Step, touch: boolean) {
+async function interact(
+  page: Page,
+  session: CDPSession,
+  step: Step,
+  touch: boolean,
+  early = false,
+) {
   const { action, output, expected } = step
   const check =
     output &&
     (await page.evaluateHandle(observeText, step).catch(() => {
-      throw Error(`Expected a unique visible output #${output}`)
+      throw new StepError('Expected a unique visible output')
     }))
   try {
     if (action.startsWith('+')) await advance(session, Number(action))
     else await press(page, action, touch)
     if (check) {
       await page
-        .waitForFunction((matches) => matches(), check, { timeout: 2000 })
+        .waitForFunction((matches) => matches(), check, { timeout: early ? 250 : 2000 })
         .catch(() => {
           const issue =
             expected === undefined ? 'No visible text change' : 'Expected text not observed'
-          throw Error(`${issue} in #${output} within 2s`)
+          throw new StepError(issue + (early ? ' after 250ms (provisional)' : ' within 2s'))
         })
     }
   } finally {
@@ -611,10 +742,98 @@ async function interact(page: Page, session: CDPSession, step: Step, touch: bool
   }
 }
 
+interface Change {
+  id: string
+  step: number
+  columns: number
+  rows: number
+}
+
+// Compare actual pixels, including SVG and canvas. Decode outside the inspected
+// document. Neither frame is attached to the request or written to disk.
+async function region(page: Page, id: string) {
+  const box = await page.locator(`[id="${id}"]`).boundingBox({ timeout: 1000 })
+  if (!box || box.x < 0 || box.y < 0 || box.x + box.width > 1280 || box.y + box.height > 800)
+    throw new StepError('Expected a visible desktop region')
+  const clip = {
+    x: Math.ceil(box.x),
+    y: Math.ceil(box.y),
+    width: Math.floor(box.width) - 1,
+    height: Math.floor(box.height) - 1,
+  }
+  if (clip.width < 2 || clip.height < 2) throw new StepError('Desktop region too small')
+  return (await page.screenshot({ clip, timeout: 2000, animations: 'disabled' })).toString('base64')
+}
+
+async function changedRegions(page: Page, change: Change, frames: string[]) {
+  const decoder = await page.context().newPage()
+  try {
+    return await decoder.evaluate(
+      async ({ columns, rows, frames }) => {
+        const canvas = document.createElement('canvas')
+        const ctx = canvas.getContext('2d')!
+        const images = await Promise.all(
+          frames.map((s) =>
+            createImageBitmap(
+              new Blob([Uint8Array.from(atob(s), (c) => c.charCodeAt(0))], { type: 'image/png' }),
+            ),
+          ),
+        )
+        const { width, height } = images[0]!
+        if (images.some((i) => i.width !== width || i.height !== height)) return -1
+        canvas.width = width
+        canvas.height = height
+        ctx.drawImage(images[0]!, 0, 0)
+        ctx.globalCompositeOperation = 'difference'
+        ctx.drawImage(images[1]!, 0, 0)
+        const { data } = ctx.getImageData(0, 0, width, height)
+        const hits = new Uint32Array(rows * columns)
+        for (let i = 0; i < data.length; i += 4) {
+          if (Math.max(data[i]!, data[i + 1]!, data[i + 2]!) < 32) continue
+          const x = (i / 4) % width
+          const y = Math.floor(i / 4 / width)
+          hits[Math.floor((y * rows) / height) * columns + Math.floor((x * columns) / width)]!++
+        }
+        return hits.filter((n) => n >= 4).length
+      },
+      { columns: change.columns, rows: change.rows, frames },
+    )
+  } finally {
+    await decoder.close()
+  }
+}
+
+async function gridHint(page: Page, id: string) {
+  const counts = await page.locator(`[id="${id}"]`).evaluate(
+    (el) => {
+      const style = getComputedStyle(el)
+      if (!style.display.endsWith('grid')) return
+      const tracks = (s: string) => s.match(/[\d.]+px\b/g)?.length ?? 0
+      return [
+        tracks(style.gridTemplateColumns),
+        tracks(style.gridTemplateRows),
+        el.childElementCount,
+      ]
+    },
+    undefined,
+    { timeout: 1000 },
+  )
+  if (
+    !Array.isArray(counts) ||
+    counts.length !== 3 ||
+    !counts.every((n) => Number.isInteger(n) && n >= 0 && n < 1000000)
+  )
+    return ''
+  return ` CSS grid renders ${counts[0]} columns × ${counts[1]} rows with ${counts[2]} children. Align track count, element creation and update indices together.`
+}
+
 interface Sample {
   html: string
+  preflight?: boolean
   screenshots?: boolean
   interact?: boolean
+  desktopPair?: readonly [string, string]
+  desktopChange?: Change
 }
 
 async function check(
@@ -633,6 +852,7 @@ async function check(
   })
   const errors = new Set<string>()
   const findings = new Set<string>()
+  let geometry = ''
   let defect: string | undefined
   function record(issue: string, required = true) {
     if (phase === 'After tap · ') issue = phase + issue
@@ -776,26 +996,83 @@ async function check(
         const { action, output } = current
         phase = `Step ${step} ${action.startsWith('+') ? '' : '#'}${action}${output ? '=' + output : ''} · `
         try {
-          await interact(page, session, current, width === 320)
+          const change =
+            width === 1280 && sample?.desktopChange?.step === step
+              ? sample.desktopChange
+              : undefined
+          const before = change && (await region(page, change.id))
+          await interact(page, session, current, width === 320, sample?.preflight)
+          if (change && before) {
+            const n = await changedRegions(page, change, [before, await region(page, change.id)])
+            if (n < 0) throw new Error('Desktop region resized during comparison')
+            if (n !== change.columns * change.rows)
+              throw new StepError(
+                `Only ${n}/${change.columns * change.rows} regions changed in #${change.id} (${change.columns}×${change.rows}).` +
+                  (await gridHint(page, change.id).catch(() => '')),
+              )
+          }
         } catch (error) {
           if (!sample || page.isClosed()) throw error
           // Preserve both views without forwarding expected values or browser logs.
-          const failed = `Step ${step} failed`
+          const actions = clicks
+            .slice(0, step)
+            .map((s) => s.action)
+            .join(' → ')
+          const reason = error instanceof StepError ? error.message : 'Check incomplete'
+          const failed = `Step ${step} failed · ${actions} · ${reason}`
           report(failed)
-          record(failed)
+          record(failed, error instanceof StepError)
         }
         if (errors.size) break
       }
+      const pair = !step && width === 1280 ? sample?.desktopPair : undefined
       const { result, exceptionDetails } = await session.send('Runtime.evaluate', {
-        expression: `(${layout.toString()})(${errors.size ? '' : 'getEventListeners'})`,
+        expression: `(${layout.toString()})(${errors.size ? 'undefined' : 'getEventListeners'},${JSON.stringify(pair)})`,
         includeCommandLineAPI: true,
         awaitPromise: true,
         returnByValue: true,
       })
       if (exceptionDetails || !Array.isArray(result.value?.issues))
         throw Error('Page inspection failed')
-      // Read only built-in categories in SDK feedback. Never forward DOM text.
       const capture = sample?.screenshots && !errors.size && page.url().split('#')[0] === url
+      if (sample && !step && width === 1280 && Array.isArray(result.value.surfaces)) {
+        const boxes = result.value.surfaces
+          .slice(0, 4)
+          .filter(
+            (s: unknown) =>
+              typeof s === 'string' &&
+              /^(?:(?:canvas|svg|div|section|main|table|left|right)(?: hidden)? \d{1,5}×\d{1,5} at -?\d{1,5},-?\d{1,5}|(?:left|right) missing or duplicate)$/.test(
+                s,
+              ),
+          )
+        if (boxes.length) geometry = ' · viewport 1280×800 · ' + boxes.join(', ')
+        const parent = result.value.containerLabel
+        const css = () =>
+          typeof parent === 'string' && /^[a-z][\w-]*([.#][\w-]+)?$/.test(parent)
+            ? styleLocations(sample.html, ' · inspect ' + parent + ' ')
+            : ''
+        if (pair && result.value.paired !== true) {
+          const sizes = result.value.wrapped
+          if (
+            Array.isArray(sizes) &&
+            sizes.length === 4 &&
+            sizes.every((v) => Number.isInteger(v) && v >= 0 && v <= 99999)
+          ) {
+            const [a, gap, b, width] = sizes
+            geometry += ` · flex-wrap:wrap, items ${a} + ${gap} gap + ${b}px in ${width}px. Set desktop columns on the parent (e.g. grid with minmax(0,1fr) auto). Preserve mobile stacking.`
+          }
+          const issue =
+            'Keep both panels fully visible side by side, left then right' + geometry + css()
+          report(issue)
+          record(issue)
+          geometry = ''
+        } else if (boxes.some((box: string) => Number(box.split(',')[1]) >= 800)) {
+          geometry += ' · Below the desktop fold. If a shared view was requested, fix the layout.'
+          if (parent) geometry += ' Check flex wrapping and child widths' + css()
+          advice.add('AICODE_BELOW_FOLD')
+        }
+      }
+      // Read only built-in categories in SDK feedback. Never forward DOM text.
       for (const issue of result.value.issues) {
         report(issue)
         if (sample && issue.startsWith('Horizontal overflow · ')) {
@@ -809,7 +1086,9 @@ async function check(
             )
             const hint = track ? ' · check child min-width ' + track[0] : ''
             record(
-              `Horizontal overflow · content ${content}px exceeds viewport ${viewport}px` + hint,
+              `Horizontal overflow · content ${content}px exceeds viewport ${viewport}px` +
+                hint +
+                styleLocations(sample.html, issue),
             )
           }
           continue
@@ -820,7 +1099,12 @@ async function check(
           )
         if (kind && findings.size < 6) {
           const bounds = /\d{1,5}×\d{1,5} at -?\d{1,5},-?\d{1,5}/.exec(issue)
-          record(kind[1]! + (bounds ? ' · ' + bounds[0] : ''), false)
+          record(
+            kind[1]! +
+              (bounds ? ' · ' + bounds[0] : '') +
+              (sample ? styleLocations(sample.html, issue) : ''),
+            false,
+          )
         }
       }
       // Compare observed states only. Border or icon changes can still be sufficient.
@@ -882,7 +1166,9 @@ async function check(
         : [...errors].join('\n').slice(0, 1200)
       : ok)
   return {
-    reportText,
+    reportText:
+      (sample && !errors.size ? reportText.replace('OK', 'no blocking errors') : reportText) +
+      geometry,
     colors: [...colors],
     advice,
     width,
@@ -901,7 +1187,7 @@ async function main([entry, channel = 'chrome', option, ...steps]: string[]) {
     steps.length > 4
   )
     throw Error(
-      'Usage: node verify.ts index.html [chrome|msedge [--click (buttonId|+ms)[=outputId[=expected text]] ...]]',
+      'Usage: node verify.ts index.html [chrome|msedge [--click (buttonId|id@x,y|+ms)[=outputId[=expected text]] ...]]',
     )
   const clicks = steps.map(parseStep)
   const page = await inspectPage(process.cwd(), entry, AbortSignal.timeout(2000))
@@ -916,17 +1202,9 @@ async function main([entry, channel = 'chrome', option, ...steps]: string[]) {
   if (diagnostics) console.log(diagnostics)
 }
 
-async function render(
-  entry: string,
-  channel: string,
-  clicks: Step[],
-  sample?: Sample,
-  signal?: AbortSignal,
-) {
-  signal?.throwIfAborted()
+async function launch(channel: string) {
   const { chromium } = await import('playwright-core')
-  const url = origin + '/' + entry.split(/[\\/]/).map(encodeURIComponent).join('/')
-  const browser = await chromium.launch({
+  return chromium.launch({
     channel,
     headless: true,
     chromiumSandbox: true,
@@ -936,6 +1214,18 @@ async function render(
       '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
     ],
   })
+}
+
+async function render(
+  entry: string,
+  source: string | Browser,
+  clicks: Step[],
+  sample?: Sample,
+  signal?: AbortSignal,
+) {
+  signal?.throwIfAborted()
+  const url = origin + '/' + entry.split(/[\\/]/).map(encodeURIComponent).join('/')
+  const browser = typeof source === 'string' ? await launch(source) : source
   const close = () => void browser.close().catch(() => {})
   const timer = setTimeout(close, sample ? 30000 : 18000)
   signal?.addEventListener('abort', close, { once: true })
@@ -959,7 +1249,7 @@ async function render(
   } finally {
     clearTimeout(timer)
     signal?.removeEventListener('abort', close)
-    await browser.close()
+    if (typeof source === 'string') await browser.close()
   }
 }
 
@@ -970,37 +1260,128 @@ export function browserReview(
     channel = 'chrome',
     screenshots,
     interact,
+    desktopPair,
+    desktopChange,
     requireRepair,
+    preflight,
   }: {
     channel?: 'chrome' | 'msedge'
     screenshots?: boolean
     interact?: boolean | readonly string[]
+    desktopPair?: Sample['desktopPair']
+    desktopChange?: Change
     requireRepair?: boolean
+    preflight?: boolean
   } = {},
 ): Plugin {
   const steps = typeof interact === 'object' ? interact : []
   if (steps.length > 4) throw Error('Expected up to four preview steps')
   const clicks = steps.map(parseStep)
+  if (
+    desktopChange &&
+    (typeof desktopChange.id !== 'string' ||
+      !/^[\p{L}\p{N}_:.-]{1,80}$/u.test(desktopChange.id) ||
+      !clicks[desktopChange.step - 1] ||
+      !Number.isInteger(desktopChange.step) ||
+      ![desktopChange.columns, desktopChange.rows].every(
+        (n) => Number.isInteger(n) && n > 0 && n <= 16,
+      ))
+  )
+    throw Error('Expected a desktop target, interaction step and region counts from 1 to 16')
+  if (
+    desktopPair !== undefined &&
+    (!Array.isArray(desktopPair) ||
+      desktopPair.length !== 2 ||
+      desktopPair[0] === desktopPair[1] ||
+      ![...desktopPair].every(
+        (id) => typeof id === 'string' && /^[\p{L}\p{N}_:.-]{1,80}$/u.test(id),
+      ))
+  )
+    throw Error('Expected two distinct desktop element IDs')
   return {
     name: 'browser-review',
+    inject: preflight ? ['tools'] : [],
     apply(ctx) {
       const masks = new WeakMap<AbortSignal, (s: string) => string>()
       const failures = new WeakMap<AbortSignal, string>()
+      // Reuse the process, never a page, storage or network routes.
+      const browsers = new Map<AbortSignal, Promise<Browser>>()
+      let disposed = false
+      const close = async (signal: AbortSignal) => {
+        const browser = browsers.get(signal)
+        browsers.delete(signal)
+        await browser?.then((b) => b.close()).catch(() => {})
+      }
+      ctx.on('agent/settle', async (signal, phase) => {
+        if (phase === 'close') await close(signal)
+      })
+      ctx.effect(() => async () => {
+        disposed = true
+        await Promise.all([...browsers.keys()].map(close))
+      })
       if (requireRepair) ctx.on('agent/block', (signal) => failures.get(signal))
       ctx.on('agent/open', (signal, { mask }) => {
         masks.set(signal, mask)
       })
-      ctx.on('code/preview', async (path, html, signal) => {
-        if (path !== entry) return
+      const reviewed = new WeakSet<AbortSignal>()
+      if (preflight)
+        ctx.on('workspace/preflight', (path, signal) => {
+          if (path !== entry || reviewed.has(signal) || !ctx.tools.has('edit')) return
+          return async (root, version, fileId) => {
+            try {
+              const page = await inspectPage(root, path, signal)
+              if (
+                !page ||
+                identity(page.stat) !== fileId ||
+                contentVersion(page.content) !== version
+              )
+                return
+              if (!page.standalone) return ''
+              const result = await review(path, page.content, signal, true)
+              const current = await snapshot(
+                await resolvePath(root, path, signal),
+                signal,
+                256 * 1024,
+              )
+              if (identity(current.stat) === fileId && current.content === page.content) {
+                reviewed.add(signal)
+                return result?.note
+              }
+            } catch {
+              signal.throwIfAborted()
+            }
+            return undefined
+          }
+        })
+      ctx.on('code/preview', review)
+      async function review(path: string, html: string, signal: AbortSignal, before = false) {
+        if (path !== entry || disposed) return
+        if (!before) reviewed.add(signal)
         if (failures.has(signal)) failures.set(signal, 'Browser recheck incomplete.')
         if (masks.get(signal)?.(html) !== html)
           return { note: 'Browser preview skipped for protected content.', images: [] }
         try {
+          signal.throwIfAborted()
+          let browser = browsers.get(signal)
+          if (!browser) {
+            browser = launch(channel).then((instance) => {
+              instance.once('disconnected', () => browsers.delete(signal))
+              return instance
+            })
+            browsers.set(signal, browser)
+          }
           const { reports, diagnostics } = await render(
             entry,
-            channel,
+            await browser,
             clicks,
-            { html, screenshots, interact: interact === true },
+            {
+              html,
+              preflight: before,
+              screenshots: !before && screenshots,
+              desktopPair,
+              desktopChange,
+              interact: interact === true,
+            },
             signal,
           )
           const states = reports.map(
@@ -1010,27 +1391,39 @@ export function browserReview(
           const failed = reports.some((r) => r.failed)
           // Only confirmed defects use the agent's existing bounded repair loop.
           const defect = requireRepair && reports.find((r) => r.defect)?.defect
-          if (defect) failures.set(signal, defect)
+          if (defect && !before) failures.set(signal, defect)
           else if (!failed) failures.delete(signal)
           const note = [
             'Offline browser · ' + states.join(' · '),
             frames.length && 'Captured views: ' + frames.map((f) => f.state).join(', '),
-            previewNotes(diagnostics),
-            failed
-              ? 'Fix the standalone page in a single-file edit and check the next preview before finishing.'
-              : 'Compare the drawing to the displayed values. Check legibility, collisions and control states in each view. Fix concrete defects only.',
+            !defect && previewNotes(diagnostics),
+            before
+              ? 'Pre-edit observations. Check causes against the source. Fix related issues together. Saving reruns full checks.'
+              : failed
+                ? 'Fix all reported failures together. Saving reruns these checks.'
+                : frames.length
+                  ? 'Review the views for concrete defects. If complete, report now.'
+                  : diagnostics
+                    ? 'Review the findings. Report if complete.'
+                    : 'Configured checks passed. Report the result and scope now unless a requirement remains unmet.',
           ]
             .filter(Boolean)
             .join('\n')
-          return { note, images: frames.map((f) => f.image), passed: !failed && !diagnostics }
+          return {
+            note,
+            images: frames.map((f) => f.image),
+            passed: !failed && !diagnostics,
+            deliver: requireRepair && !screenshots && clicks.some((step) => step.output),
+          }
         } catch {
+          await close(signal)
           signal.throwIfAborted()
           return {
             note: 'Browser preview unavailable. Report the visual verification gap.',
             images: [],
           }
         }
-      })
+      }
     },
   }
 }

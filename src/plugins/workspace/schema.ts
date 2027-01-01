@@ -10,14 +10,20 @@ export const listing = z.strictObject({
   glob: z.string().min(1).max(128).optional(),
   limit,
 })
+const literal = z.string().min(1).max(512)
 export const search = listing.extend({
-  query: z.string().min(1).max(512),
+  query: z.union([literal, z.array(literal).min(1).max(8)]),
   ignoreCase: z.boolean().optional(),
   context: z.int().min(0).max(3).optional(),
 })
 export type Scan = Partial<z.infer<typeof search>>
 export const filePosition = z.strictObject({ path, line, column: line })
-export const readRange = z.strictObject({ path, start: line.default(1), limit })
+export const maxReadLines = 2000
+export const readRange = z.strictObject({
+  path,
+  start: line.default(1),
+  limit: z.int().min(1).max(maxReadLines).optional(),
+})
 export const probeSource = z
   .string()
   .max(4096)

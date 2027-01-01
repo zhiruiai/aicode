@@ -4,7 +4,7 @@ import { z } from 'zod'
 import { defineTool, toolParameters, type Tool } from '../../contracts.ts'
 import type { Plugin } from '../../core/index.ts'
 import { toolArgs } from '../../shared.ts'
-import { batchChecks } from '../context-reads.ts'
+import { batchChecks, confirmExcerpt } from '../context-reads.ts'
 import { inputErrors } from '../tools.ts'
 import type { FileApproval } from './approval.ts'
 import { edit, editList, plan } from './edit.ts'
@@ -19,7 +19,7 @@ const final = z.string().optional()
 const create = z.strictObject({ path, content: z.string() })
 const checkedCreate = create.extend({
   final: final.describe(
-    'Finished standalone page only. Name the file in one sentence. Checks cover HTML references and script syntax only, not behavior or layout.',
+    'If this completes a standalone page, include a one-sentence delivery on success. Name the file and limit claims to references and script syntax.',
   ),
 })
 const checkedEdit = edit.safeExtend({
@@ -140,7 +140,7 @@ export function workspaceTools(
     defineTool({
       name: 'search',
       description:
-        'Literal matches. For refactors use read:true (direct tool) to read short matching files together. Broad searches return lines.',
+        'Literal search. Batch related terms in one query array (any match, one hit per line). read:true includes short matching files.',
       access: 'read',
       schema: search.extend({ read: z.boolean().optional() }),
       async run(args, context) {
@@ -159,7 +159,8 @@ export function workspaceTools(
     }),
     defineTool({
       name: 'read',
-      description: '1-based UTF-8 lines and version. Batch known paths once.',
+      description:
+        '1-based UTF-8 lines and version. Request independent files together. Reuse visible text for edits.',
       access: 'read',
       schema: readRange,
       async run({ path, start, limit }, context) {
@@ -172,6 +173,7 @@ export function workspaceTools(
           before.content,
           start,
           limit,
+          (result) => confirmExcerpt(result, file, before.version, start),
         )
         if (complete) versions?.remember(signal, file, before, output)
         else versions?.observe(signal, file, before)
@@ -181,7 +183,7 @@ export function workspaceTools(
     defineTool({
       name: 'edit',
       description:
-        'For short complete files use whole:true and new. In {old,new} or edits, match unique original text. Include surrounding syntax for repeated names. Merge nearby changes.',
+        'Use one edits:[{old,new}] per file. Match unique, non-overlapping original text. Merge nearby changes. For short complete files use whole:true and new.',
       access: 'write',
       schema: checkCode ? checkedEdit : edit,
       async run(args, { signal }) {
@@ -197,7 +199,7 @@ export function workspaceTools(
     }),
     defineTool({
       name: 'write',
-      description: 'Create only. Use edit for existing files.',
+      description: 'Create a complete new file in one call. Use edit for existing files.',
       access: 'write',
       schema: checkCode ? checkedCreate : create,
       async run({ path, content }, { signal }) {

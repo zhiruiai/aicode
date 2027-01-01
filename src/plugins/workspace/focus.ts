@@ -1,6 +1,16 @@
 import type { Context } from 'cordis'
-import { resolvePath, snapshot } from './files.ts'
+import { identity, resolvePath, snapshot } from './files.ts'
 import type { visibleVersions } from './versions.ts'
+
+declare module 'cordis' {
+  interface Events {
+    'workspace/preflight'(
+      path: string,
+      signal: AbortSignal,
+    ):
+      ((root: string, version: string, identity: string) => Promise<string | undefined>) | undefined
+  }
+}
 
 const maxAttachments = 4
 const maxBytes = 8192
@@ -42,8 +52,9 @@ export function focusFiles(
       [...task.paths].slice(0, maxAttachments).map(async (path) => {
         try {
           const file = await resolvePath(root, path, signal)
-          const revision = await snapshot(file, signal, shared ? maxBytes : 4096)
-          return { path, file, revision }
+          const inspect = task.paths.size === 1 && ctx.bail('workspace/preflight', path, signal)
+          const revision = await snapshot(file, signal, inspect ? 16384 : shared ? maxBytes : 4096)
+          return { path, file, revision, inspect }
         } catch {
           signal.throwIfAborted()
           return undefined
@@ -52,9 +63,16 @@ export function focusFiles(
     )
     for (const source of sources) {
       if (!source) continue
-      const { path, file, revision } = source
+      const { path, file, revision, inspect } = source
       const output = path + ' · version ' + revision.version + '\n' + revision.content
-      if (bytes + revision.stat.size > maxBytes || task.mask(output) !== output) continue
+      if ((!inspect && bytes + revision.stat.size > maxBytes) || task.mask(output) !== output)
+        continue
+      if (inspect) {
+        const note = await inspect(root, revision.version, identity(revision.stat))
+        // An invalidated snapshot must not become implicit edit evidence.
+        if (note === undefined) continue
+        if (note) initial.push({ transient: true, text: '\n' + note })
+      }
       initial.push({
         text: output,
         requestedFiles: task.paths.size,

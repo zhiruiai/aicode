@@ -28,6 +28,7 @@ interface Read {
   file: string
   version: string
   output: string
+  start?: number
   lines(): string[]
   edit?: (messages: readonly Message[], index: number) => boolean
 }
@@ -55,6 +56,12 @@ export function checkReferences(messages: readonly Message[]) {
 
 // Trust workspace receipts, never a tool name or text pattern.
 const confirmed = new WeakMap<Outcome, Read>()
+// An excerpt can share rows with a visible full read. It never proves a whole file.
+const excerpts = new WeakMap<Outcome, Read>()
+export function confirmExcerpt(result: Outcome, file: string, version: string, start: number) {
+  const output = result.content
+  excerpts.set(result, { file, version, start, output, lines: () => output.split('\n') })
+}
 type Source = { content: string; paths: string[] }
 const groups = new WeakMap<Outcome, Source>()
 const sources = new WeakMap<Message, Source>()
@@ -99,7 +106,7 @@ export function confirmVersion(
 export function retainedReads(results: readonly Outcome[], messages: readonly Message[]) {
   const reads: Retained[] = []
   for (const [index, result] of results.entries()) {
-    const read = confirmed.get(result)
+    const read = confirmed.get(result) ?? excerpts.get(result)
     const message = messages[index + 1]
     if (!result.ok || message?.role !== 'tool' || message.content !== result.content) continue
     if (!read) {
@@ -172,11 +179,11 @@ export function supersededSources(edits: readonly ToolCall[], results: readonly 
       source.paths.every((path) => paths.get(relative(path)))
     )
   }
-  return (messages: Message[], boundary: boolean) => {
+  return (messages: Message[], boundary: boolean, finishing: boolean) => {
     const [reply, ...receipts] = messages
     if (reply?.role !== 'assistant') return
     if (boundary) {
-      // A checked, single-file creation stays visible until its first verified edit.
+      // Retire a saved body only after a confirmed exact edit of that same file.
       const call = reply.calls[0]
       if (reply.calls.length !== 1 || call?.name !== 'write') return
       const saved = savedWrites.get(call)
@@ -194,7 +201,7 @@ export function supersededSources(edits: readonly ToolCall[], results: readonly 
       messages[0] = { ...reply, calls: [{ ...call, arguments: args }] }
       return 'trim'
     }
-    if (!reply.content && !reply.reasoning && receipts.every(covered)) return 'drop'
+    if (finishing && !reply.content && !reply.reasoning && receipts.every(covered)) return 'drop'
     // Surviving receipts reference this array. Earlier snapshots own their copies.
     let trimmed = false
     for (const [index, message] of receipts.entries()) {
@@ -226,24 +233,34 @@ function shiftedTail(old: string[], lines: string[]) {
 }
 
 // Keep the original header and every differing numbered line. Always refer
-// directly to a complete, newer version within this user turn, never a delta.
+// directly to the latest complete version within this user turn, never a delta.
 export function olderReads(blocks: readonly Block[]) {
   if (blocks.length < 2) return
   const latest = new Map<string, Retained>()
   const pairs = new Map<Retained, Retained>()
-  for (let i = blocks.length - 1; i >= 0; i--) {
-    const block = blocks[i]!
-    if (block.messages[0]?.role === 'user') latest.clear()
+  const pages: Retained[] = []
+  for (let i = blocks.length - 1; i >= -1; i--) {
+    const block = blocks[i]
+    if (!block || block.messages[0]?.role === 'user') {
+      for (const page of pages) {
+        const full = latest.get(page.file)
+        if (full?.version === page.version) pairs.set(page, full)
+      }
+      pages.length = 0
+      latest.clear()
+      continue
+    }
     if (!block.reads?.length) continue
     for (const previous of block.reads) {
       const current = latest.get(previous.file)
-      if (current && !previous.edit && previous.output.length >= minSharedOutput)
+      if (previous.start) pages.push(previous)
+      else if (current && !previous.edit && previous.output.length >= minSharedOutput)
         pairs.set(previous, current)
     }
     // Leave all reads in the most recent batch intact.
     for (let j = block.reads.length - 1; j >= 0; j--) {
       const read = block.reads[j]!
-      if (!latest.has(read.file)) latest.set(read.file, read)
+      if (!read.start && !latest.has(read.file)) latest.set(read.file, read)
     }
   }
   if (!pairs.size) return
@@ -264,8 +281,11 @@ export function olderReads(blocks: readonly Block[]) {
       continue
     const old = previous.lines()
     const lines = current.lines()
-    const tail = shiftedTail(old, lines)
-    const kept = old.filter((line, n) => !n || ((!tail || n < tail.start) && line !== lines[n]))
+    const offset = (previous.start ?? 1) - 1
+    const tail = previous.start ? undefined : shiftedTail(old, lines)
+    const kept = old.filter(
+      (line, n) => !n || ((!tail || n < tail.start) && line !== lines[n + offset]),
+    )
     const target = current.edit ? 'edit.new ' : ''
     const label = `[Omitted lines match ${target}${current.version} by line number${tail?.range ?? ''}]`
     kept.splice(1, 0, label)

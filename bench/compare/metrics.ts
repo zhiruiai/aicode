@@ -21,6 +21,20 @@ function readKey(call: ToolCall, content: string) {
   return { file, range: JSON.stringify([file, start, end]), hasLines: start <= end }
 }
 
+// Keep the failure mode and call position, never the source echoed by a diagnostic.
+function editFailure(content: string) {
+  const message = content.replace(/^Error: /, '')
+  if (message.startsWith('✖')) return 'arguments'
+  if (/^(Tool|File).*denied/i.test(message)) return 'denied'
+  if (/^Stale version/.test(message)) return 'stale'
+  if (/^(Whole edit|version:"read") needs/.test(message)) return 'missing-revision'
+  if (/^(Hunk|Edit \d+) not found/.test(message)) return 'no-match'
+  if (/^(Hunk|Edit \d+) must be unique/.test(message)) return 'ambiguous'
+  if (/^Edits \d+ and \d+ overlap/.test(message)) return 'overlap'
+  if (/^(Hunk|Edit(?: \d+)?) would leave/.test(message)) return 'unchanged'
+  return 'other'
+}
+
 function reason(error: unknown, modelFailed: boolean) {
   const message = error instanceof Error ? error.message : ''
   if (error instanceof Error && error.name === 'TimeoutError') return 'timeout'
@@ -61,6 +75,7 @@ export function metrics(
   let grouped = 0
   let toolCalls = 0
   let toolErrors = 0
+  const editFailures: { call: number; reason: string }[] = []
   let repeatReads = 0
   let readsOfSavedVersion = 0
   const focused = new Set<string>()
@@ -176,8 +191,11 @@ export function metrics(
           // Validation and permission failures can occur before dispatch sets access.
           if (name === 'edit' || name === 'write' || name === 'rename')
             firstMutationOk ??= result.ok
-          if (!result.ok) toolErrors++
-          else if (result.access === 'write') {
+          if (!result.ok) {
+            toolErrors++
+            if (name === 'edit')
+              editFailures.push({ call: toolCalls, reason: editFailure(result.content) })
+          } else if (result.access === 'write') {
             wrote = true
             // A first read after a write is invisible to the repeated-range counter.
             if (call?.name === 'write' || call?.name === 'edit') {
@@ -215,6 +233,7 @@ export function metrics(
         toolCalls,
         ...(grouped && { groupedBatches: grouped }),
         toolErrors,
+        ...(editFailures.length && { editFailures }),
         firstMutationOk,
         tools,
         repeatReads,

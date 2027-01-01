@@ -2,20 +2,24 @@ import { lstat, opendir } from 'node:fs/promises'
 import { basename, join, posix, relative, sep } from 'node:path'
 import type { ToolContext } from '../../contracts.ts'
 import { clip } from '../../shared.ts'
-import { maxToolOutput, pagedRead } from '../tools.ts'
+import { maxToolOutput, pagedRead, type Outcome } from '../tools.ts'
 import { blocked, identity, readText, resolvePath, revisionOf } from './files.ts'
-import type { Scan } from './schema.ts'
+import { maxReadLines, type Scan } from './schema.ts'
 
 // Avoid a full split for dense files. Only requested lines survive this pass.
 export function numberedLines(text: string, limit: number, start = 1, search?: Scan, prefix = '') {
   const rows: string[] = []
-  const query = search?.ignoreCase ? search.query?.toLowerCase() : search?.query
+  const fold = (s: string) => (search?.ignoreCase ? s.toLowerCase() : s)
+  const { query } = search ?? {}
+  const terms = query && (Array.isArray(query) ? query : [query]).map(fold)
   const context = search?.context ?? 0
   const before: string[] = []
   let after = 0
   let count = 0
-  if (query && !(search?.ignoreCase ? text.toLowerCase() : text).includes(query))
-    return { rows, count }
+  if (terms) {
+    const body = fold(text)
+    if (!terms.some((term) => body.includes(term))) return { rows, count }
+  }
   for (let offset = 0; offset < text.length;) {
     const begin = offset
     const nl = text.indexOf('\n', offset)
@@ -24,9 +28,10 @@ export function numberedLines(text: string, limit: number, start = 1, search?: S
     count++
     if (count < start || rows.length >= limit) continue
     let line = text.slice(begin, nl >= 0 && text[end - 1] === '\r' ? end - 1 : end)
-    if (query) {
-      const at = (search?.ignoreCase ? line.toLowerCase() : line).indexOf(query)
-      if (at < 0) {
+    if (terms) {
+      const haystack = fold(line)
+      const match = terms.find((term) => haystack.includes(term))
+      if (!match) {
         if (!context) continue
         // Keep each match and its context together when the caller slices by match count.
         const row = `${prefix}${count}- ${line.length > 200 ? line.slice(0, 200) + '…' : line}`
@@ -40,8 +45,9 @@ export function numberedLines(text: string, limit: number, start = 1, search?: S
         continue
       }
       after = context
+      const at = haystack.indexOf(match)
       const from = Math.max(0, at - 120)
-      const to = at + query.length + 160
+      const to = at + match.length + 160
       line = (from ? '…' : '') + line.slice(from, to) + (to < line.length ? '…' : '')
     }
     const row = `${prefix}${count}: ${line}`
@@ -59,7 +65,8 @@ export function readPage(
   label: string,
   text: string,
   start: number,
-  limit = start === 1 && text.length <= 8192 ? 300 : 120,
+  limit = maxReadLines,
+  excerpt?: (result: Outcome) => void,
 ) {
   const { rows, count } = numberedLines(text, limit, start)
   if (start > Math.max(1, count))
@@ -74,7 +81,7 @@ export function readPage(
   }
   const complete = start === 1 && sizes.length === count
   // Recompute the cursor even when the context window imposes a second, smaller cap.
-  const output = pagedRead(context, (cap) => {
+  const render = (cap: number) => {
     for (let n = sizes.length; n > 0; n--) {
       const next = start + n
       const more = next <= count ? `\n[next start=${next}]` : ''
@@ -84,8 +91,8 @@ export function readPage(
     const note = `\n[line ${start} clipped${start < count ? ', next start=' + (start + 1) : ''}]`
     if (cap <= header.length + note.length) return clip('[read truncated]', cap)
     return header + clip(rows[0]!, cap - header.length - note.length) + note
-  })
-  return { output, complete }
+  }
+  return { output: pagedRead(context, render, complete ? undefined : excerpt), complete }
 }
 
 // Report an exact count only for small, flat workspaces. Never disclose names.

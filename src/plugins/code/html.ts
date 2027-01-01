@@ -109,7 +109,7 @@ export async function inspectPage(root: string, path: string, signal: AbortSigna
   standalone &&= page && !base && /<\/html\s*>\s*$/i.test(html)
   const review = standalone && !issues.length && styleReview(html, styles)
   if (review) issues.push(review)
-  return { content: html, scripts, assets, issues, missing, standalone }
+  return { content: html, stat: pageText.stat, scripts, assets, issues, missing, standalone }
 }
 
 function styleReview(html: string, styles: [number, number][]) {

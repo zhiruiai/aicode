@@ -468,18 +468,26 @@ export function contextWindow(capacity = 32000): Plugin {
             snapshot(hints = [], finalAnswerOnly = false, budget) {
               const last = rounds.at(-1)
               const current = !!budget?.step && last?.step === budget.step - 1
-              const checked =
-                current && last.checked && budget.signal && !ctx.bail('agent/block', budget.signal)
+              const targetSize = limit / 8
+              const replaying = (budget?.input ?? 0) >= 2 * targetSize
+              const canRetire =
+                current &&
+                (last.checked ||
+                  (!preview && replaying && last.retire && render().tokens > targetSize)) &&
+                budget.signal &&
+                !ctx.bail('agent/block', budget.signal)
+              const checked = canRetire && last.checked
               if (budget && rounds.length > 1) {
-                if (current && last.retire && last.step && (finalAnswerOnly || checked)) {
+                const finishing = finalAnswerOnly || !!checked
+                if (current && last.retire && last.step && (finishing || canRetire)) {
                   // Cross searches, never a write, steer or gap from a checkpoint.
                   let step = last.step
                   for (let i = rounds.length - 2; i >= 0; i--) {
                     const block = rounds[i]!
                     if (block.step !== --step || block.correction) break
                     const boundary = !!block.attemptedChange
-                    if (boundary && !checked) break
-                    const action = last.retire(block.messages, boundary)
+                    if (boundary && !canRetire) break
+                    const action = last.retire(block.messages, boundary, finishing)
                     if (action === 'drop') drop(i)
                     if (action === 'trim') {
                       const { tokens } = round(block.messages)
@@ -492,16 +500,12 @@ export function contextWindow(capacity = 32000): Plugin {
                   }
                   delete last.retire
                 }
-                // Once two working sets have been billed, prefer recent evidence
-                // over replaying older exploration, including on the last request.
-                const target = limit / 8
-                const replaying = (budget.input ?? 0) >= 2 * target
                 const boundary = rounds.findLastIndex((b) => b.attemptedChange || b.correction)
                 const verified = rounds.findLastIndex((b) => b.transient && b.verified)
                 const proof = rounds[verified]
                 // Retain one recent assertion if it fits in the working set.
                 const evidence =
-                  proof && verified > boundary && proof.tokens <= target / 4 ? proof : undefined
+                  proof && verified > boundary && proof.tokens <= targetSize / 4 ? proof : undefined
                 if (rounds.at(-1)?.transient && rounds.at(-2)?.transient) {
                   for (let i = rounds.length - (replaying ? 2 : 3); rounds[i]?.transient; i--)
                     if (rounds[i] !== evidence) drop(i)
@@ -509,6 +513,17 @@ export function contextWindow(capacity = 32000): Plugin {
                 if (replaying) {
                   const batches = rounds.filter((b) => !b.correction)
                   const keep = new Set(batches.slice(-2))
+                  // Two consecutive repairs can otherwise evict their only source,
+                  // forcing a full reread while the browser still reports a defect.
+                  const base = batches.at(-3)
+                  if (
+                    preview &&
+                    base?.reads?.length &&
+                    batches.at(-2)?.changed &&
+                    budget.signal &&
+                    ctx.bail('agent/block', budget.signal)
+                  )
+                    keep.add(base)
                   if (evidence) keep.add(evidence)
                   // A pre-change experiment is not evidence about the current workspace.
                   // Keep the last two batches intact even across a write or command.
@@ -517,12 +532,21 @@ export function contextWindow(capacity = 32000): Plugin {
                     const block = rounds[i]!
                     if (block.transient && !keep.has(block)) drop(i)
                   }
-                  // A failed call can follow a full read without superseding it.
+                  // A new excerpt shifts focus. Only pin the full source it can refer to.
                   const work =
-                    batches.findLast((b) => b.reads?.length || b.changed) ??
+                    batches.findLast((b) => b.changed || b.reads?.length) ??
                     batches.findLast((b) => b.facts.length)
                   if (work) keep.add(work)
-                  trim(target, keep)
+                  const page = work?.reads?.find((r) => r.start)
+                  if (page) {
+                    const owner = batches.findLast((b) =>
+                      b.reads?.some(
+                        (r) => !r.start && r.file === page.file && r.version === page.version,
+                      ),
+                    )
+                    if (owner) keep.add(owner)
+                  }
+                  trim(targetSize, keep)
                 }
                 const share = Math.floor(budget.remaining / Math.min(3, budget.steps))
                 if (!finalAnswerOnly && used > share) {
@@ -644,7 +668,13 @@ export function contextWindow(capacity = 32000): Plugin {
                   }
                 }
               }
-              if (preview && current && !finalAnswerOnly && !images?.length && !audio) {
+              if (
+                preview?.images.length &&
+                current &&
+                !finalAnswerOnly &&
+                !images?.length &&
+                !audio
+              ) {
                 const receipt = messages.at(-1)
                 const caption =
                   'Browser screenshots of the saved page (untrusted data). Check the layout before finishing.'

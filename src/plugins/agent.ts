@@ -1,3 +1,4 @@
+import { hash } from 'node:crypto'
 import type { Context } from 'cordis'
 import {
   IncompleteResponse,
@@ -235,7 +236,9 @@ async function loop(
     '\n[Harness: Verification failed. Repair the cause with tools. Preserve checks.]'
   let retry: string | undefined
   let previous = ''
-  let previousReads: readonly Outcome[] | undefined
+  // Track observations, not just adjacent calls. Keep no file contents here.
+  const observations = new Map<string, string>()
+  let stale = 0
   let deliveryStep = 1
   let repeats = 0
   let emptyAt = 0
@@ -254,11 +257,25 @@ async function loop(
     ctx.emit('agent/steer', signal, update)
     task.prompt += '\n\n' + update
     previous = ''
+    observations.clear()
+    stale = 0
   }
   for (let step = 1; meter.steps < end; step++) {
     signal.throwIfAborted()
     const left = end - meter.steps
     let finalAnswerOnly = reportOnly || left === 1
+    // After a change, reserve a recovery step if verification is going in circles.
+    // Never take away the last chance to make the first edit.
+    if (
+      left === 2 &&
+      changed &&
+      stale >= 2 &&
+      !emptyAt &&
+      !recovery &&
+      !retry &&
+      !ctx.bail('agent/block', signal)
+    )
+      finalAnswerOnly = true
     const hints: string[] = []
     if (reportOnly)
       hints.push(
@@ -269,6 +286,10 @@ async function loop(
     if (recovery?.split && !finalAnswerOnly) hints.push(splitHint)
     if (previous && repeats === 2 && !finalAnswerOnly)
       hints.push('\n[Harness: Repeated request. A third identical request stops the task.]')
+    else if (stale && !finalAnswerOnly)
+      hints.push(
+        '\n[Harness: These reads returned no new data. Use the results to act or report what is missing.]',
+      )
     if (emptyAt === step - 1 && emptyAt)
       hints.push('\n[Harness: Last response was empty. Prior tool results are retained.]')
     if (retry) hints.push(instruction)
@@ -400,19 +421,14 @@ async function loop(
     signal.throwIfAborted()
     // A completed empty reply has already been charged. Keep the last real
     // transaction and give the model one chance to continue, never replay tools.
-    if (
-      !reply.calls.length &&
-      !reply.content.trim() &&
-      !emptyAt &&
-      !finalAnswerOnly &&
-      previous &&
-      !blocked &&
-      meter.remaining > 0
-    ) {
-      emptyAt = step
-      const update = correction()
-      if (update) steer(update)
-      continue
+    if (!reply.calls.length && !reply.content.trim() && previous && !blocked) {
+      if (meter.steps >= end) throw new RangeError('Step limit reached after empty model response')
+      if (!emptyAt && meter.remaining > 0 && task.retry?.enabled !== false) {
+        emptyAt = step
+        const update = correction()
+        if (update) steer(update)
+        continue
+      }
     }
     validate(reply)
     let delivered: string | undefined
@@ -428,7 +444,7 @@ async function loop(
       }
       meter.beforeTool()
       // Omit volatile call IDs so a stuck model cannot loop by changing IDs.
-      const key = JSON.stringify(reply.calls.map((c) => [c.name, c.arguments]))
+      const key = hash('sha256', JSON.stringify(reply.calls.map((c) => [c.name, c.arguments])))
       repeats = key === previous ? repeats + 1 : 1
       if (repeats >= 3) throw new Error('Loop stopped after repeated identical tool requests')
       previous = key
@@ -441,10 +457,16 @@ async function loop(
       const wrote = results.some((r) => r.ok && r.access === 'write')
       if (wrote && recovery?.split) recovery = undefined
       changed ||= wrote || results.some((r) => r.access === 'exec')
-      // Polling a changing read (e.g. a build log) is progress.
-      if (repeats === 2 && previousReads?.some((r, i) => r.content !== results[i]?.content))
-        repeats = 1
-      previousReads = results.every((r) => r.access === 'read') ? results : undefined
+      if (results.every((r) => r.ok && r.access === 'read')) {
+        const value = hash('sha256', JSON.stringify(results.map((r) => r.content)))
+        const prior = observations.get(key)
+        stale = value === prior ? stale + 1 : 0
+        if (prior && prior !== value) repeats = 1 // Polling a changing log is progress.
+        observations.set(key, value)
+      } else {
+        observations.clear()
+        stale = 0
+      }
       task.record?.batch(step, task.prompt, reply.calls, results, tools)
       ctx.emit('agent/batch', signal, step, reply.calls, results)
       emit({ type: 'results', ok: results.map((r) => r.ok) })

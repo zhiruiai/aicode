@@ -11,7 +11,7 @@ import {
   submittedReplies,
   transientReads,
 } from '../context-reads.ts'
-import { checkCreate, contentVersion } from '../workspace/files.ts'
+import { checkCreate, contentVersion, readText, resolvePath } from '../workspace/files.ts'
 import { rootFileCount } from '../workspace/scan.ts'
 import { probeSource } from '../workspace/schema.ts'
 import { inlineChecks, type Outcome } from '../tools.ts'
@@ -530,16 +530,31 @@ export function verifyEdits(
             standalone && draft?.before === before && draft.source === standalone
               ? draft.answer
               : undefined
+          const receipt = target.content
           const rendered =
             standalone &&
             before.endsWith(' · version ' + contentVersion(standalone)) &&
             (await ctx.serial('code/preview', path, standalone, signal))
           if (rendered) {
             target.content += '\n' + rendered.note
-            // Allow a later checked edit to retire this source. The model still reviews the views.
-            if (rendered.passed) checkedWrites.set(target, { before, content: target.content })
-            if (rendered.images.length)
-              previews.set(target, { content: target.content, images: rendered.images })
+            // A browser check can outlive the write. Never release a proposed
+            // answer for a different revision, a changed receipt or unseen images.
+            if (rendered.passed && target.content === receipt + '\n' + rendered.note) {
+              const deliver = answer && rendered.deliver && !rendered.images.length
+              const current =
+                deliver &&
+                (await resolvePath(root, path, signal)
+                  .then((file) => readText(file, signal, undefined, 256 * 1024))
+                  .catch(() => undefined))
+              if (!deliver || (current && current.content === standalone))
+                checkedWrites.set(target, {
+                  before,
+                  content: receipt + '\n' + rendered.note,
+                  answer: deliver ? answer : undefined,
+                })
+              else target.content += '\nPage changed during preview. Recheck the current file.'
+            }
+            previews.set(target, { content: target.content, images: rendered.images })
           } else if (review && empty.has(signal)) target.content += '\n' + review
           else checkedWrites.set(target, { before, content: target.content, answer })
         }

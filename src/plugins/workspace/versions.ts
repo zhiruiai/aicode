@@ -7,6 +7,7 @@ import {
   checkedWrites,
   confirmGroup,
   confirmVersion,
+  previews,
   replayCalls,
   replayGroups,
   savedWrites,
@@ -15,6 +16,7 @@ import {
 import { pagedRead, maxToolOutput, type Outcome } from '../tools.ts'
 import { identity, type Snapshot } from './files.ts'
 import { numberedLines } from './scan.ts'
+import { maxReadLines } from './schema.ts'
 
 function capture(call: ToolCall) {
   const { arguments: raw, name, id } = call
@@ -202,24 +204,24 @@ export function visibleVersions(ctx: Context, root: string) {
         replayCalls.set(result, (c, budget) => {
           const checked = checkedWrites.get(result)
           const verified = checked?.before === output && checked.content === result.content
+          const reviewed = previews.get(result)?.content === result.content
           if (
             budget === undefined ||
             !source.matches(c) ||
             result.transformed ||
             !ctx.tools.has('read') ||
             ctx.bail('agent/block', signal) ||
-            (!verified && result.content !== output)
+            (!reviewed && !verified && result.content !== output)
           )
             return c
           let replay = c
-          if (estimate(c) > budget) {
+          if ((!reviewed || verified) && estimate(c) > budget) {
             const tail = Math.min(4096, Math.floor(submitted.length / 2))
             const start = pageEnd(submitted, 0, submitted.length - tail)
             const content = `[Saved ${bytes} bytes, prefix omitted]\n${submitted.slice(start)}`
             replay = { ...c, arguments: JSON.stringify({ path, content }) }
           }
-          if (verified)
-            savedWrites.set(replay, { path, raw: replay.arguments, receipt: result.content })
+          savedWrites.set(replay, { path, raw: replay.arguments, receipt: result.content })
           return replay
         })
       }
@@ -231,10 +233,36 @@ export function visibleVersions(ctx: Context, root: string) {
       const { source, submitted } = evidence
       confirmVersion(result, file, evidence.version, {
         intact: (messages, offset) => receipt(messages, 0, offset, source) !== undefined,
-        numberedRows: () => numberedLines(submitted, 300).rows,
+        numberedRows: () => numberedLines(submitted, maxReadLines).rows,
       })
     }
     delete evidence.submitted
+  })
+  // Only a complete, unmodified native receipt may trigger a first-look check.
+  ctx.on('tools/complete', async (results, signal) => {
+    if (results.some((r) => r.access === 'write')) return
+    for (const result of results) {
+      const published = publications.get(result)
+      if (!published || published.call.name !== 'read') continue
+      const { call, evidence } = published
+      const intact = () =>
+        evidence.source?.matches(call) &&
+        result.id === call.id &&
+        result.ok &&
+        result.access === 'read' &&
+        !result.transformed &&
+        result.content === evidence.output
+      if (!intact()) continue
+      const path = toolArgs(call)?.path
+      if (typeof path !== 'string') continue
+      const inspect = ctx.bail('workspace/preflight', path, signal)
+      if (!inspect) continue
+      const note = await inspect(root, evidence.version, evidence.identity)
+      if (note && intact()) {
+        result.content += '\n' + note
+        confirmVersion(result, evidence.file, evidence.version)
+      }
+    }
   })
   ctx.on('agent/context', (messages, signal) => {
     const { versions, reads } = state(signal)

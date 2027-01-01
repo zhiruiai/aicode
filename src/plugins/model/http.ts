@@ -102,7 +102,7 @@ export async function* frames(
   limit = 16 * 1024 * 1024,
 ): AsyncGenerator<unknown> {
   signal.throwIfAborted()
-  if (!response.body) throw new Error('Empty model response')
+  if (!response.body) throw new IncompleteResponse('interrupted')
   const sse = isStream(response)
   let pending = ''
   for await (const chunk of response.body.pipeThrough(
