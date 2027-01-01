@@ -43,3 +43,29 @@ AICode 在 320px 与 1280px 的内置浏览器检查均完成切版、撤销、�
 应先获取同一模型、同一推理档的网关时序，按请求 ID 对齐排队、预填充、推理解码、首个有效增量以及实际服务档回执。如果是网关缓冲，应核对上游已产出正文或工具名到网关发出 SSE 的距离。如果主要是推理解码，应验证同一权重的低延迟服务能否让早期帧至有效输出进入 1,149 ms。Codex 的服务档先按提供方和模型能力筛选，再发出参数。OpenAI 公布的服务档属于其支持模型，不能作为当前网关已支持该能力的依据。[Codex 服务档筛选](https://github.com/openai/codex/blob/main/codex-rs/core/src/client_common.rs#L81-L102) · [OpenAI Fast mode](https://developers.openai.com/api/docs/guides/fast-mode)
 
 现有信息没有证明客户端改动可以覆盖这 2,131 ms。本轮保留模型、推理档和首轮直接写入路径，暂未改动运行时代码。若网关能提供带独立时序的低延迟路由，验证应保持双方模型、推理档和路由相同，并同时报告首响、成品验收和总 Token。
+
+## 网关流式分段诊断
+
+复用「极夜观测台」的原题与双方工具配置。双方各只放行一次上游请求，依次运行 AICode 和 Pi 1.12.0，仍用 `sodu-prd-large`、`low`、关闭 RSI。读取完整的首个响应以收集尾部字段和最终用量。没有运行后续编辑、复查和交付回合。
+
+| 观察点 | AICode | Pi |
+| --- | ---: | ---: |
+| 任务启动到请求发出 | 134 ms | 630 ms |
+| 请求发出到响应头 | 266 ms | 94 ms |
+| 请求发出到首个 SSE 数据帧 | 347 ms | 292 ms |
+| 请求发出到首个推理增量 | 349 ms | 292 ms |
+| 首个推理增量到有效工具名 | 2,454 ms | 3,104 ms |
+| 最后一个先于工具名的推理增量到工具名 | 1 ms | 11 ms |
+| 任务启动到有效工具名 | 2,938 ms | 4,026 ms |
+| 首请求推理 Token | 392 | 560 |
+| 首请求总 Token | 6,152 | 8,076 |
+
+HTTP/1.1 探针读取了响应头、原始响应体字节、SSE 事件和流结束后的尾部字段，只记录经筛选的数值和本地关联信息。两个请求均收到 HTTP 200，有大量推理增量在工具名前分批到达。慢段发生在这段推理流期间，最后一段推理到工具名只有 1 ms 和 11 ms。这排除了整段流被压到工具名出现时才一次发出的解释。网关仍可能对单独事件或链路分段进行缓冲，客户端观测无法量化这一部分。
+
+网关返回了 `x-envoy-upstream-service-time`，分别为 54 ms 和 74 ms。Envoy 这个字段是上游处理与网络时延的合计指标，此流的响应头在有效工具名出现前已发出，不能把该数字当作首个有效工具名的解码或转发时长。Higress 的默认首 Token 指标也以流式响应体回调为边界，早期字节可能还没组成有效事件。[Envoy 响应头说明](https://www.envoyproxy.io/docs/envoy/latest/configuration/http/http_filters/router_filter.html#x-envoy-upstream-service-time) · [Higress 计时代码](https://github.com/higress-group/higress/blob/main/plugins/wasm-go/extensions/ai-statistics/main.go#L828-L861)
+
+两次都未收到 `Server-Timing`、含时序的 SSE 字段或 HTTP 尾部字段。SSE 返回了完成 ID，本地另保存了 UTC 发出时间和客户端关联 ID。公开报告不包含这些具体 ID、提示或推理正文。流结束时才知道的时间可以由服务端放入尾部字段，验证这一点需要直读 HTTP 响应，因为 Fetch 不暴露尾部字段。[W3C Server Timing](https://www.w3.org/TR/server-timing/) · [HTTP 尾部字段](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Trailer)
+
+为了分清解码与转发，拿同一个有效事件在引擎产出、网关收到、网关向客户端发出这三个时点，或直接取同一组件记录的阶段耗时。配上引擎的排队、预填充和首个有效输出前的解码时长。跨组件只使用同钟记录或经过对齐的时间，避免把时钟差算成缓冲。
+
+此轮 AICode 从启动到首个推理增量共 483 ms，距离目标最多还剩 **1,017 ms**。实际从首推理到工具名用了 2,454 ms，需要减少约 **1,438 ms**，幅度约 **59%**。仅在网关日志确认某一环节存在这么多可减少的等待时，才有依据修改那个环节。先对小样本同档验证缩减幅度，再看已有首版交互和整题 Token 指标是否有退化。此次测量未改变运行时或候选页面，首请求 Token 少 23.8%，完整交付成本继续以此前的极夜验收为准。
