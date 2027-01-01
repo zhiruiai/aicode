@@ -23,6 +23,7 @@ export const requestUsage = z
     output: tokens,
     ms: tokens.optional(),
     headersMs: tokens.optional(),
+    firstFrameMs: tokens.optional(),
     firstDeltaMs: tokens.optional(),
     firstToolMs: tokens.optional(),
     probeOnlyAfterEdit: z.literal(true).optional(),
@@ -30,7 +31,11 @@ export const requestUsage = z
     reasoningTokens: tokens.optional(),
   })
   .refine((u) => u.reasoningTokens === undefined || u.reasoningTokens <= u.output)
-  .refine((u) => u.headersMs === undefined || u.headersMs <= (u.firstDeltaMs ?? u.ms ?? -1))
+  .refine(
+    (u) =>
+      u.headersMs === undefined || u.headersMs <= (u.firstFrameMs ?? u.firstDeltaMs ?? u.ms ?? -1),
+  )
+  .refine((u) => u.firstFrameMs === undefined || u.firstFrameMs <= (u.firstDeltaMs ?? u.ms ?? -1))
   .refine((u) => u.firstDeltaMs === undefined || (u.ms !== undefined && u.firstDeltaMs <= u.ms))
   .refine(
     (u) =>
@@ -159,11 +164,14 @@ export async function broker(
         .catch(() => undefined)
       const type = response.headers.get('content-type') ?? 'application/json'
       let usage
+      let firstFrameMs
       let firstDeltaMs
       let firstToolMs
       let stop = false
       let content = ''
       for await (const data of frames(response, signal)) {
+        // A role-only frame proves the stream has started, not that the user has an answer.
+        firstFrameMs ??= Math.round(performance.now() - started)
         const item = frame.parse(data)
         usage = item.usage ?? usage
         const choice = item.choices[0]
@@ -189,6 +197,7 @@ export async function broker(
           output: usage.completion_tokens,
           ms,
           headersMs,
+          firstFrameMs,
           ...(firstDeltaMs !== undefined && { firstDeltaMs }),
           ...(firstToolMs !== undefined && { firstToolMs }),
           textChars: content.length,

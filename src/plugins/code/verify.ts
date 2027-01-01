@@ -368,7 +368,7 @@ export function verifyEdits(
               : undefined,
           text:
             count === 0
-              ? '\nEmpty workspace. For a new page, open with one short visual decision, then write in the same reply. Lead with a distinctive finished example. Echo its shapes and typography in the controls. Give the work room, make changes visible, and keep labels and keyboard focus clear on desktop and phone.'
+              ? '\nEmpty workspace. For a new page, lead with a distinctive finished example. Echo its shapes and typography in the controls. Give the work room, make changes visible, and keep labels and keyboard focus clear on desktop and phone.'
               : `\nInitial workspace: ${count} visible file${count === 1 ? '' : 's'} total.`,
         })
     }
