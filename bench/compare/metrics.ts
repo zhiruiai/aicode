@@ -2,6 +2,8 @@ import { posix } from 'node:path'
 import type { Context } from 'cordis'
 import type { Model, ToolCall } from '../../src/contracts.ts'
 import type { ContextSource } from '../../src/plugins/context.ts'
+import { checkedWrites, submittedReplies } from '../../src/plugins/context-reads.ts'
+import type { Outcome } from '../../src/plugins/tools.ts'
 import { toolArgs } from '../../src/shared.ts'
 
 function revision(path: string, version: string) {
@@ -72,6 +74,7 @@ export function metrics(
   }
   let calls: readonly ToolCall[] = []
   let lastCall: ToolCall | undefined
+  let lastWrite: Outcome | undefined
   let grouped = 0
   let toolCalls = 0
   let toolErrors = 0
@@ -129,7 +132,15 @@ export function metrics(
     delivered(answer?: string) {
       if (!answer?.trim() || !lastCall || !wrote || toolErrors) return false
       const proposal = toolArgs(lastCall)?.final
-      return typeof proposal === 'string' && answer === proposal.trim()
+      if (typeof proposal !== 'string' || !proposal.trim()) return false
+      // Older SDKs return the exact proposal. A host receipt must match the same write in full.
+      if (!lastWrite || !submittedReplies.has(lastWrite)) return answer === proposal.trim()
+      const check = checkedWrites.get(lastWrite)
+      return (
+        submittedReplies.get(lastWrite)?.answer === proposal.trim() &&
+        check?.content === lastWrite.content &&
+        check.answer === answer
+      )
     },
     attach(ctx: Context) {
       attached = true
@@ -172,6 +183,7 @@ export function metrics(
       // tool/end omits denied tools and coalesced requests. The ordered batch
       // includes one outcome per dispatched call, including those two cases.
       ctx.on('tools/complete', async (results) => {
+        lastWrite = results.length === 1 && results[0]?.access === 'write' ? results[0] : undefined
         // A separate model turn must not be inferred from a probe event.
         // Inline probes, automatic rechecks and mixed batches cost no such turn.
         if (

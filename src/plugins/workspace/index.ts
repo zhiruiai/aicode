@@ -15,7 +15,15 @@ import type { FileApproval } from './approval.ts'
 import { edit, editList, plan } from './edit.ts'
 import { bindGroup, visibleVersions } from './versions.ts'
 import { focusFiles } from './focus.ts'
-import { commit, type Journal, resolvePath, snapshot, workspaceEdits } from './files.ts'
+import {
+  commit,
+  identity,
+  type Journal,
+  resolvePath,
+  snapshot,
+  type Snapshot,
+  workspaceEdits,
+} from './files.ts'
 import { readPage, scan } from './scan.ts'
 import { listing, path, probeSource, readRange, search } from './schema.ts'
 
@@ -23,7 +31,7 @@ const probe = z.union([z.array(probeSource).length(2), probeSource]).optional()
 const final = z.string().optional()
 const create = z.strictObject({ path, content: z.string() })
 const pageAnswer = final.describe(
-  'Standalone page complete? Submit one sentence naming the file and result. Claim only observed checks.',
+  'Completing standalone HTML? Give the file and change in one sentence. The verifier reports checks.',
 )
 const checkedCreate = create.extend({ final: pageAnswer })
 const checkedEdit = edit.safeExtend({
@@ -43,7 +51,7 @@ export function batchEdits(): Plugin {
       'TS consumer via ./ covering all edits. Assert exact returns of changed callers and an API boundary. Or [actual,expected] (M=last file).',
     ),
     final: final.describe(
-      'For a completed probe or standalone page, give one sentence on outcome and observed checks.',
+      'Completed probe: give the outcome and checks. Standalone HTML: file and change only.',
     ),
   })
   const legacyBatch = z.strictObject({ files: editList(checkedEdit) })
@@ -127,23 +135,32 @@ export function workspaceTools(
   const versions = ctx && visibleVersions(ctx, base)
   function published(
     context: ToolContext,
-    args: { path: string; final?: string; content?: string },
+    args: { path: string; final?: string },
     revision: Awaited<ReturnType<typeof commit>>,
     source: string,
     submitted: string | undefined,
+    previous?: Snapshot,
   ) {
-    const edited = args.content === undefined
-    const output = (edited ? 'Edited ' : 'Created ') + args.path + ' · version ' + revision.version
+    const output =
+      (previous ? 'Edited ' : 'Created ') + args.path + ' · version ' + revision.version
     // Version evidence must match the original call, before BOM and EOL normalization.
     if (submitted === undefined) versions?.invalidate(context.signal, revision.file)
     else versions?.remember(context.signal, revision.file, revision, output, submitted)
     const answer = args.final?.trim()
     if (!answer || !/\.html?$/i.test(args.path)) return output
+    const key = (v: Pick<Snapshot, 'stat' | 'version'>) =>
+      revision.file + '\0' + identity(v.stat) + ':' + v.version
     return confirmResult(
       context,
       output,
       (result) => {
-        submittedReplies.set(result, { before: output, source, answer, edited })
+        submittedReplies.set(result, {
+          before: output,
+          source,
+          answer,
+          previous: previous && key(previous),
+          revision: key(revision),
+        })
       },
       'write',
     )
@@ -217,7 +234,7 @@ export function workspaceTools(
         if (before.content === text) throw new Error('Edit would leave the file unchanged')
         const revision = await commit(base, path, text, signal, before, journal, approve, ranges)
         const complete = args.whole || (args.old === before.content && args.new === text)
-        return published(context, args, revision, text, complete ? args.new : undefined)
+        return published(context, args, revision, text, complete ? args.new : undefined, before)
       },
     }),
     defineTool({

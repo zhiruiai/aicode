@@ -867,9 +867,13 @@ async function checkRanges(page: Page, undoId: string, fail: (issue: string) => 
       fail(label + 'arrow key did not change the value')
       continue
     }
-    if (!(await undo.isDisabled(options))) await undo.press('Enter', options)
+    if (await undo.isDisabled(options)) {
+      fail(label + 'arrow changed input.value but undo is disabled')
+      continue
+    }
+    await undo.press('Enter', options)
     if ((await slider.inputValue(options)) !== original)
-      fail(label + 'one undo did not restore the keyboard change')
+      fail(label + 'undo was enabled and pressed but input.value was not restored')
     else if (empty && !(await undo.isDisabled(options)))
       fail(label + 'one keystroke added multiple undo entries')
   }
@@ -1023,7 +1027,7 @@ async function check(
         if (errors.size) break
         const button = page.locator('button:visible:enabled').first()
         if (
-          !(await activate(button, true, 1000).then(
+          !(await activate(button, true, sample?.preflight ? 250 : 1000).then(
             () => true,
             () => false,
           ))
@@ -1187,9 +1191,12 @@ async function check(
           })
       }
     }
-    if (!errors.size && width === 1280 && sample?.rangeUndo) {
+    const undo = width === 1280 && sample?.rangeUndo
+    if (undo && errors.size)
+      geometry += ' · Not run: slider ↑/↓ → ' + undo + ' → original input.value'
+    else if (undo) {
       try {
-        const checked = await checkRanges(page, sample.rangeUndo, (issue) => {
+        const checked = await checkRanges(page, undo, (issue) => {
           report(issue)
           record(issue)
         })
@@ -1317,6 +1324,7 @@ export function browserReview(
     rangeUndo,
     requireRepair,
     preflight,
+    prewarm,
   }: {
     channel?: 'chrome' | 'msedge'
     screenshots?: boolean
@@ -1326,11 +1334,14 @@ export function browserReview(
     rangeUndo?: string
     requireRepair?: boolean
     preflight?: boolean
+    prewarm?: boolean
   } = {},
 ): Plugin {
   const steps = typeof interact === 'object' ? interact : []
   if (steps.length > 4) throw Error('Expected up to four preview steps')
   const clicks = steps.map(parseStep)
+  const actions = clicks.map((step) => step.action).join(' → ')
+  const deliver = requireRepair && !screenshots && clicks.some((step) => step.output)
   if (rangeUndo !== undefined && !/^[\p{L}\p{N}_:.-]{1,80}$/u.test(rangeUndo))
     throw Error('Expected an undo button ID')
   if (
@@ -1363,13 +1374,36 @@ export function browserReview(
       // Reuse the process, never a page, storage or network routes.
       const browsers = new Map<AbortSignal, Promise<Browser>>()
       let disposed = false
+      function browserFor(signal: AbortSignal) {
+        const current = browsers.get(signal)
+        if (current) return current
+        const browser = launch(channel)
+        browsers.set(signal, browser)
+        const forget = () => {
+          if (browsers.get(signal) === browser) browsers.delete(signal)
+        }
+        void browser.then((instance) => instance.once('disconnected', forget), forget)
+        return browser
+      }
+      // Optional process startup only. Page content still requires a verified read or save.
+      if (prewarm)
+        ctx.on('agent/context', (_messages, signal, _tokens, tools) => {
+          if (browsers.has(signal) || !tools?.some((t) => t.name === 'write' || t.name === 'edit'))
+            return
+          // Let the host dispatch its model request before resolving Playwright.
+          setImmediate(() => {
+            if (masks.has(signal) && !disposed && !signal.aborted) void browserFor(signal)
+          })
+        })
       const close = async (signal: AbortSignal) => {
         const browser = browsers.get(signal)
         browsers.delete(signal)
         await browser?.then((b) => b.close()).catch(() => {})
       }
       ctx.on('agent/settle', async (signal, phase) => {
-        if (phase === 'close') await close(signal)
+        if (phase !== 'close') return
+        masks.delete(signal)
+        await close(signal)
       })
       ctx.effect(() => async () => {
         disposed = true
@@ -1418,17 +1452,9 @@ export function browserReview(
           return { note: 'Browser preview skipped for protected content.', images: [] }
         try {
           signal.throwIfAborted()
-          let browser = browsers.get(signal)
-          if (!browser) {
-            browser = launch(channel).then((instance) => {
-              instance.once('disconnected', () => browsers.delete(signal))
-              return instance
-            })
-            browsers.set(signal, browser)
-          }
           const { reports, diagnostics } = await render(
             entry,
-            await browser,
+            await browserFor(signal),
             clicks,
             {
               html,
@@ -1452,11 +1478,13 @@ export function browserReview(
           else if (!failed) failures.delete(signal)
           const note = [
             'Offline browser · ' + states.join(' · '),
-            !failed && clicks.length && 'Actions: ' + clicks.map((step) => step.action).join(' → '),
+            !failed && actions && 'Actions: ' + actions,
             frames.length && 'Captured views: ' + frames.map((f) => f.state).join(', '),
             !defect && previewNotes(diagnostics),
             before
-              ? 'Pre-edit observations. Check causes against the source. Fix related issues together. Saving reruns full checks.'
+              ? deliver
+                ? 'Pre-edit only. Fix related issues together. If complete, include edit.final with the change only. The verifier reports checks after saving.'
+                : 'Pre-edit observations. Check causes against the source. Fix related issues together. Saving reruns full checks.'
               : failed
                 ? 'Fix all reported failures together. Saving reruns these checks.'
                 : frames.length
@@ -1471,7 +1499,14 @@ export function browserReview(
             note,
             images: frames.map((f) => f.image),
             passed: !failed && !diagnostics,
-            deliver: requireRepair && !screenshots && clicks.some((step) => step.output),
+            deliver,
+            repair: !before && !!defect,
+            receipt:
+              deliver && !before && !failed && !diagnostics
+                ? '✓ 320px / 1280px · ' +
+                  actions +
+                  (rangeUndo ? ' · 1280px ⌨ ↑/↓ → ' + rangeUndo : '')
+                : undefined,
           }
         } catch {
           await close(signal)

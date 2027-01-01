@@ -20,6 +20,7 @@ import {
   checkReferences,
   confirmedRead,
   replayGroups,
+  submittedReplies,
   workspaceArgumentSpecs,
 } from './context-reads.ts'
 import type { ContextSource, Exchange } from './context.ts'
@@ -274,6 +275,7 @@ async function loop(
   const observations = new Map<string, string>()
   let stale = 0
   let deliveryStep = 1
+  let repairRevision: string | undefined
   let repeats = 0
   let emptyAt = 0
   const splitHint =
@@ -517,16 +519,23 @@ async function loop(
         steer(update)
         continue
       }
-      // Only confirmed workspace reads may precede the first write. A retry,
-      // correction or partial batch permanently closes this path for the run.
+      // Only confirmed reads may precede the first write. A failed check
+      // can authorize a new handoff only on its immediately following revision.
       if (step !== deliveryStep) continue
-      if (results.every(confirmedRead)) {
+      if (!repairRevision && results.every(confirmedRead)) {
         deliveryStep++
         continue
       }
       if (original.calls.length !== 1) continue
       const saved = results.at(-1)
       if (!saved || results.some((r) => !r.ok || r.transformed || r.access !== 'write')) continue
+      const draft = submittedReplies.get(saved)
+      if (repairRevision && (results.length !== 1 || draft?.previous !== repairRevision)) continue
+      if (draft?.revision && draft.retryReceipt === saved.content) {
+        repairRevision = draft.revision
+        deliveryStep++
+        continue
+      }
       const check = checkedWrites.get(saved)
       if (!check?.answer || check.content !== saved.content) continue
       if (ctx.get('processes')?.busy() || ctx.bail('agent/block', signal)) continue

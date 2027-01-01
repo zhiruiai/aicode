@@ -537,7 +537,7 @@ export function verifyEdits(
             standalone &&
             draft?.before === before &&
             draft.source === standalone &&
-            (draft.edited ? rendered && rendered.deliver && !pinned.size : empty.has(signal)) &&
+            (draft.previous ? rendered && rendered.deliver && !pinned.size : empty.has(signal)) &&
             !ctx.bail('verification/current')
               ? draft.answer
               : undefined
@@ -545,8 +545,11 @@ export function verifyEdits(
             target.content += '\n' + rendered.note
             // A browser check can outlive the write. Never release a proposed
             // answer for a different revision, a changed receipt or unseen images.
-            if (rendered.passed && target.content === receipt + '\n' + rendered.note) {
-              const deliver = answer && rendered.deliver && !rendered.images.length
+            const intact = target.content === receipt + '\n' + rendered.note
+            const deliver = answer && rendered.deliver && !rendered.images.length
+            if (intact && deliver && draft && rendered.repair && !rendered.passed)
+              draft.retryReceipt = target.content
+            if (rendered.passed && intact) {
               const current =
                 deliver &&
                 (await resolvePath(root, path, signal)
@@ -556,13 +559,20 @@ export function verifyEdits(
                 checkedWrites.set(target, {
                   before,
                   content: receipt + '\n' + rendered.note,
-                  answer: deliver ? answer : undefined,
+                  answer: deliver
+                    ? [answer, rendered.receipt].filter(Boolean).join('\n\n')
+                    : undefined,
                 })
               else target.content += '\nPage changed during preview. Recheck the current file.'
             }
             previews.set(target, { content: target.content, images: rendered.images })
           } else if (review && empty.has(signal)) target.content += '\n' + review
-          else checkedWrites.set(target, { before, content: target.content, answer })
+          else
+            checkedWrites.set(target, {
+              before,
+              content: target.content,
+              answer: answer && answer + '\n\n' + text,
+            })
         }
         if (pending) entries.set(path, text)
         else entries.delete(path)
