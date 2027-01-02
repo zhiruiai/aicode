@@ -68,7 +68,8 @@ export async function propose(
         ? [
             'For empty workspaces include a rule {"when":[["creating","=",1]],"generate":{"mode":"direct","planTokens":256,"maxTokens":7168}}. Choose your own values. generate is a tool action. Keep generation advice in its hint. Leave unrelated tasks unchanged.',
             'direct targets complete creation, staged saves a runnable core then refines via edits. planTokens 64..1024 is a planning target, not a separate provider limit. maxTokens 3072..8192 caps reasoning AND implementation together on first generation. The host locks model and effort. After truncation split=1, the host restores headroom for smaller steps.',
-            'creation reports firstWriteMs, truncations and optional measured reasoningTokens. Reduce truncations. An earlier correct write earns credit if total time and tokens both fall. Preserve all browser interactions, visual quality, checks and existing permissions.',
+            'Optional generate.review="focused" narrows a passing screenshot review to read/search/edit for one turn. Use it to prevent unnecessary investigation. Defects retain full tools.',
+            'creation reports firstWriteMs, truncations and optional measured reasoningTokens. Leave headroom above the intended implementation size. Hard cutoffs discard entire calls. Minimize rework after a correct write. Preserve browser interactions, visual quality, checks and permissions.',
           ]
         : [
             'Only existing files may be edited. When context suffices, combine related files in edit.files. Use search with read:true to inspect matches. Preserve necessary discovery.',

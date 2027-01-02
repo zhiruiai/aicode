@@ -347,7 +347,7 @@ async function loop(
     ctx.emit('agent/hints', signal, hints, left, {
       elapsed,
       remaining: limits.timeoutMs - elapsed,
-      output: meter.usage.output - initialOutput,
+      output: meter.estimated ? 0 : meter.usage.output - initialOutput,
     })
     const budget = {
       signal,

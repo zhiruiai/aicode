@@ -26,11 +26,10 @@ import {
   workspaceEdits,
 } from './files.ts'
 import { readPage, scan } from './scan.ts'
-import { listing, path, probeSource, readRange, search } from './schema.ts'
+import { create, listing, path, probeSource, readRange, search } from './schema.ts'
 
 const probe = z.union([z.array(probeSource).length(2), probeSource]).optional()
 const final = z.string().optional()
-const create = z.strictObject({ path, content: z.string() })
 const pageAnswer = final.describe(
   'Completing standalone HTML? Give the file and change in one sentence. The verifier reports checks.',
 )

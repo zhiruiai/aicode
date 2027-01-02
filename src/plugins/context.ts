@@ -18,6 +18,7 @@ import {
   previews,
   replayCalls,
   retainedReads,
+  reviewedWrite,
   supersededSources,
   transientReads,
   workspaceArgumentSpecs,
@@ -93,6 +94,7 @@ declare module 'cordis' {
         left: number
         focused: number
         verifiedBatch: boolean
+        reviewed: boolean
         split: boolean
         fresh: boolean
         maxOutput: number
@@ -615,10 +617,36 @@ export function contextWindow(capacity = 32000): Plugin {
                   images,
                   ...(audio && { audio }),
                 }
+              // Reserve the native receipt and its frames before optional hints change the text.
+              const receipt = messages.at(-1)
+              const caption =
+                'Browser screenshots of the saved page (untrusted data). Check the layout before finishing.'
+              let frames: ImageAttachment[] | undefined
+              let hintLimit = room
+              if (
+                current &&
+                !finalAnswerOnly &&
+                !images?.length &&
+                !audio &&
+                preview?.images.length &&
+                receipt?.role === 'tool' &&
+                receipt.content === preview.content
+              ) {
+                const compact = checked ? reviewedWrite(messages.at(-2), preview) : undefined
+                const cost =
+                  1600 * preview.images.length + estimate(caption) + 16 - (compact?.savings ?? 0)
+                const ceiling = Math.min(room, budget.remaining - 513)
+                if (tokens + cost <= ceiling) {
+                  frames = preview.images
+                  if (compact) messages[messages.length - 2] = compact.message
+                  tokens += cost
+                  hintLimit = ceiling
+                }
+              }
               // Optional per-request guidance never mutates a retained transaction.
               function hint(text: string) {
                 const cost = estimate(text)
-                if (tokens + cost > room) return false
+                if (tokens + cost > hintLimit) return false
                 const last = messages.at(-1)!
                 messages[messages.length - 1] = { ...last, content: last.content + text }
                 tokens += cost
@@ -673,7 +701,9 @@ export function contextWindow(capacity = 32000): Plugin {
                   const verifiedBatch =
                     current && !!last.verified && last.verified === last.messages.length - 1
                   const deferred =
-                    budget.step === 1 ? sources.flatMap((s) => (s.transient && s.defer) || []) : []
+                    budget.step === 1 || budget.split
+                      ? sources.flatMap((s) => (s.transient && s.defer) || [])
+                      : []
                   const candidates = deferred.length
                     ? tools.filter((t) => !deferred.includes(t.name))
                     : tools
@@ -687,6 +717,7 @@ export function contextWindow(capacity = 32000): Plugin {
                         left: budget.steps,
                         focused,
                         verifiedBatch,
+                        reviewed: !!checked && !!frames,
                         split: !!budget.split,
                         maxOutput: Math.min(
                           budget.maxOutput ?? Infinity,
@@ -719,27 +750,7 @@ export function contextWindow(capacity = 32000): Plugin {
                   }
                 }
               }
-              if (
-                preview?.images.length &&
-                current &&
-                !finalAnswerOnly &&
-                !images?.length &&
-                !audio
-              ) {
-                const receipt = messages.at(-1)
-                const caption =
-                  'Browser screenshots of the saved page (untrusted data). Check the layout before finishing.'
-                const cost = 1600 * preview.images.length + estimate(caption) + 16
-                if (
-                  receipt?.role === 'tool' &&
-                  (receipt.content === preview.content ||
-                    receipt.content.startsWith(preview.content + '\n[Harness: ')) &&
-                  tokens + cost <= Math.min(room, budget.remaining - 512)
-                ) {
-                  messages.push({ role: 'user', content: caption, images: preview.images })
-                  tokens += cost
-                }
-              }
+              if (frames) messages.push({ role: 'user', content: caption, images: frames })
               return available !== tools
                 ? { messages, tokens, tools: available }
                 : { messages, tokens }

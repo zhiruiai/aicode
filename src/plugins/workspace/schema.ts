@@ -4,6 +4,7 @@ import { z } from 'zod'
 const line = z.int().min(1).meta({ maximum: undefined })
 // Input guards, not filesystem limits. Enforce locally on every path.
 export const path = z.string().min(1).max(2048).meta({ minLength: undefined, maxLength: undefined })
+export const create = z.strictObject({ path, content: z.string() })
 export const limit = z.int().min(1).max(300).optional()
 export const listing = z.strictObject({
   path: path.optional(),

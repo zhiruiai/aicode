@@ -1,13 +1,18 @@
 import { posix } from 'node:path'
 import type { ImageAttachment, Message, ToolCall } from '../contracts.ts'
-import { toolArgs } from '../shared.ts'
+import { estimate, toolArgs } from '../shared.ts'
 import { inlineChecks, type Outcome } from './tools.ts'
 
 export const minSharedOutput = 160
 // Native workspace schemas treat object keys as unordered fields.
 export const workspaceArgumentSpecs = new WeakSet<object>()
 // Rendered tool output is request-local. Never serialize pixels into a session.
-export const previews = new WeakMap<Outcome, { content: string; images: ImageAttachment[] }>()
+interface Preview {
+  content: string
+  images: ImageAttachment[]
+  scripts?: { text: string }[]
+}
+export const previews = new WeakMap<Outcome, Preview>()
 
 // A verification plugin may append a durable receipt after the read finishes.
 export const transientReads = new WeakMap<Outcome, { content: string; verified: boolean }>()
@@ -32,6 +37,20 @@ export const replayCalls = new WeakMap<Outcome, (call: ToolCall, budget?: number
 export const savedWrites = new WeakMap<ToolCall, { path: string; raw: string; receipt: string }>()
 // A projected call can certify its individual edits only against this exact group receipt.
 export const replayGroups = new WeakMap<ToolCall, (receipt: Outcome, parts: Outcome[]) => void>()
+
+// Only with matching screenshots. A new call object cannot authorize a whole-file edit.
+export function reviewedWrite(reply: Message | undefined, preview: Preview) {
+  if (reply?.role !== 'assistant' || reply.calls.length !== 1 || !preview.scripts?.length) return
+  const call = reply.calls[0]!
+  const saved = savedWrites.get(call)
+  if (!saved || saved.raw !== call.arguments || saved.receipt !== preview.content) return
+  const content =
+    '[Saved page, inline scripts only]\n' + preview.scripts.map((s) => s.text).join('\n')
+  const compact = { ...call, arguments: JSON.stringify({ path: saved.path, content }) }
+  const savings = estimate(call) - estimate(compact)
+  if (savings <= 0) return
+  return { message: { ...reply, calls: [compact] }, savings }
+}
 
 interface Read {
   file: string

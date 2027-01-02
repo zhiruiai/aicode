@@ -590,7 +590,7 @@ export function verifyEdits(
     const lastWrite = entries?.size && results.findLast((r) => r.ok && r.access === 'write')
     if (entries && lastWrite && ctx.tools.has('read')) {
       for (const [path, previous] of entries) {
-        const { text, pending, checked, standalone, review } = await pageDiagnostics(
+        const { text, pending, checked, standalone, review, scripts } = await pageDiagnostics(
           workspace,
           path,
           signal,
@@ -639,7 +639,7 @@ export function verifyEdits(
                 })
               else target.content += '\nPage changed during preview. Recheck the current file.'
             }
-            previews.set(target, { content: target.content, images: rendered.images })
+            previews.set(target, { content: target.content, images: rendered.images, scripts })
           } else if (review && empty.has(signal)) target.content += '\n' + review
           else
             checkedWrites.set(target, {

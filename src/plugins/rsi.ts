@@ -1,7 +1,8 @@
 import { z } from 'zod'
-import type { ToolSpec } from '../contracts.ts'
+import { toolParameters, type ToolSpec } from '../contracts.ts'
 import type { Plugin } from '../core/index.ts'
 import { workspaceArgumentSpecs } from './context-reads.ts'
+import { create } from './workspace/schema.ts'
 
 declare module 'cordis' {
   interface Context {
@@ -41,6 +42,7 @@ const rule = z
         mode: z.enum(['direct', 'staged']),
         maxTokens: z.int().min(3072).max(16384),
         planTokens: z.int().min(64).max(1024),
+        review: z.literal('focused').optional(),
       })
       .optional(),
     hint: advice.min(1).max(200).optional(),
@@ -150,26 +152,21 @@ function workflow({
           { step: number; index: number; output?: { ceiling?: number; staged: boolean } }
         >()
         ctx.on('agent/output', (tools) => applied.get(tools)?.output)
-        const generating = new WeakSet<AbortSignal>()
+        const generating = new WeakMap<AbortSignal, { step: number; index: number }>()
         ctx.on('agent/context', (_, signal, _tokens, tools) => {
           const rule = tools && applied.get(tools)
-          if (rule?.output) generating.add(signal)
+          if (rule?.output) generating.set(signal, rule)
           if (rule) ctx.emit('rsi/rule', signal, rule.step, rule.index)
         })
         ctx.on('agent/steer', (signal) => generating.delete(signal))
         ctx.on('agent/hints', (signal, hints, left, pace) => {
-          if (
-            !generating.has(signal) ||
-            left < 2 ||
-            !pace?.output ||
-            pace.remaining >= pace.elapsed
-          )
-            return
+          if (!generating.has(signal) || left < 2 || !pace?.output || !pace.elapsed) return
           // Leave a third of the remaining time for verification and another model round trip.
           const tokens = Math.max(
             0,
             Math.floor((pace.output * pace.remaining * 2) / (pace.elapsed * 3)),
           )
+          if (tokens >= pace.output) return
           hints.push(
             `\n[Harness: At current speed aim below ${tokens} tokens this turn to leave time for checks and delivery. Patch specific defects only. If complete, report now.]`,
           )
@@ -184,6 +181,27 @@ function workflow({
           ).length
         })
         ctx.on('context/tools', (signal, tools, request, hint) => {
+          const origin = generating.get(signal)
+          if (
+            request.reviewed &&
+            origin &&
+            origin.step + 1 === request.step &&
+            program[origin.index]?.generate?.review
+          ) {
+            // Only the immediate, checked visual review. A read or a defect restores discovery.
+            const specs = tools.filter((t) => ['read', 'search', 'edit'].includes(t.name))
+            if (
+              specs.length < tools.length &&
+              specs.some((t) => t.name === 'edit') &&
+              specs.some((t) => t.name === 'read')
+            ) {
+              hint(
+                '\n[Harness: Review the views and behavior. Retrieve only relevant ranges for a concrete gap. Otherwise report the result and check scope now.]',
+              )
+              applied.set(specs, { step: request.step, index: origin.index })
+              return specs
+            }
+          }
           const creating =
             request.fresh &&
             tools.some((t) => t.name === 'write' && workspaceArgumentSpecs.has(t.parameters))
@@ -206,9 +224,10 @@ function workflow({
             const { planTokens, mode } = action.generate
             const maxTokens = Math.min(request.maxOutput, action.generate.maxTokens)
             const staged = (mode === 'staged' || request.split) && state.left > 2
-            const budget = request.split
-              ? ''
-              : ` Stay well below ${maxTokens} tokens including tool arguments.`
+            const budget =
+              request.split || staged
+                ? ''
+                : ` Stay well below ${maxTokens} tokens including tool arguments.`
             const goal = staged
               ? 'Save a compact working version first. Check it and fix specific gaps with small edits.'
               : 'Implement the complete behavior in one compact file where requested. Reuse components and data-driven rendering.'
@@ -224,6 +243,8 @@ function workflow({
               t.name === 'write'
                 ? {
                     ...t,
+                    // This step cannot deliver inline. Do not solicit an unused final answer.
+                    parameters: staged ? toolParameters(create) : t.parameters,
                     description: staged
                       ? 'Create a runnable new file. Refine with edit.'
                       : 'Create a complete new file now.',
