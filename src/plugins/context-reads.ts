@@ -1,11 +1,14 @@
 import { posix } from 'node:path'
-import type { ImageAttachment, Message, ToolCall } from '../contracts.ts'
+import type { ImageAttachment, Message, ToolCall, ToolSpec } from '../contracts.ts'
 import { estimate, toolArgs } from '../shared.ts'
 import { inlineChecks, type Outcome } from './tools.ts'
 
 export const minSharedOutput = 160
 // Native workspace schemas treat object keys as unordered fields.
 export const workspaceArgumentSpecs = new WeakSet<object>()
+export const patchSpecs = new WeakMap<object, () => ToolSpec>()
+export type Revision = Pick<SavedWrite, 'file' | 'version'>
+export const writtenRevisions = new WeakMap<Outcome, Revision>()
 // Rendered tool output is request-local. Never serialize pixels into a session.
 interface Preview {
   content: string
@@ -40,6 +43,7 @@ interface SavedWrite {
   version: string
   raw: string
   receipt: string
+  reviewed?: string
 }
 export const savedWrites = new WeakMap<ToolCall, SavedWrite>()
 // A projected call can certify its individual edits only against this exact group receipt.
@@ -60,17 +64,22 @@ function projectWrite(
   const compact = { ...call, arguments: JSON.stringify({ path: saved.path, content }) }
   const savings = estimate(call) - estimate(compact)
   if (savings <= 0) return
-  return { message: { ...reply, calls: [compact] }, savings }
+  return { message: { ...reply, calls: [compact] }, savings, saved }
 }
+
+// Only the snapshot actually selected for visual review can retain its projection.
+export const reviewedPages = new WeakMap<Message, () => void>()
 
 export function reviewedWrite(reply: Message | undefined, preview: Preview) {
   const { scripts } = preview
   if (!scripts?.length) return
-  return projectWrite(
-    reply,
-    preview.content,
-    () => '[Saved page, inline scripts only]\n' + scripts.map((s) => s.text).join('\n'),
-  )
+  const content = '[Saved page, inline scripts only]\n' + scripts.map((s) => s.text).join('\n')
+  const projected = projectWrite(reply, preview.content, () => content)
+  if (projected)
+    reviewedPages.set(projected.message, () => {
+      projected.saved.reviewed = content
+    })
+  return projected
 }
 
 interface Read {
@@ -116,11 +125,23 @@ const groups = new WeakMap<Outcome, Source>()
 const sources = new WeakMap<Message, Source>()
 
 export function confirmedRead(result: Outcome) {
+  return intactRead(result, confirmed.get(result)?.output ?? groups.get(result)?.content)
+}
+
+function intactRead(result: Outcome, output?: string) {
+  return result.ok && result.access === 'read' && !result.transformed && result.content === output
+}
+
+export function readsRevision(result: Outcome, revision: Revision) {
+  const group = groups.get(result)
+  const read =
+    group?.paths.length === 1 && group.files?.length === 1
+      ? group.files[0]
+      : (confirmed.get(result) ?? excerpts.get(result))
   return (
-    result.ok &&
-    result.access === 'read' &&
-    !result.transformed &&
-    (confirmed.get(result)?.output ?? groups.get(result)?.content) === result.content
+    read?.file === revision.file &&
+    read.version === revision.version &&
+    intactRead(result, group?.content ?? read.output)
   )
 }
 
@@ -297,12 +318,20 @@ export function olderReads(blocks: readonly Block[]) {
       latest.clear()
       continue
     }
-    // A full read can replace the model's copy of the same saved version. Recompute
-    // on eviction so a partial read or a missing receipt never hides the original.
+    // Only full reads replace a write. A page can keep the script summary
+    // already seen with the screenshots, never suppress the write entirely.
     const [reply, receipt] = block.messages
-    if (latest.size && reply?.role === 'assistant' && receipt?.role === 'tool') {
-      const compact = projectWrite(reply, receipt.content, ({ file, version }) => {
+    if ((latest.size || pages.length) && reply?.role === 'assistant' && receipt?.role === 'tool') {
+      const compact = projectWrite(reply, receipt.content, ({ file, version, reviewed }) => {
         const read = latest.get(file)
+        if (
+          !read &&
+          reviewed &&
+          pages.some(
+            (p) => p.file === file && p.version === version && p.message.content === p.output,
+          )
+        )
+          return reviewed
         if (!read || read.edit || read.version !== version || read.message.content !== read.output)
           return
         return '[Saved content omitted after full read]'

@@ -18,6 +18,7 @@ export function creationEvidence(
     firstWriteMs,
     truncations: Math.max(truncations, usage.filter((u) => u?.truncated).length),
     reasoningTokens: usage[0]?.reasoningTokens,
+    outputs: usage.map((u) => ({ tokens: u!.output, cut: !!u!.truncated })),
   }
 }
 

@@ -66,10 +66,10 @@ export async function propose(
       `${training.runs[0]!.length} attempt(s) per task, ${budget} requests each. ! means tool error. rules maps steps to zero-based rule indices. firstEdit and finalCode grade the first changed batch and final files. repeatedProbes counts extra explicit probes without intervening edits.`,
       ...(creating
         ? [
-            'For empty workspaces include a rule {"when":[["creating","=",1]],"generate":{"mode":"direct","planTokens":256,"maxTokens":7168}}. Choose your own values. generate is a tool action. Keep generation advice in its hint. Leave unrelated tasks unchanged.',
-            'direct targets complete creation, staged saves a runnable core then refines via edits. planTokens 64..1024 is a planning target, not a separate provider limit. maxTokens 3072..8192 caps reasoning AND implementation together on first generation. The host locks model and effort. After truncation split=1, the host restores headroom for smaller steps.',
-            'Optional generate.review="focused" narrows a passing screenshot review to read/search/edit for one turn. Use it to prevent unnecessary investigation. Defects retain full tools.',
-            'creation reports firstWriteMs, truncations and optional measured reasoningTokens. Leave headroom above the intended implementation size. Hard cutoffs discard entire calls. Minimize rework after a correct write. Preserve browser interactions, visual quality, checks and permissions.',
+            'Use when:[["creating","=",1]] and generate:{mode,planTokens,targetTokens,maxTokens,review}. mode="direct" targets complete creation, "staged" saves a working core then refines it. Keep advice in hint, without repeating numeric budgets.',
+            'Choose integer planning (64..1024) and implementation (targetTokens >=1024) targets. Their sum must fit maxTokens (3072..8192), a separate first-request hard limit including reasoning and tool syntax. Leave generous headroom, especially after a cutoff. Model and effort are locked.',
+            'Optional review="focused" narrows a passing screenshot review to read/search/edit for one turn. "patch" also offers exact edits instead of file replacements, including after reads of the saved revision. Failed checks retain discovery.',
+            'creation.outputs lists token costs and cutoffs per request in order. A cutoff discards the whole call. Distinguish first-write truncation from later rework. Reduce both while preserving original design, behavior, checks and permissions.',
           ]
         : [
             'Only existing files may be edited. When context suffices, combine related files in edit.files. Use search with read:true to inspect matches. Preserve necessary discovery.',

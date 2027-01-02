@@ -70,6 +70,7 @@ const files = new Set(pack.files.map((file) => file.path))
 const assets = [
   'assets/aicode.svg',
   'examples/rsi.json',
+  'examples/rsi-frontend.json',
   'dist/plugins/web/index.html',
   'dist/plugins/web/style.css',
 ]

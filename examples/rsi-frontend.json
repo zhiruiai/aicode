@@ -1,0 +1,19 @@
+{
+  "focus": true,
+  "progress": true,
+  "omit": [],
+  "prompt": "",
+  "program": [
+    {
+      "when": [["creating", "=", 1]],
+      "generate": {
+        "mode": "direct",
+        "maxTokens": 7168,
+        "planTokens": 128,
+        "targetTokens": 3584,
+        "review": "patch"
+      },
+      "hint": "Deliver a complete polished first write using compact shared helpers. Preserve all requested interactions and checks. Use review evidence to patch specific gaps without redundant reads or rewrites."
+    }
+  ]
+}

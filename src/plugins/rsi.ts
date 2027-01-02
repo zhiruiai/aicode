@@ -1,7 +1,14 @@
 import { z } from 'zod'
 import { toolParameters, type ToolSpec } from '../contracts.ts'
 import type { Plugin } from '../core/index.ts'
-import { workspaceArgumentSpecs } from './context-reads.ts'
+import {
+  patchSpecs,
+  readsRevision,
+  reviewedPages,
+  type Revision,
+  workspaceArgumentSpecs,
+  writtenRevisions,
+} from './context-reads.ts'
 import { create } from './workspace/schema.ts'
 
 declare module 'cordis' {
@@ -42,8 +49,10 @@ const rule = z
         mode: z.enum(['direct', 'staged']),
         maxTokens: z.int().min(3072).max(16384),
         planTokens: z.int().min(64).max(1024),
-        review: z.literal('focused').optional(),
+        targetTokens: z.int().min(1024).max(16384).optional(),
+        review: z.enum(['focused', 'patch']).optional(),
       })
+      .refine((g) => !g.targetTokens || g.targetTokens + g.planTokens <= g.maxTokens)
       .optional(),
     hint: advice.min(1).max(200).optional(),
   })
@@ -149,24 +158,37 @@ function workflow({
         // A snapshot can be replaced by a smaller or answer-only one before dispatch.
         const applied = new WeakMap<
           readonly ToolSpec[],
-          { step: number; index: number; output?: { ceiling?: number; staged: boolean } }
+          {
+            step: number
+            index: number
+            output?: { ceiling?: number; staged: boolean; limit: number }
+            reviewing?: boolean
+          }
         >()
         ctx.on('agent/output', (tools) => applied.get(tools)?.output)
-        const generating = new WeakMap<AbortSignal, { step: number; index: number }>()
-        ctx.on('agent/context', (_, signal, _tokens, tools) => {
+        const generating = new WeakMap<
+          AbortSignal,
+          { step: number; index: number; limit: number; saved?: Revision; reviewing?: boolean }
+        >()
+        ctx.on('agent/context', (messages, signal, _tokens, tools) => {
           const rule = tools && applied.get(tools)
-          if (rule?.output) generating.set(signal, rule)
+          if (rule?.output)
+            generating.set(signal, { step: rule.step, index: rule.index, limit: rule.output.limit })
+          const origin = generating.get(signal)
+          if (origin) origin.reviewing = rule?.reviewing
+          if (rule?.reviewing) for (const message of messages) reviewedPages.get(message)?.()
           if (rule) ctx.emit('rsi/rule', signal, rule.step, rule.index)
         })
         ctx.on('agent/steer', (signal) => generating.delete(signal))
         ctx.on('agent/hints', (signal, hints, left, pace) => {
-          if (!generating.has(signal) || left < 2 || !pace?.output || !pace.elapsed) return
+          const origin = generating.get(signal)
+          if (!origin || left < 2 || !pace?.output || !pace.elapsed) return
           // Leave a third of the remaining time for verification and another model round trip.
           const tokens = Math.max(
             0,
             Math.floor((pace.output * pace.remaining * 2) / (pace.elapsed * 3)),
           )
-          if (tokens >= pace.output) return
+          if (tokens >= origin.limit) return
           hints.push(
             `\n[Harness: At current speed aim below ${tokens} tokens this turn to leave time for checks and delivery. Patch specific defects only. If complete, report now.]`,
           )
@@ -174,7 +196,15 @@ function workflow({
         ctx.on('code/check', (errors, signal) => {
           current(signal).errors = errors.length
         })
-        ctx.on('agent/batch', (signal, _step, calls, results) => {
+        ctx.on('agent/batch', (signal, step, calls, results) => {
+          const origin = generating.get(signal)
+          if (origin) {
+            const saved = origin.saved
+            if (step === origin.step && results.length === 1)
+              origin.saved = writtenRevisions.get(results[0]!)
+            else if (!origin.reviewing || !saved || !results.every((r) => readsRevision(r, saved)))
+              origin.saved = undefined
+          }
           const state = current(signal)
           state.editErrors = calls.filter(
             (call, i) => call.name === 'edit' && !results[i]?.ok,
@@ -182,23 +212,28 @@ function workflow({
         })
         ctx.on('context/tools', (signal, tools, request, hint) => {
           const origin = generating.get(signal)
+          const review = origin && program[origin.index]?.generate?.review
+          const patch = review === 'patch'
           if (
-            request.reviewed &&
             origin &&
-            origin.step + 1 === request.step &&
-            program[origin.index]?.generate?.review
+            review &&
+            ((request.reviewed && origin.step + 1 === request.step) ||
+              (patch && origin.reviewing && origin.saved))
           ) {
-            // Only the immediate, checked visual review. A read or a defect restores discovery.
+            // After a passing visual check, only reads of the same revision retain patch mode.
             const specs = tools.filter((t) => ['read', 'search', 'edit'].includes(t.name))
+            const editor = specs.findIndex((t) => t.name === 'edit')
+            const local = patch && editor >= 0 && patchSpecs.get(specs[editor]!.parameters)
             if (
-              specs.length < tools.length &&
-              specs.some((t) => t.name === 'edit') &&
+              (local || specs.length < tools.length) &&
+              editor >= 0 &&
               specs.some((t) => t.name === 'read')
             ) {
+              if (local) specs[editor] = local()
               hint(
-                '\n[Harness: Review the views and behavior. Retrieve only relevant ranges for a concrete gap. Otherwise report the result and check scope now.]',
+                '\n[Harness: Review the views and behavior. Read only relevant ranges for a concrete gap. Otherwise report the result and check scope now.]',
               )
-              applied.set(specs, { step: request.step, index: origin.index })
+              applied.set(specs, { step: request.step, index: origin.index, reviewing: !!local })
               return specs
             }
           }
@@ -221,13 +256,16 @@ function workflow({
           const action = program[index]
           if (!action) return
           if (action.generate) {
-            const { planTokens, mode } = action.generate
+            const { planTokens, mode, targetTokens } = action.generate
             const maxTokens = Math.min(request.maxOutput, action.generate.maxTokens)
             const staged = (mode === 'staged' || request.split) && state.left > 2
-            const budget =
-              request.split || staged
-                ? ''
-                : ` Stay well below ${maxTokens} tokens including tool arguments.`
+            let budget = ''
+            if (!request.split) {
+              if (targetTokens && maxTokens > planTokens)
+                budget = ` Aim for ~${Math.min(targetTokens, maxTokens - planTokens)} implementation tokens. Reserve headroom for reasoning and tool syntax.`
+              else if (!staged)
+                budget = ` Stay well below ${maxTokens} tokens including tool arguments.`
+            }
             const goal = staged
               ? 'Save a compact working version first. Check it and fix specific gaps with small edits.'
               : 'Implement the complete behavior in one compact file where requested. Reuse components and data-driven rendering.'
@@ -254,7 +292,11 @@ function workflow({
             applied.set(specs, {
               step: state.step,
               index,
-              output: { ceiling: request.split ? undefined : maxTokens, staged },
+              output: {
+                ceiling: request.split ? undefined : maxTokens,
+                staged,
+                limit: request.maxOutput,
+              },
             })
             return specs
           }

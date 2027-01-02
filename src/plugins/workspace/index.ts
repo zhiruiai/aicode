@@ -8,6 +8,7 @@ import { toolArgs } from '../../shared.ts'
 import {
   batchChecks,
   confirmExcerpt,
+  patchSpecs,
   submittedReplies,
   workspaceArgumentSpecs,
 } from '../context-reads.ts'
@@ -34,6 +35,17 @@ const pageAnswer = final.describe(
   'Completing standalone HTML? Give the file and change in one sentence. The verifier reports checks.',
 )
 const checkedCreate = create.extend({ final: pageAnswer })
+// A visual review still needs a reply after the patch has been rendered.
+function offerPatch(parameters: object, grouped = false) {
+  patchSpecs.set(parameters, () => {
+    const patch = z.strictObject({ path, edits: edit.shape.edits.unwrap() })
+    return {
+      name: 'edit',
+      description: 'Fix concrete issues with small exact replacements. Use unique old text.',
+      parameters: toolParameters(grouped ? z.strictObject({ files: editList(patch) }) : patch),
+    }
+  })
+}
 const checkedEdit = edit.safeExtend({
   final: pageAnswer,
   probe: probe.describe(
@@ -126,6 +138,7 @@ export function batchEdits(): Plugin {
             'Submit all related changes together, including callers. For each short fully visible file use {path,content} with the complete replacement. Otherwise use {path,edits:[{old,new}]}. Each saves independently.',
           parameters: toolParameters(checked ? checkedSpec : spec),
         }
+        offerPatch(group.parameters, true)
         return {
           tools: tools.map((t) => {
             if (t === editor) return group
@@ -375,7 +388,8 @@ export function workspaceTools(
   ]
   for (const tool of tools) workspaceArgumentSpecs.add(tool.parameters)
   const editor = tools.find((tool) => tool.name === 'edit')
-  if (editor)
+  if (editor) {
+    offerPatch(editor.parameters)
     editors.set(editor.parameters, {
       checked: !!checkCode,
       async preview(files, signal, draft) {
@@ -408,6 +422,7 @@ export function workspaceTools(
         return ctx.serial('code/preview-edits', proposed, signal)
       },
     })
+  }
   if (ctx && versions) {
     if (focus) focusFiles(ctx, base, versions, focus === 'shared')
     // An explicit host setting wins. Otherwise bind preloading to the requesting plugin's lifetime.

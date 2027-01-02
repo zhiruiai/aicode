@@ -11,6 +11,7 @@ import {
   replayCalls,
   replayGroups,
   savedWrites,
+  writtenRevisions,
 } from '../context-reads.ts'
 import { pagedRead, maxToolOutput, type Outcome } from '../tools.ts'
 import { identity, type Snapshot } from './files.ts'
@@ -180,6 +181,7 @@ export function visibleVersions(ctx: Context, root: string) {
       pending.reads.set(call, { source: evidence.source, output: evidence.output })
       confirmVersion(result, file, evidence.version)
     } else if (call.name === 'write' && evidence.submitted) {
+      writtenRevisions.set(result, { file, version: evidence.version })
       const bytes = Buffer.byteLength(evidence.submitted)
       if (bytes > 4096 && signal) {
         // Only the original call proves visibility of the full file. An abbreviated

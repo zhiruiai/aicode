@@ -25,6 +25,7 @@ export interface RsiSample {
     firstWriteMs: number | null
     truncations: number
     reasoningTokens?: number
+    outputs?: { tokens: number; cut: boolean }[]
   }
   repeatedProbes?: number
   confirmed?: number
@@ -66,8 +67,15 @@ function consistentEvidence(samples: RsiSample[]) {
 
 function validCreation(s: RsiSample) {
   if (!s.creation) return false
-  const { firstWriteMs, truncations, reasoningTokens } = s.creation
+  const { firstWriteMs, truncations, reasoningTokens, outputs } = s.creation
   return (
+    (!outputs ||
+      (outputs.length === s.requests &&
+        outputs.every(
+          (o) => Number.isSafeInteger(o.tokens) && o.tokens >= 0 && typeof o.cut === 'boolean',
+        ) &&
+        outputs.filter((o) => o.cut).length <= truncations &&
+        outputs.reduce((n, o) => n + o.tokens, 0) === s.output)) &&
     Number.isSafeInteger(truncations) &&
     truncations >= 0 &&
     truncations <= s.requests &&
