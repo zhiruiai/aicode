@@ -34,6 +34,15 @@ import {
   type Project,
 } from './project.ts'
 
+declare module 'cordis' {
+  interface Events {
+    'code/preview-edits'(
+      files: ReadonlyMap<string, string>,
+      signal: AbortSignal,
+    ): Promise<string | undefined>
+  }
+}
+
 interface Pending {
   diagnostics?: number
   checked?: number
@@ -174,18 +183,19 @@ async function compare(
   signal: AbortSignal,
   roots: ReadonlySet<string>,
   visible: ReturnType<typeof examples>['visible'],
+  preview?: TS.Program,
 ) {
   state.diagnostics = 0
   state.checked = 0
   state.warning = undefined
   state.contractFailure = false
-  await p.refresh(signal, roots)
+  if (!preview) await p.refresh(signal, roots)
   signal.throwIfAborted()
   for (const [file, original] of p.contracts) {
     if (p.files.get(file)?.text !== original)
       throw new Error('TypeScript contract changed or unavailable: ' + display(file))
   }
-  const current = p.service.getProgram()
+  const current = preview ?? p.service.getProgram()
   const cancellation = {
     isCancellationRequested: () => signal.aborted,
     throwIfCancellationRequested: () => signal.throwIfAborted(),
@@ -263,6 +273,20 @@ async function compare(
         state.warning ??= 'Check this name (ambient types excluded): ' + message
         continue
       }
+      if (preview) {
+        // Only submitted files carry read evidence. Avoid quoting other callers.
+        const known = state.files.has(file)
+        const detail =
+          known && error.start !== undefined
+            ? message + syntaxExcerpt(source.text, error.start)
+            : message
+        rows.push(
+          known && visible(signal, detail)
+            ? detail
+            : (known ? 'Proposed edit' : 'Update affected caller') + ' TS' + error.code,
+        )
+        break
+      }
       const starts = source.getLineStarts()
       let line = contract
         ? ' | ' + clip(source.text.slice(starts[at.line], starts[at.line + 1]).trim(), 180)
@@ -320,6 +344,43 @@ export function verifyEdits(
   const identity = (path: string) =>
     process.platform === 'linux' ? path : path.normalize().toLowerCase()
   const protectedFiles = new Set(Array.from(pinned.keys(), identity))
+  ctx.on('code/preview-edits', async (files, signal) => {
+    if (
+      files.size < 2 ||
+      states.has(signal) ||
+      pinned.size ||
+      ctx.get('workspaceEdits')?.root !== root
+    )
+      return
+    const edits = new Map<string, string>()
+    for (const [path, text] of files) {
+      const name = sourceName(path)
+      if (!isSource(name)) return
+      edits.set(name, text)
+    }
+    const names = new Set(edits.keys())
+    const p = getProject()
+    try {
+      await p.refresh(signal, names)
+      if (!p.complete || names.size !== files.size) return
+      using trial = p.overlay(signal)
+      for (const [name, text] of edits) {
+        if (!p.files.has(name)) return
+        trial.set(name, text)
+      }
+      const revision = p.revision
+      const before = p.service.getProgram()
+      const candidate = trial.service.getProgram()
+      if (!before || !candidate) return
+      const state = { files: names, before }
+      const rows = await compare(p, state, signal, names, checks.visible, candidate)
+      if (rows.length && revision === p.revision)
+        return 'Batch not written. Fix and resubmit together:\n' + clip(rows.join('\n'), 1024)
+    } catch {
+      signal.throwIfAborted()
+    }
+    return undefined
+  })
   async function check(signal: AbortSignal, state: Pending) {
     const roots = new Set([
       ...state.files,

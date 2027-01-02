@@ -91,7 +91,10 @@ declare module 'cordis' {
     'agent/toolset'(tools: readonly ToolSpec[]):
       | {
           tools: readonly ToolSpec[]
-          expand(call: ToolCall): ToolCall[]
+          expand(
+            call: ToolCall,
+            preview?: { signal: AbortSignal; canRepair: boolean },
+          ): ToolCall[] | Promise<ToolCall[]>
         }
       | undefined
     'agent/open'(
@@ -474,14 +477,21 @@ async function loop(
     if (reply.calls.length) {
       if (finalAnswerOnly || meter.steps >= end) break
       const original = reply
-      const groups = presentation && reply.calls.map(presentation.expand)
+      meter.beforeTool()
+      const preview =
+        !changed && reply.calls.length === 1
+          ? { signal, canRepair: end - meter.steps >= 2 && meter.remaining > tokens + 512 }
+          : undefined
+      const groups =
+        presentation &&
+        (await Promise.all(reply.calls.map((call) => presentation.expand(call, preview))))
+
       if (groups?.some((group, i) => group.length !== 1 || group[0] !== original.calls[i])) {
         if (groups.some((group, i) => group[0]?.id !== original.calls[i]!.id))
           throw Error('Tool expansion must preserve the original call ID')
         reply = { ...reply, calls: groups.flat() }
         validate(reply)
       }
-      meter.beforeTool()
       // Ignore call IDs and harmless workspace argument reformatting.
       const key = sameWorkspaceBatch(reply.calls, previousCalls, workspaceTools)
         ? previous

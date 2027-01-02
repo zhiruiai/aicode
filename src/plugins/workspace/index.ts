@@ -43,57 +43,133 @@ const checkedEdit = edit.safeExtend({
 
 // Only offer a group for a registered workspace editor. Native calls, file
 // approvals, version checks and the batch verifier all stay on the usual path.
-const editors = new WeakMap<object, typeof edit | typeof checkedEdit>()
+type Draft = Map<string, z.output<typeof edit>>
+const editors = new WeakMap<
+  object,
+  {
+    checked: boolean
+    preview(
+      files: z.output<typeof edit>[],
+      signal: AbortSignal,
+      draft: Draft,
+    ): Promise<string | undefined>
+  }
+>()
 export function batchEdits(): Plugin {
-  // Refinements are invisible in JSON Schema. Advertise the two complete forms
-  // while the parser still accepts older exact replacements and per-file checks.
-  const { version, edits, new: text } = edit.shape
+  // A whole file has one explicit field. Never infer it from missing hunk text.
   const advertised = editList(
-    z.union([
-      z.strictObject({ path, whole: z.literal(true), new: text.unwrap(), version }),
-      z.strictObject({ path, edits: edits.unwrap(), version }),
-    ]),
+    z.strictObject({ path, content: z.string().optional(), edits: edit.shape.edits }),
   )
-  const batch = z.strictObject({ files: editList(edit) })
-  const checkedBatch = batch.extend({
-    probe: probe.describe(
-      'TS consumer via ./ covering all edits. Assert exact returns of changed callers and an API boundary. Or [actual,expected] (M=last file).',
-    ),
-    final: final.describe(
-      'Completed probe: give the outcome and checks. Standalone HTML: file and change only.',
-    ),
+  function normalize(value: unknown) {
+    const item = create.safeParse(value)
+    return item.success ? { path: item.data.path, whole: true, new: item.data.content } : value
+  }
+  const batch = z.strictObject({ files: editList(z.preprocess(normalize, edit)) })
+  const reuse = z
+    .array(path)
+    .min(1)
+    .max(31)
+    .optional()
+    .describe('Only after a failed preview: paths to resubmit unchanged with the corrected files.')
+  const checkedBatch = batch.extend({ probe, final, reuse })
+  const legacyBatch = z.strictObject({ files: editList(z.preprocess(normalize, checkedEdit)) })
+  const spec = z.strictObject({ files: advertised })
+  const checkedSpec = spec.extend({
+    reuse,
+    probe: probeSource
+      .optional()
+      .describe('Optional TS source string importing via ./ to check precise caller return types.'),
+    final: final.describe('For a checked delivery, summarize the change.'),
   })
-  const legacyBatch = z.strictObject({ files: editList(checkedEdit) })
   return {
     name: 'batch-edits',
+    inject: ['tools'],
     apply(ctx) {
+      const drafts = new WeakMap<AbortSignal, Draft>()
+      const clear = (signal: AbortSignal) => {
+        drafts.delete(signal)
+      }
+      ctx.on('agent/steer', clear)
+      ctx.on('agent/finish', clear)
+      ctx.on('agent/batch', (signal, _, calls) => {
+        if (calls.length !== 1) clear(signal)
+      })
       ctx.on('agent/toolset', (tools) => {
         const editor = tools.find((t) => t.name === 'edit')
-        const schema = editor && editors.get(editor.parameters)
-        if (!editor || !schema) return
-        const checked = schema === checkedEdit
+        const workspace = editor && editors.get(editor.parameters)
+        if (!editor || !workspace) return
+        const { checked } = workspace
         const input = checked ? checkedBatch : batch
-        const spec = {
+        const group = {
           name: editor.name,
           description:
-            'Submit related files together. Each saves independently. Use whole:true only for complete visible files. Match unique, non-overlapping original text.',
-          parameters: toolParameters(input.extend({ files: advertised })),
+            'Submit all related changes together, including callers. For each short fully visible file use {path,content} with the complete replacement. Otherwise use {path,edits:[{old,new}]}. Each saves independently.',
+          parameters: toolParameters(checked ? checkedSpec : spec),
         }
         return {
-          tools: tools.map((t) => (t === editor ? spec : t)),
-          expand(call) {
+          tools: tools.map((t) => {
+            if (t === editor) return group
+            if (!checked || t.name !== 'search' || !workspaceArgumentSpecs.has(t.parameters))
+              return t
+            // Make the choice explicit without changing the default for old calls.
+            const parameters = toolParameters(search.extend({ read: z.boolean() }))
+            workspaceArgumentSpecs.add(parameters)
+            return { ...t, parameters }
+          }),
+          async expand(call, preview) {
+            const signal = preview?.signal
+            const prior = signal && drafts.get(signal)
+            if (signal) drafts.delete(signal)
             if (call.name !== editor.name) return [call]
             const args = toolArgs(call)
             if (!args || !('files' in args)) return [call]
             // Old calls may check individual files. Never mix the two forms.
-            const parser = checked && !('probe' in args || 'final' in args) ? legacyBatch : input
+            const parser =
+              checked && !('probe' in args || 'final' in args || 'reuse' in args)
+                ? legacyBatch
+                : input
             const result = parser.safeParse(args)
-            if (!result.success) {
+            const reject = (reason: string) => {
               const invalid = { ...call }
-              inputErrors.set(invalid, z.prettifyError(result.error))
+              inputErrors.set(invalid, reason)
               return [invalid]
             }
-            const { files } = result.data
+            if (!result.success) return reject(z.prettifyError(result.error))
+            const { files, reuse: paths }: { files: z.output<typeof edit>[]; reuse?: string[] } =
+              result.data
+            if (paths) {
+              if (!prior || files.length + paths.length > 32)
+                return reject('Resubmit a complete batch of at most 32 files.')
+              const members = new Set(files.map((f) => f.path))
+              for (const path of paths) {
+                const item = prior.get(path)
+                if (!item || members.has(path))
+                  return reject('Unknown or duplicate retry path: ' + path)
+                members.add(path)
+                files.push(item)
+              }
+              for (const path of prior.keys())
+                if (!members.has(path)) return reject('Retry missing: ' + path)
+            }
+            if (signal && checked && files.length > 1 && (preview?.canRepair || paths)) {
+              const draft: Draft = new Map()
+              const failure = await ctx.tools.enqueue(signal, () =>
+                workspace.preview(files, signal, draft),
+              )
+              if (paths && draft.size !== files.length)
+                return reject(failure ?? 'Batch changed or no longer visible. Read and resubmit.')
+              if (failure) {
+                if (preview?.canRepair && draft.size === files.length) {
+                  drafts.set(signal, draft)
+                  return reject(
+                    failure +
+                      '\nSend corrections in files. List every other path in reuse. Original batch: ' +
+                      JSON.stringify([...draft.keys()]),
+                  )
+                }
+                return reject(failure)
+              }
+            }
             const check = 'probe' in result.data && result.data.probe
             const extra = check
               ? { probe: check }
@@ -107,7 +183,7 @@ export function batchEdits(): Plugin {
                 extra && i === files.length - 1 ? { ...file, ...extra } : file,
               ),
             }))
-            if (files.some((file) => file.whole)) bindGroup(call, calls)
+            if (!paths && files.some((file) => file.whole)) bindGroup(call, calls)
             if (check)
               batchChecks.set(calls.at(-1)!, {
                 multiple: files.length > 1,
@@ -143,6 +219,12 @@ export function workspaceTools(
 ): Tool[] {
   const base = realpathSync.native(root)
   const versions = ctx && visibleVersions(ctx, base)
+  async function loadEdit(args: z.output<typeof edit>, signal: AbortSignal) {
+    const file = await resolvePath(base, args.path, signal)
+    const before = await snapshot(file, signal)
+    const evidence = versions?.observe(signal, file, before)
+    return { before, evidence } as const
+  }
   function published(
     context: ToolContext,
     args: { path: string; final?: string },
@@ -189,7 +271,7 @@ export function workspaceTools(
     defineTool({
       name: 'search',
       description:
-        'Find callers with read:true to include complete short files for editing. Literal query or array (any match, one hit per line).',
+        'Find callers: read:true includes editable short files. Use an array for alternatives (literal strings, no regex).',
       access: 'read',
       schema: search.extend({ read: z.boolean().optional() }),
       async run(args, context) {
@@ -238,9 +320,8 @@ export function workspaceTools(
       async run(args, context) {
         const { signal } = context
         const { path } = args
-        const file = await resolvePath(base, path, signal)
-        const before = await snapshot(file, signal)
-        const { text, ranges } = plan(before, args, versions?.observe(signal, file, before))
+        const { before, evidence } = await loadEdit(args, signal)
+        const { text, ranges } = plan(before, args, evidence)
         if (before.content === text) throw new Error('Edit would leave the file unchanged')
         const revision = await commit(base, path, text, signal, before, journal, approve, ranges)
         const complete = args.whole || (args.old === before.content && args.new === text)
@@ -262,7 +343,39 @@ export function workspaceTools(
   ]
   for (const tool of tools) workspaceArgumentSpecs.add(tool.parameters)
   const editor = tools.find((tool) => tool.name === 'edit')
-  if (editor) editors.set(editor.parameters, checkCode ? checkedEdit : edit)
+  if (editor)
+    editors.set(editor.parameters, {
+      checked: !!checkCode,
+      async preview(files, signal, draft) {
+        if (
+          !ctx ||
+          !versions ||
+          !ctx.tools.has('read') ||
+          ctx.get('workspaceEdits')?.root !== base ||
+          !files.every((f) => /\.(?:[cm]?ts|tsx)$/i.test(f.path))
+        )
+          return
+        const proposed = new Map<string, string>()
+        for (const args of files) {
+          const revision = await loadEdit(args, signal).catch(() => signal.throwIfAborted())
+          if (!revision || revision.evidence !== 'current' || proposed.has(args.path)) return
+          try {
+            const { text } = plan(revision.before, args, revision.evidence)
+            if (text === revision.before.content) return
+            proposed.set(args.path, text)
+            draft.set(args.path, {
+              path: args.path,
+              whole: true,
+              new: text,
+              version: revision.before.version,
+            })
+          } catch (error) {
+            return `No edits applied. Fix ${args.path} and resubmit the batch. ${String(error)}`
+          }
+        }
+        return ctx.serial('code/preview-edits', proposed, signal)
+      },
+    })
   if (ctx && versions) {
     if (focus) focusFiles(ctx, base, versions, focus === 'shared')
     // An explicit host setting wins. Otherwise bind preloading to the requesting plugin's lifetime.

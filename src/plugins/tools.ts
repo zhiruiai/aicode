@@ -73,6 +73,7 @@ interface Toolkit {
     specs: readonly ToolSpec[]
     batch(calls: readonly { name: string; args: string }[], signal: AbortSignal): Promise<Outcome[]>
   }
+  enqueue<T>(signal: AbortSignal, job: () => Promise<T>): Promise<T>
   batch(calls: readonly ToolCall[], signal: AbortSignal, meter?: RunMeter): Promise<Outcome[]>
 }
 
@@ -286,14 +287,18 @@ export function toolkit(
             },
           }
         },
-        async batch(calls, signal, meter) {
+        batch(calls, signal, meter) {
+          return tools.enqueue(signal, () => dispatch(calls, signal, meter))
+        },
+        async enqueue(signal, job) {
           signal.throwIfAborted()
           const queued = Promise.withResolvers<never>()
           const cancel = () => queued.reject(signal.reason)
           signal.addEventListener('abort', cancel, { once: true })
           const task = tail.then(() => {
             signal.removeEventListener('abort', cancel)
-            return dispatch(calls, signal, meter)
+            signal.throwIfAborted()
+            return job()
           })
           tail = task.then(
             () => undefined,

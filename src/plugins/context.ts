@@ -20,6 +20,7 @@ import {
   retainedReads,
   supersededSources,
   transientReads,
+  workspaceArgumentSpecs,
 } from './context-reads.ts'
 
 export interface Exchange {
@@ -633,7 +634,12 @@ export function contextWindow(capacity = 32000): Plugin {
                   : 0
                 if (files.some((s) => s.requestedFiles) && tools.some((t) => t.name === 'read'))
                   hint(
-                    '\n[Harness: Reuse attachments. For refactors, read all affected callers before editing. Check their exact return types and negative cases.]',
+                    files.length > 1 &&
+                      tools.some(
+                        (t) => t.name === 'search' && workspaceArgumentSpecs.has(t.parameters),
+                      )
+                      ? '\n[Harness: Reuse attachments. For migrations search old exports with read:true once. Keep live data imports and caller signatures. Check inferred types and rejected inputs.]'
+                      : '\n[Harness: Reuse attachments. For refactors, read all affected callers before editing. Check their exact return types and negative cases.]',
                   )
                 const pressure = tokens >= limit * 0.8 || budget.remaining < tokens * 2
                 if (pressure || (budget.steps <= 3 && !checked)) {
@@ -642,7 +648,13 @@ export function contextWindow(capacity = 32000): Plugin {
                     : ''
                   const turns =
                     budget.steps === 2 ? 'Last tool turn' : `Up to ${budget.steps - 1} tool turns`
-                  hint(`\n[Harness: ${usage}${turns}. If done, report results briefly.]`)
+                  const next =
+                    budget.steps === 3 &&
+                    !rounds.some((r) => r.attemptedChange) &&
+                    tools.some((t) => t.name === 'edit')
+                      ? 'If edits were requested, group them now to leave a repair turn.'
+                      : 'If done, report results briefly.'
+                  hint(`\n[Harness: ${usage}${turns}. ${next}]`)
                 }
                 if (budget.signal && budget.step && tools.length) {
                   const verifiedBatch =
