@@ -227,9 +227,11 @@ async function compare(
       const missing = issues.some((d) => d.code === 2307 || d.code === 2688)
       let known: ReturnType<typeof resolvedBindings> | undefined
       return issues.filter((d) => {
-        // Incomplete declarations can hide array constraints, index keys or paired types.
+        // Incomplete declarations can hide constraints and change overload compatibility.
         if (
-          [2300, 2313, 2321, 2352, 2370, 2536, 2540, 2574, 2578, 2684, 2749].includes(d.code) ||
+          [2300, 2313, 2321, 2352, 2370, 2394, 2536, 2540, 2574, 2578, 2684, 2749].includes(
+            d.code,
+          ) ||
           (p.codeLib && (d.code === 2550 || d.code === 2583))
         )
           return p.complete && !missing
