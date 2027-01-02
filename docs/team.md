@@ -20,6 +20,12 @@
 - `research` 和 `review` 只读。`implement` 仅能编辑私有副本。任何子任务都不能执行宿主命令或递归委派。副本在子任务结束时清理。主任务应用修改仍需工作区写入权限，并遵守原有审批和版本校验。
 - 一次调用最多 3 个任务，每份快照上限为 512 个文件、8 MiB。子任务平分可用预算，保留一次主任务的最终调用。等待前序任务也受总时限约束。取消后等待各副本清理，已发生的调用仍计入用量。
 
+## 在 Acpira 查看子任务
+
+用 [Acpira 启动器](../extensions/acpira/README.md) 打开 AICode，在“按授权执行”模式下试试“同一批并行分工，一人核对订单金额，一人审查库存，最后汇总”。主模型调用 `delegate` 后，展开各子任务查看分工、工具状态和报告。实现任务修改私有副本，主任务负责审查和应用。停止主任务会取消整批。
+
+ACP 客户端在初始化时声明 `clientCapabilities.subagents: {}`，AICode 需启用 `--team`。主会话发送 `subagent_spawned` 和 `subagent_state_update`，子会话 ID 承载工具进度和报告。Acpira 保存子任务记录。继续工作时在主会话发消息。
+
 ## 在 CodexHost 查看子任务
 
 在启动 [CodexHost 插件](https://github.com/zhiruiai/aicode/blob/main/extensions/codex-host/README.md) 的 PowerShell 中设置 `$env:AICODE_TEAM = '1'`，然后重启 Host。默认关闭。可要求主模型“并行审查数据层和界面，分别给出发现”。主模型调用 `delegate` 后，插件通过 ACP 接收子任务编号、角色和状态，向 Host 报告每项任务的开始、完成、失败或中断。只读权限模式会隐藏并禁止委派。

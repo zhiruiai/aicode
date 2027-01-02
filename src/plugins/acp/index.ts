@@ -52,6 +52,7 @@ const initialize = z.object({
   clientCapabilities: z
     .object({
       terminal: z.boolean().optional(),
+      subagents: z.object({}).nullish(),
       fs: clientFiles.optional(),
       _meta: z
         .object({
@@ -260,7 +261,7 @@ export function acp({
       }
     }
     using registrations = new DisposableStack()
-    let team = false
+    const team = { progress: false, subagents: false }
     const jobs = ctx.get('processes')?.session
     let observeJobs = false
     let observeProgress = false
@@ -299,7 +300,10 @@ export function acp({
           }
           // Negotiate observation only. The launcher must already have enabled these tools.
           const meta = init.data.clientCapabilities?._meta
-          team = !!meta?.['aicode/team'] && ctx.tools.has('delegate')
+          if (ctx.tools.has('delegate')) {
+            team.progress = !!meta?.['aicode/team']
+            team.subagents = !!init.data.clientCapabilities?.subagents
+          }
           observeJobs = !!meta?.['aicode/sessionProcesses'] && !!jobs
           observeProgress = !!meta?.['aicode/progress']
           allowSteer = !!meta?.['aicode/steer']
@@ -332,9 +336,10 @@ export function acp({
             protocolVersion: 1,
             agentInfo: { name: 'aicode', title: 'AICode Harness', version },
             agentCapabilities: {
-              ...((team || observeJobs || observeProgress || allowSteer || commands) && {
+              ...(team.subagents && { subagents: {} }),
+              ...((team.progress || observeJobs || observeProgress || allowSteer || commands) && {
                 _meta: {
-                  'aicode/team': team,
+                  'aicode/team': team.progress,
                   'aicode/sessionProcesses': observeJobs,
                   ...(observeProgress && { 'aicode/progress': true }),
                   ...(allowSteer && { 'aicode/steer': true }),

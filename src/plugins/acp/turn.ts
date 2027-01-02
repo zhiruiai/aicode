@@ -7,7 +7,7 @@ import type { ObserveRequest } from '../../meter.ts'
 import { clip, toolArgs } from '../../shared.ts'
 import { commandSchema } from '../command.ts'
 import { fileScope, type Grants } from '../grants.ts'
-import { redactor } from '../redaction.ts'
+import { historyMask, redactor } from '../redaction.ts'
 import { steeringQueue } from '../rpc.ts'
 import { operationPath } from '../sessions/records.ts'
 import { maxBytes } from '../stdio.ts'
@@ -161,7 +161,7 @@ export function turn(
   cwd: string,
   grants?: Grants,
   activateModel?: () => string,
-  observeTeam = false,
+  team?: { progress: boolean; subagents: boolean },
   observeProgress = false,
   turnId?: string,
 ) {
@@ -188,9 +188,12 @@ export function turn(
       throw Error('Editor action needs an exact one-time approval')
     return approval.toolCallId
   }
+  function notify(target: string, update: object) {
+    if (!stop.aborted)
+      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: target, update } })
+  }
   function update(update: object) {
-    if (!signal.aborted)
-      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update } })
+    if (!signal.aborted) notify(sessionId, update)
   }
   function output(chunk?: string) {
     const text = filter.chunk(chunk)
@@ -507,7 +510,7 @@ export function turn(
           () => clearTimeout(check?.timer),
         )
       }
-      if (observeTeam)
+      if (team?.progress)
         release.push(
           ctx.on('team/progress', (index, role, status, id) => {
             const parent = id && calls.get(id)
@@ -520,6 +523,56 @@ export function turn(
             })
           }),
         )
+      if (team?.subagents) {
+        const mask = historyMask(filter.mask)
+        const ids = new WeakMap<ToolCall, string>()
+        const child = (index: number, id?: string) => {
+          const parent = id && calls.get(id)
+          if (!parent || parent.call.name !== 'delegate') return
+          return parent.toolCallId + '-' + (index + 1)
+        }
+        release.push(
+          ctx.on('team/progress', (index, role, status, id, detail) => {
+            const subagentSessionId = child(index, id)
+            if (!subagentSessionId) return
+            const name = { research: '调研', implement: '实现', review: '审查' }[role] ?? role
+            const info = { subagentSessionId, name: name + ' ' + (index + 1) }
+            if (status === 'running') {
+              update({
+                sessionUpdate: 'subagent_spawned',
+                ...info,
+                task: mask(detail?.task ?? ''),
+                state: 'running',
+                capabilities: {},
+              })
+              return
+            }
+            // The client seals the child transcript on its terminal state.
+            if (detail?.answer && !signal.aborted)
+              notify(subagentSessionId, {
+                sessionUpdate: 'agent_message_chunk',
+                content: { type: 'text', text: mask(detail.answer) },
+              })
+            notify(sessionId, {
+              sessionUpdate: 'subagent_state_update',
+              ...info,
+              state: signal.aborted ? 'cancelled' : status === 'done' ? 'completed' : 'failed',
+            })
+          }),
+          ctx.on('team/tool', (index, id, call, ok) => {
+            const target = child(index, id)
+            if (!target || signal.aborted) return
+            if (ok === undefined) {
+              const key = randomUUID()
+              ids.set(call, key)
+              notify(target, toolStart(key, mask(call.name), progressPath(call, mask)))
+            } else {
+              const key = ids.get(call)
+              if (key) notify(target, toolEnd(key, ok))
+            }
+          }),
+        )
+      }
       if (grants?.mode === 'read-only')
         release.push(
           ctx.on('tool/deny', (tool) =>

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import type { Context } from 'cordis'
 import { z } from 'zod'
-import { defineTool, type Model } from '../contracts.ts'
+import { defineTool, type Model, type ToolCall } from '../contracts.ts'
 import type { Plugin } from '../core/index.ts'
 import { clip, errorText } from '../shared.ts'
 import { register } from './tools.ts'
@@ -17,7 +17,9 @@ declare module 'cordis' {
       role: string,
       status: 'running' | 'done' | 'failed',
       callId?: string,
+      detail?: { task: string; answer?: string },
     ): void
+    'team/tool'(index: number, callId: string | undefined, call: ToolCall, ok?: boolean): void
   }
 }
 
@@ -126,21 +128,23 @@ export function team(root: string, createWorker: WorkerFactory): Plugin {
             const jobs: Promise<Report>[] = []
             async function run(index: number) {
               const { task, role, after = [] } = tasks[index]!
-              let done = false
+              let report: Report
               try {
                 const parents = await Promise.all(after.map((n) => jobs[n - 1]!)).catch(() => {
                   throw Error('Skipped because a prerequisite failed')
                 })
                 signal.throwIfAborted()
                 const changes = merge(parents)
-                ctx.emit('team/progress', index, role, 'running', id)
+                ctx.emit('team/progress', index, role, 'running', id, { task })
                 await using dir = await mkdtempDisposable(join(tmpdir(), 'aicode-worker-'))
                 const path = await realpath(dir.path)
                 await populate(path, changes.size ? new Map([...files, ...changes]) : files, signal)
                 const worker = await createWorker(path, ctx.model, role === 'implement')
                 await using _cleanup = { [Symbol.asyncDispose]: worker.fiber.dispose }
                 const proposals: string[] = []
+                worker.on('tool/start', (call) => ctx.emit('team/tool', index, id, call))
                 worker.on('tool/end', (call, outcome) => {
+                  ctx.emit('team/tool', index, id, call, outcome.ok)
                   if (outcome.ok && outcome.access === 'write')
                     proposals.push(call.name + ' ' + call.arguments)
                 })
@@ -164,15 +168,17 @@ export function team(root: string, createWorker: WorkerFactory): Plugin {
                   for (const [name, text] of draft.files)
                     if (files.get(name) !== text) changes.set(name, text)
                 }
-                done = true
-                return {
+                report = {
                   note: clip(answer, 1600),
                   text: clip([answer, ...proposals].join('\n'), 6000),
                   changes,
                 }
-              } finally {
-                ctx.emit('team/progress', index, role, done ? 'done' : 'failed', id)
+              } catch (error) {
+                ctx.emit('team/progress', index, role, 'failed', id, { task })
+                throw error
               }
+              ctx.emit('team/progress', index, role, 'done', id, { task, answer: report.note })
+              return report
             }
             for (const i of tasks.keys()) jobs.push(run(i))
             const reports = await Promise.allSettled(jobs)
