@@ -128,6 +128,12 @@ export function confirmedRead(result: Outcome) {
   return intactRead(result, confirmed.get(result)?.output ?? groups.get(result)?.content)
 }
 
+export function readSources(result: Outcome): readonly Read[] {
+  if (!confirmedRead(result)) return []
+  const read = confirmed.get(result)
+  return read ? [read] : (groups.get(result)?.files ?? [])
+}
+
 function intactRead(result: Outcome, output?: string) {
   return result.ok && result.access === 'read' && !result.transformed && result.content === output
 }

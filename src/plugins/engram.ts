@@ -13,7 +13,7 @@ declare module 'cordis' {
   }
 }
 
-const usage = '/memory save 主题 内容 · search 关键词 · list · forget 编号'
+const usage = '/memory save 主题 内容 · search 关键词 · list · forget 编号 · rsi'
 const tag = 'aicodenote'
 const saved = z.object({ id: z.int().positive(), project: z.string() })
 const results = z.object({
@@ -21,6 +21,7 @@ const results = z.object({
     .array(
       saved.extend({
         title: z.string(),
+        topic_key: z.string().optional(),
         preview: z.string(),
         state: z.string(),
         truncated: z.boolean(),
@@ -43,10 +44,16 @@ function keywords(text: string) {
 }
 
 /** The caller supplies a trusted executable and a private directory per canonical workspace. */
-export function engram(program: string, root: string, hide = redactor().mask): Plugin {
+export function engram(
+  program: string,
+  root: string,
+  hide = redactor().mask,
+  workspace?: string,
+): Plugin {
   if (!isAbsolute(program) || !isAbsolute(root)) throw Error('Engram requires absolute paths')
   return {
     name: 'engram',
+    inject: workspace ? ['rsi', 'tools'] : [],
     async apply(ctx) {
       const exe = await realpath(program)
       await mkdir(root, { recursive: true, mode: 0o700 })
@@ -66,16 +73,21 @@ export function engram(program: string, root: string, hide = redactor().mask): P
           ENGRAM_NO_UPDATE_CHECK: '1',
         },
       )
-      ctx.effect(() => client.close)
+      let drain: Promise<void> = Promise.resolve()
+      ctx.effect(() => async () => {
+        await drain
+        await client.close()
+      })
       const call = await privateTools(client)
       const mask = historyMask(hide)
 
-      async function search(query: string, limit: number, signal?: AbortSignal) {
+      async function search(query: string, limit: number, signal?: AbortSignal, type = 'decision') {
         if (!query) return []
         const raw = await call(
           'mem_search',
           {
             query,
+            type,
             limit,
             response_format: 'compact',
             match_mode: 'any',
@@ -84,14 +96,37 @@ export function engram(program: string, root: string, hide = redactor().mask): P
         )
         return results
           .parse(JSON.parse(raw))
-          .results.filter((row) => row.project === project && row.title.startsWith(tag + ' '))
+          .results.filter(
+            (row) =>
+              row.project === project &&
+              row.title.startsWith((type === 'decision' ? tag : type) + ' '),
+          )
           .map((row) => ({
             id: row.id,
-            key: mask(row.title.slice(tag.length + 1)),
+            key: mask(row.topic_key ?? row.title.slice(tag.length + 1)),
             text: mask(row.preview),
             active: row.state === 'active' && !row.truncated,
           }))
       }
+
+      async function saveNote(type: string, key: string, content: string, signal?: AbortSignal) {
+        const title = (type === 'decision' ? tag : type) + ' ' + key
+        const raw = await call('mem_save', { title, topic_key: key, content, type }, signal)
+        const row = saved.parse(JSON.parse(raw))
+        if (row.project !== project) throw Error('Unexpected Engram project')
+        return row.id
+      }
+
+      const rsi =
+        workspace &&
+        (await import('./rsi/memory.ts')).experience(ctx, workspace, mask, {
+          search,
+          saveNote,
+          enqueue(update) {
+            drain = drain.then(update).catch(() => ctx.logger.warn('Skipped RSI memory update'))
+          },
+          flush: () => drain,
+        })
 
       const command = async (arg: string, signal?: AbortSignal) => {
         const line = arg.trim()
@@ -101,23 +136,15 @@ export function engram(program: string, root: string, hide = redactor().mask): P
         const forget = /^forget +#?([1-9]\d{0,14})$/.exec(line)
         const find = /^search +(.{1,240})$/.exec(line)
         try {
+          if (line === 'rsi')
+            return rsi ? await rsi(signal) : '自动经验未开启。请配置 --rsi-memory。'
           if (save) {
             const key = save[1]!.toLowerCase()
-            const raw = await call(
-              'mem_save',
-              {
-                title: tag + ' ' + key,
-                topic_key: key,
-                content: save[2],
-                type: 'decision',
-              },
-              signal,
-            )
-            const row = saved.parse(JSON.parse(raw))
-            if (row.project !== project) throw Error('Unexpected Engram project')
-            return '已保存项目记忆 #' + row.id + ' · ' + key
+            const id = await saveNote('decision', key, save[2]!, signal)
+            return '已保存项目记忆 #' + id + ' · ' + key
           }
           if (forget) {
+            await drain
             await call(
               'mem_delete',
               {
@@ -157,7 +184,11 @@ export function engram(program: string, root: string, hide = redactor().mask): P
         const terms = keywords(prompt)
         try {
           const deadline = AbortSignal.any([signal, AbortSignal.timeout(200)])
-          const rows = await search(terms.join(' '), 6, deadline)
+          // The topic may be at the end of a long request, outside the FTS term budget.
+          const rows =
+            terms.length === 16
+              ? await search(tag, 32, deadline)
+              : await search(terms.join(' '), 6, deadline)
           // A single incidental word in the body is too weak to spend context on.
           const hits = rows
             .filter(
@@ -166,6 +197,7 @@ export function engram(program: string, root: string, hide = redactor().mask): P
                 (prompt.includes(key) ||
                   terms.filter((term) => text.toLowerCase().includes(term)).length >= 2),
             )
+            .sort((a, b) => Number(prompt.includes(b.key)) - Number(prompt.includes(a.key)))
             .slice(0, 2)
           for (const { key, text } of hits) data.push('Project memory · ' + key + ' · ' + text)
         } catch {

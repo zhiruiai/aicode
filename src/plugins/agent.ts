@@ -754,7 +754,7 @@ export function agent(options: Limits = {}, defaultModel?: string): Plugin {
             active.delete(task)
             // The session has already settled. Report observer errors separately.
             try {
-              ctx.emit('agent/finish', combined, success)
+              await ctx.parallel('agent/finish', combined, success)
             } catch (error) {
               ctx.logger.warn('An agent/finish listener failed', error)
             }

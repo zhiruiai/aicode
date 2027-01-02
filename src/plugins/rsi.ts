@@ -17,6 +17,10 @@ declare module 'cordis' {
   }
   interface Events {
     'rsi/rule'(signal: AbortSignal, step: number, index: number): void
+    'rsi/advice'(
+      signal: AbortSignal,
+      step: number,
+    ): Pick<z.output<typeof rule>, 'prefer' | 'hint'> | undefined
   }
 }
 
@@ -85,17 +89,14 @@ export function rsiOptions(input: RsiRevision) {
 }
 
 /** Mount a reviewed policy for this plugin's lifetime. Training is separate. */
-export function rsi(input: RsiRevision): Plugin {
-  return workflow(rsiRevision.parse(input))
+export function rsi(input: RsiRevision, adaptive = false): Plugin {
+  return workflow(rsiRevision.parse(input), adaptive)
 }
 
-function workflow({
-  focus,
-  progress,
-  prompt,
-  omit,
-  program,
-}: z.output<typeof rsiRevision>): Plugin {
+function workflow(
+  { focus, progress, prompt, omit, program }: z.output<typeof rsiRevision>,
+  adaptive = false,
+): Plugin {
   return {
     name: 'rsi',
     inject: focus ? ['workspaceFocus', 'tools', 'window'] : [],
@@ -113,7 +114,7 @@ function workflow({
               JSON.stringify(prompt),
           )
         })
-      if (!progress && !program.length) return
+      if (!progress && !program.length && !adaptive) return
       const blank = (files = 0) => ({
         files,
         probes: 0,
@@ -154,7 +155,7 @@ function workflow({
             `\n[Harness: TS/JS files edited via tools: ${files}. ${count} probes${since}, ${loaded} loaded workspace code.]`,
           )
         })
-      if (program.length) {
+      if (program.length || adaptive) {
         // A snapshot can be replaced by a smaller or answer-only one before dispatch.
         const applied = new WeakMap<
           readonly ToolSpec[],
@@ -253,7 +254,9 @@ function workflow({
                 op === '=' ? state[key] === n : op === '>=' ? state[key] >= n : state[key] <= n,
               ),
           )
-          const action = program[index]
+          // Reviewed rules take precedence. Learned advice cannot change permissions or budgets.
+          const action: Partial<z.output<typeof rule>> | undefined =
+            program[index] ?? (adaptive ? ctx.bail('rsi/advice', signal, request.step) : undefined)
           if (!action) return
           if (action.generate) {
             const { planTokens, mode, targetTokens } = action.generate
@@ -316,7 +319,7 @@ function workflow({
           const first = specs.findIndex((t) => t.name === action.prefer)
           if (first > 0) specs.unshift(...specs.splice(first, 1))
           if (specs.every((tool, i) => tool === tools[i])) return
-          applied.set(specs, { step: state.step, index })
+          if (index >= 0) applied.set(specs, { step: state.step, index })
           return specs
         })
       }

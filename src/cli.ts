@@ -171,6 +171,7 @@ async function main() {
         v.engram,
         join(dirname(path), 'memory', id),
         selector?.filter().mask ?? redactor(modelEnv).mask,
+        v['rsi-memory'] ? root : undefined,
       ),
     )
   if (screen || v['acp-grants']) {

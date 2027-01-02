@@ -51,6 +51,7 @@ export const help = `aicode [options] [task]    Omit task for interactive use or
   --task-notes        Include redacted checkpoints and failed checks in drafts (implies --tasks)
   --recall            Retain and recall masked tool details in this session (plaintext)
   --engram EXE        Enable project memory with a trusted absolute Engram path (plaintext)
+  --rsi-memory        Learn verified workspace routes and repair strategies with --engram
   --team              Enable parallel workers in disposable workspace copies
   -t, --tools LIST    Allow names or * patterns, or adjust defaults with +name,-name
   -xt, --exclude-tools LIST  Remove matching tools after selection
@@ -165,6 +166,7 @@ export function parse() {
       'task-notes': flag,
       recall: flag,
       engram: value,
+      'rsi-memory': flag,
       write: flag,
       team: flag,
       tools: { ...value, short: 't' },
@@ -236,12 +238,19 @@ export function workspacePath(id: string) {
 export type Flags = ReturnType<typeof parse>['v']
 
 export async function rsiPlugin(v: Flags) {
+  const adaptive = v['rsi-memory']
+  if (adaptive && (!v.engram || v['no-rsi']))
+    throw Error('--rsi-memory requires --engram and excludes --no-rsi')
   if (v['no-rsi']) {
     if (v.rsi !== undefined) throw Error('Choose --rsi FILE or --no-rsi')
     return
   }
   const path = v.rsi ?? process.env.AICODE_RSI_CONFIG
-  if (path === undefined) return
+  if (path === undefined) {
+    if (!adaptive) return
+    const { rsi } = await import('../plugins/rsi.ts')
+    return rsi({ focus: false, progress: false, prompt: '' }, true)
+  }
   if (v.rsi === undefined && !isAbsolute(path))
     throw Error('AICODE_RSI_CONFIG requires an absolute path')
   const { read } = await import('../plugins/workspace/settings.ts')
@@ -251,7 +260,7 @@ export async function rsiPlugin(v: Flags) {
   let plugin
   try {
     policy = JSON.parse(text)
-    plugin = rsi(policy)
+    plugin = rsi(policy, adaptive)
   } catch {
     throw Error('Invalid RSI policy JSON. Supply the reviewed policy object only.')
   }

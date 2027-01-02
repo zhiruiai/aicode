@@ -15,4 +15,5 @@
 - 新配置默认开启[并行子任务](../../docs/team.md)。已有配置在 `agents.json` 的 `aicode.args` 中加入 `--team`，将 `aicode.subagents` 设为 `true`，重启后新建会话。主模型按需委派，每批最多三个任务，调用和 Token 计入本轮预算。
 - 在子任务详情中可取消单个运行中的任务。开启 `--acp-history` 后，发送 `/worker` 列出可追问的编号，或用 `/worker 1 还有哪些边界情况？` 直接续聊。也可在同一项目中导入对应的 AICode 原生会话独立交谈。私有副本在每轮结束后清理。
 - 默认逐次确认文件写入，不自动授予工作区权限。支持任务、快照和代码检查。客户端 MCP 转发、任意命令执行和 RSI 默认关闭。
+- 如需[跨会话记忆和自动经验](../../docs/memory.md#自动经验)，在 `aicode.args` 中将 `"--no-rsi"` 替换成 `"--engram", "C:\\Tools\\Engram\\engram.exe", "--rsi-memory"`，使用本机可信的绝对路径。新建会话后，分别用 `/memory list` 和 `/memory rsi` 核对手动主题与自动经验。
 - [ACP 历史](../../docs/acp.md) 和 Acpira 会话数据分别保存，均可能包含明文对话。更换项目路径或用户目录会影响会话恢复。
