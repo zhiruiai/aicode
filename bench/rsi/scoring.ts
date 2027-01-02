@@ -84,6 +84,7 @@ export async function attempt(
     finalReply: row.answered ? row.usageByRequest?.at(-1) : undefined,
     focused: focusedFiles,
     rereads: repeatReads,
+    savedReads: row.readsOfSavedVersion,
     rereadFocusedBeforeWrite: focusReadsBeforeWrite,
     changed,
     ...(policy && {

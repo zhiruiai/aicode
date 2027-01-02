@@ -18,6 +18,7 @@ export interface RsiSample {
   firstEditRequest?: number | null
   earlyRule?: boolean
   rereads?: number
+  savedReads?: number
   taskHash?: string
   repeatedProbes?: number
   confirmed?: number
@@ -35,11 +36,13 @@ function consistentEvidence(samples: RsiSample[]) {
   const code = samples.some((s) => s.finalCode !== undefined)
   const probes = samples.some((s) => s.standalone !== undefined || s.confirmed !== undefined)
   const edits = samples.some((s) => s.firstMutationOk !== undefined || s.earlyRule !== undefined)
-  const reads = samples.some((s) => s.rereads !== undefined)
+  const reads = (['rereads', 'savedReads'] as const).filter((k) =>
+    samples.some((s) => s[k] !== undefined),
+  )
   return samples.every(
     (s) =>
       (!code || s.finalCode != null) &&
-      (!reads || (Number.isSafeInteger(s.rereads) && s.rereads! >= 0)) &&
+      reads.every((k) => Number.isSafeInteger(s[k]) && s[k]! >= 0) &&
       (!edits ||
         (typeof s.earlyRule === 'boolean' &&
           (s.firstMutationOk === null || typeof s.firstMutationOk === 'boolean') &&
@@ -61,7 +64,7 @@ function objectives(samples: RsiSample[]) {
     ? samples.filter((r) => r.finalCode === 'passed').length
     : null
   // Pi and older SDK callers may not supply probe evidence.
-  const count = (key: 'repeatedProbes' | 'confirmed' | 'standalone' | 'rereads') =>
+  const count = (key: 'repeatedProbes' | 'confirmed' | 'standalone' | 'rereads' | 'savedReads') =>
     samples.every((r) => r[key] !== undefined) ? samples.reduce((n, r) => n + r[key]!, 0) : null
   const confirmed = count('confirmed')
   const checked = confirmed === null ? null : samples.filter((r) => r.confirmed).length
@@ -70,6 +73,7 @@ function objectives(samples: RsiSample[]) {
     first,
     clean: samples.filter(cleanEdit).length,
     rereads: count('rereads'),
+    savedReads: count('savedReads'),
     code,
     repeats: count('repeatedProbes'),
     confirmed,
@@ -118,6 +122,7 @@ function canImprove(sample: RsiSample) {
     sample.firstEdit !== 'passed' ||
     sample.firstMutationOk === false ||
     !!sample.rereads ||
+    !!sample.savedReads ||
     (sample.firstEditRequest ?? 0) > 1 ||
     !!sample.repeatedProbes ||
     canFold(sample)
@@ -189,6 +194,7 @@ function assess(before: Evaluation, after: Evaluation, stage: 'train' | 'held-ou
       const old = prior[j]!
       if (!active(current) || current.status !== 'passed' || !canImprove(old)) return false
       if (old.standalone && !current.standalone && !current.confirmed) return false
+      const fewerRequests = current.requests < old.requests && b.requests < a.requests
       if (after.scores[i]! > before.scores[i]! && old.status !== 'passed') return true
       if (current.earlyRule === true && current.firstEdit === 'passed') {
         if (b.first > a.first && old.firstEdit !== 'passed') return true
@@ -198,20 +204,22 @@ function assess(before: Evaluation, after: Evaluation, stage: 'train' | 'held-ou
           current.firstEditRequest &&
           old.firstEditRequest &&
           current.firstEditRequest < old.firstEditRequest &&
-          current.requests < old.requests &&
-          b.requests < a.requests
+          fewerRequests
         )
           return true
       }
+      // A read of a just-saved version may be necessary. Reward only a saved turn
+      // on correct work, never reject a strategy for inspecting its own changes.
+      if (
+        fewerRequests &&
+        cleanEdit(current) &&
+        b.savedReads! < a.savedReads! &&
+        current.savedReads! < old.savedReads!
+      )
+        return true
       if (b.rereads! < a.rereads! && current.rereads! < old.rereads!) return true
       if (b.repeats! < a.repeats! && current.repeatedProbes! < old.repeatedProbes!) return true
-      return (
-        saved > 0 &&
-        b.requests < a.requests &&
-        canFold(old) &&
-        current.requests < old.requests &&
-        !current.standalone
-      )
+      return saved > 0 && fewerRequests && canFold(old) && !current.standalone
     })
     if (improved) gains++
   }
@@ -355,6 +363,7 @@ export function rsiTrainer({
         first: next?.first,
         clean: next?.clean,
         rereads: next?.rereads,
+        savedReads: next?.savedReads,
         repeats: next?.repeats,
         code: next?.code,
         confirmed: next?.confirmed,

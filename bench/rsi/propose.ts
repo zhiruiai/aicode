@@ -56,6 +56,11 @@ export async function propose(
       'focus preloads named files. progress reports repeated experiments. Copy omit unchanged. Only existing files may be edited. prompt is optional advice up to 480 characters, use "" if unnecessary. No solutions, names, paths or code.',
       `${training.runs[0]!.length} attempt(s) per task, ${budget} requests each. ! means tool error. rules maps steps to zero-based rule indices. firstEdit and finalCode grade the first changed batch and final files. repeatedProbes counts extra explicit probes without intervening edits.`,
       'firstMutationOk includes rejected proposals. earlyRule requires a tool change by the first attempted edit. When context suffices, combine related files in edit.files. Use search with read:true to inspect matches. Preserve necessary discovery.',
+      ...(training.savedReads
+        ? [
+            'savedReads counts reads of a version just written, even on a new range. Skip redundant confirmation only when existing checks suffice. Keep investigation of failures.',
+          ]
+        : []),
       'standalone counts probe-only requests after edits. confirmed counts fresh reusable workspace checks since the last edit. Fold positive consumer assertions with independent expected types into the last related edit via edit.probe. Keep necessary negative checks.',
       'finalReply measures the last answered request. textChars counts visible text. Output tokens may include reasoning. Keep reports concise without skipping checks or requested details.',
       'Preserve delivery, final code passes, checks and target metrics per task. On at least two tasks trigger a tool change on an improved attempt: raise delivery or clean first edits, reach a correct edit in fewer requests with fewer total requests, reduce rereads or repeated probes or replace standalone checks with confirmed checks in fewer requests. Reduce tokens and time per pass including failures. Avoid rejected candidates.',
