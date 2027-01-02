@@ -86,6 +86,8 @@ export async function execute(
     root: opts.root,
     model: stats ? stats.observe(model) : model,
     write: true,
+    // Native write only creates files. Keep per-path review for all permitted operations.
+    selectTool: opts.svg || opts.allowCreate ? undefined : (name) => name !== 'write',
     learn: false,
     steps: opts.maxRequests ?? limit,
     maxOutput,

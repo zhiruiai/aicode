@@ -66,7 +66,8 @@ export function batchEdits(): Plugin {
         const input = checked ? checkedBatch : batch
         const spec = {
           name: editor.name,
-          description: 'Group related files. Saves independently in order. ' + editor.description,
+          description:
+            'Submit related files together as a JSON array. Each saves independently. Use {path,whole:true,new} for short complete files or unique, non-overlapping edits:[{old,new}].',
           parameters: toolParameters(input),
         }
         return {
@@ -179,7 +180,7 @@ export function workspaceTools(
     defineTool({
       name: 'search',
       description:
-        'Literal search. Batch related terms in one query array (any match, one hit per line). read:true includes short matching files.',
+        'Find callers with read:true to include complete short files for editing. Literal query or array (any match, one hit per line).',
       access: 'read',
       schema: search.extend({ read: z.boolean().optional() }),
       async run(args, context) {

@@ -11,12 +11,17 @@ const hunk = z.strictObject({
 // Like Pi's prepareEditArguments, unwrap a serialized list or a singleton
 // before validation. Never guess missing fields or relax the item schema.
 export function editList<T extends z.ZodObject>(item: T) {
-  return z.preprocess((value) => {
+  return z.preprocess((value, ctx) => {
     if (typeof value === 'string') {
       try {
         value = JSON.parse(value)
       } catch {
-        return value
+        ctx.addIssue({
+          code: 'custom',
+          message:
+            'Invalid JSON list. Retry with a native array of objects, without markup or extra fields.',
+        })
+        return z.NEVER
       }
     }
     return value && typeof value === 'object' && !Array.isArray(value) ? [value] : value
@@ -87,6 +92,10 @@ function nearby(content: string, old: string, visible: boolean) {
   return
 }
 
+const identifier = (s: string) => /^[$_a-zA-Z][$\w]*$/.test(s)
+const bounded = (s: string, at: number, name: string) =>
+  !/[$\p{ID_Continue}\p{Cs}\u200c\u200d]/u.test((s[at - 1] ?? '') + (s[at + name.length] ?? ''))
+
 export function plan(
   before: Snapshot,
   args: z.output<typeof edit>,
@@ -128,15 +137,46 @@ export function plan(
     return { text, ranges: undefined }
   }
 
-  const changes = edits ?? [{ old: old!, new: replacement! }]
+  const changes = (edits ?? [{ old: old!, new: replacement! }]).map((change) => {
+    const original = normalize(change.old)
+    const start = content.indexOf(original)
+    const second = start < 0 ? -1 : content.indexOf(original, start + 1)
+    return { original, text: normalize(change.new), start, second }
+  })
   // Resolve every literal against the same input, including overlapping matches.
   const ranges: (Replacement & { index: number })[] = []
   for (const [index, change] of changes.entries()) {
-    const original = normalize(change.old)
-    const text = normalize(change.new)
-    const start = content.indexOf(original)
+    const { original, text } = change
+    let { start, second } = change
     const label = edits ? 'Edit ' + (index + 1) : 'Hunk'
-    const second = start < 0 ? -1 : content.indexOf(original, start + 1)
+    // A longer, unique hunk can already rename one of two occurrences.
+    // Require a visible revision, whole identifiers and an identical prefix.
+    if (
+      current &&
+      second >= 0 &&
+      changes.length > 1 &&
+      content.indexOf(original, second + 1) < 0 &&
+      identifier(original) &&
+      identifier(text) &&
+      [start, second].every((at) => bounded(content, at, original))
+    ) {
+      const covered = (at: number) =>
+        changes.some((c) => {
+          const offset = at - c.start
+          return (
+            c.start >= 0 &&
+            c.second < 0 &&
+            offset >= 0 &&
+            offset + original.length <= c.original.length &&
+            c.text.startsWith(c.original.slice(0, offset) + text) &&
+            bounded(c.text, offset, text)
+          )
+        })
+      if (covered(start)) {
+        start = second
+        second = -1
+      } else if (covered(second)) second = -1
+    }
     if (start < 0 || second >= 0) {
       checkRevision()
       if (start < 0) {
@@ -160,10 +200,17 @@ export function plan(
         firstLine === line ? `twice on line ${line}` : `on lines ${firstLine} and ${line}`
       throw Error(`${label} must be unique. Matches ${where}. Include adjacent text in old.`)
     }
-    if (original === text) throw Error(label + ' would leave the file unchanged.')
+    // In a visible revision an unchanged hunk can guard neighbouring edits.
+    // It must still match uniquely and pass the overlap check in combine().
+    if (original === text && (!current || changes.length === 1))
+      throw Error(label + ' would leave the file unchanged.')
     ranges.push({ start, end: start + original.length, text, index: index + 1 })
   }
-  return combine(content, ranges)
+  const result = combine(content, ranges)
+  return {
+    text: result.text,
+    ranges: ranges.filter((r) => r.text !== changes[r.index - 1]!.original),
+  }
 }
 
 export function combine(content: string, ranges: (Replacement & { index?: number })[]) {

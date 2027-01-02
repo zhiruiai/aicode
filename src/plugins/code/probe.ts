@@ -377,6 +377,7 @@ export function typeReview(
   }
   let review: string | undefined
   let candidate: Candidate | undefined
+  let sampleOnly = false
   try {
     const observed = observe(p, signal, compare ?? fallback, sample)
     if (observed) {
@@ -384,7 +385,10 @@ export function typeReview(
         review = 'Type review (assignability): ' + observed.comparison.message
         candidate = observed.comparison.candidate
       }
-      if (observed.evidence) review = [observed.evidence, review].filter(Boolean).join('\n')
+      if (observed.evidence) {
+        sampleOnly = !boundary && !observed.comparison && !sample?.callback
+        review = [observed.evidence, review].filter(Boolean).join('\n')
+      }
     }
   } catch {
     // Optional type exploration must not invalidate a completed edit.
@@ -394,5 +398,5 @@ export function typeReview(
   const message = [boundary, review].filter(Boolean).join('\n')
   // A silent trial still consumes one review slot.
   if (!message && !compare && !fallback && !sample) return
-  return { message, candidate }
+  return { message, candidate, sampleOnly }
 }

@@ -182,6 +182,14 @@ async function layout(listeners?: (target: EventTarget) => object, pair?: readon
     return (el.localName + suffix).slice(0, 64)
   }
   const size = (rect: DOMRect) => Math.round(rect.width) + '×' + Math.round(rect.height)
+  // Ignore a badge or icon that only crosses the centre of the target.
+  function covers(hit: Element, box: DOMRect) {
+    return [0.25, 0.75].every((x) =>
+      [0.25, 0.75].every((y) =>
+        hit.contains(document.elementFromPoint(box.x + box.width * x, box.y + box.height * y)),
+      ),
+    )
+  }
   // Check shared ancestors, document and window only once for delegated events.
   const handlers = new Map<Node | null, boolean>()
   const press = /^(click|dblclick|auxclick|contextmenu|tap|mouse|pointer|touch)/
@@ -213,7 +221,18 @@ async function layout(listeners?: (target: EventTarget) => object, pair?: readon
       }
       const box = el.getBoundingClientRect()
       const visible = el.checkVisibility({ visibilityProperty: true, opacityProperty: true })
-      surfaces.push(`${side}${visible ? '' : ' hidden'} ${size(box)} at ${point(box.x, box.y)}`)
+      const stack = document.elementsFromPoint(box.x + box.width / 2, box.y + box.height / 2)
+      const hit = stack[0]
+      const covered =
+        hit &&
+        stack.includes(el) &&
+        !el.contains(hit) &&
+        !hit.contains(el) &&
+        covers(hit, box) &&
+        opaque(hit)
+      const status = !visible ? ' hidden' : covered ? ' covered' : ''
+      surfaces.push(`${side}${status} ${size(box)} at ${point(box.x, box.y)}`)
+      if (covered) return
       if (!visible || !box.width || !box.height || box.x < 0 || box.y < 0) return
       if (box.right > viewport || box.bottom > root.clientHeight) return
       return box
@@ -248,6 +267,23 @@ async function layout(listeners?: (target: EventTarget) => object, pair?: readon
           ].map(Math.round)
       }
     }
+  }
+  function opaque(hit: Element) {
+    if (!(hit instanceof HTMLElement)) return false
+    const style = getComputedStyle(hit)
+    if (style.backgroundClip !== 'border-box' || !style.backgroundColor.startsWith('rgb('))
+      return false
+    for (let el: Element | null = hit; el; el = el.parentElement) {
+      const css = getComputedStyle(el)
+      if (
+        css.opacity !== '1' ||
+        css.mixBlendMode !== 'normal' ||
+        css.maskImage !== 'none' ||
+        css.filter !== 'none'
+      )
+        return false
+    }
+    return true
   }
   inspect: for (let i = 0; i < Math.min(2048, elements.length) && issues.size < 6; i++) {
     const el = elements[i]!
@@ -524,15 +560,7 @@ async function layout(listeners?: (target: EventTarget) => object, pair?: readon
     if (content <= viewport && (rect.right <= 0 || left >= viewport))
       issues.add('Offscreen · ' + box)
     if (!hit || hit.contains(el)) continue
-    // A badge crossing one point does not necessarily obscure the action.
-    if (
-      [-1, 1].every((dx) =>
-        [-1, 1].every((dy) =>
-          hit.contains(document.elementFromPoint(x + (dx * width) / 4, y + (dy * height) / 4)),
-        ),
-      )
-    )
-      issues.add('Covered · ' + box + ' by ' + label(hit))
+    if (covers(hit, rect)) issues.add('Covered · ' + box + ' by ' + label(hit))
   }
   const result = [...issues]
   if (content > viewport)
@@ -1118,7 +1146,7 @@ async function check(
           .filter(
             (s: unknown) =>
               typeof s === 'string' &&
-              /^(?:(?:canvas|svg|div|section|main|table|left|right)(?: hidden)? \d{1,5}×\d{1,5} at -?\d{1,5},-?\d{1,5}|(?:left|right) missing or duplicate)$/.test(
+              /^(?:(?:canvas|svg|div|section|main|table|left|right)(?: hidden| covered)? \d{1,5}×\d{1,5} at -?\d{1,5},-?\d{1,5}|(?:left|right) missing or duplicate)$/.test(
                 s,
               ),
           )
@@ -1129,6 +1157,7 @@ async function check(
             ? styleLocations(sample.html, ' · inspect ' + parent + ' ')
             : ''
         if (pair && result.value.paired !== true) {
+          if (geometry.includes(' covered ')) geometry += ' · Check overlays and stacking order.'
           const sizes = result.value.wrapped
           if (
             Array.isArray(sizes) &&
@@ -1226,7 +1255,10 @@ async function check(
     }
     const undo = width === 1280 && sample?.rangeUndo
     if (undo && errors.size)
-      geometry += ' · Not run: slider ↑/↓ or Home/End → ' + undo + ' → original input.value'
+      geometry +=
+        ' · Not run: slider ↑/↓ or Home/End → ' +
+        undo +
+        ' → original input.value. Check both history capture and control values on redraw.'
     else if (undo) {
       try {
         const checked = await checkRanges(page, undo, (issue) => {
@@ -1234,14 +1266,14 @@ async function check(
           record(issue)
         })
         if (!errors.size) geometry += ' · keyboard undo on ' + checked + ' sliders'
+        else if (checked)
+          geometry +=
+            ' · Capture prior state on first input regardless of key or pointer. Sync each input.value from restored state on redraw.'
       } catch {
         report('Slider check incomplete')
         record('Slider check incomplete', false)
       }
     }
-    if (undo && errors.size)
-      geometry +=
-        ' · Capture prior state on first input regardless of key or pointer. Sync each input.value from restored state on redraw.'
   } catch (error) {
     report(error instanceof Error ? error.message : 'Preview failed')
   } finally {
@@ -1422,15 +1454,22 @@ export function browserReview(
         void browser.then((instance) => instance.once('disconnected', forget), forget)
         return browser
       }
-      // Optional process startup only. Page content still requires a verified read or save.
+      // Prepare fresh, empty contexts during generation. Only a verified read or save supplies HTML.
       if (prewarm)
-        ctx.on('agent/context', (_messages, signal, _tokens, tools) => {
-          if (browsers.has(signal) || !tools?.some((t) => t.name === 'write' || t.name === 'edit'))
-            return
+        ctx.on('context/tools', (signal, tools, { verifiedBatch }) => {
+          if (verifiedBatch || !tools.some((t) => t.name === 'write' || t.name === 'edit')) return
           // Let the host dispatch its model request before resolving Playwright.
-          setImmediate(() => {
-            if (masks.has(signal) && !disposed && !signal.aborted) void browserFor(signal)
+          setImmediate(async () => {
+            if (!masks.has(signal) || disposed || signal.aborted) return
+            const pending = browserFor(signal)
+            const browser = await pending.catch(() => undefined)
+            if (!browser || browsers.get(signal) !== pending || prepared.has(browser)) return
+            prepared.set(
+              browser,
+              new Map(widths.map((w) => [w, blank(browser, w, true).catch(() => undefined)])),
+            )
           })
+          return undefined
         })
       const close = async (signal: AbortSignal) => {
         const browser = browsers.get(signal)
@@ -1455,7 +1494,7 @@ export function browserReview(
       // An empty string keeps the task open. The actual editor and all approval gates stay intact.
       if (preflight && deliver)
         ctx.on('context/tools', (signal, tools, { focused }) => {
-          if (focused !== 1 || !reviewed.get(signal)) return
+          if (!(focused === 1 && reviewed.get(signal)) && !failures.has(signal)) return
           const edit = tools.find((tool) => tool.name === 'edit')
           if (!edit) return
           const { properties, required } = edit.parameters
@@ -1528,12 +1567,6 @@ export function browserReview(
             },
             signal,
           )
-          // Overlap fresh, empty tabs with the model's edit. Never preload document content.
-          if (before && prewarm)
-            prepared.set(
-              browser,
-              new Map(widths.map((w) => [w, blank(browser, w, true).catch(() => undefined)])),
-            )
           const states = reports.map(
             (r) => r.reportText + (r.tapped ? ' (initial and after first enabled button tap)' : ''),
           )

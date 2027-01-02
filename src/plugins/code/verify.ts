@@ -219,7 +219,7 @@ async function compare(
       return issues.filter((d) => {
         // Incomplete declarations can hide array constraints, index keys or paired types.
         if (
-          [2313, 2321, 2352, 2370, 2536, 2540, 2574, 2578, 2684, 2749].includes(d.code) ||
+          [2300, 2313, 2321, 2352, 2370, 2536, 2540, 2574, 2578, 2684, 2749].includes(d.code) ||
           (p.codeLib && (d.code === 2550 || d.code === 2583))
         )
           return p.complete && !missing
@@ -606,7 +606,7 @@ export function verifyEdits(
             (state.warning ?? `No new errors (TS/JS edits + importers, ${scope}).` + existing))
     }
     if (summary) result.content += '\n' + summary
-    const receipt = result.content
+    let receipt = result.content
     const shown = advised.get(signal) ?? []
     if (changed && (!failure || state.contractFailure) && shown.length < 2) {
       const review = typeReview(
@@ -622,6 +622,9 @@ export function verifyEdits(
           if (!state.contractFailure) {
             if (candidate) checks.rememberCandidate(signal, candidate)
             result.content += '\n' + message
+            // Keep inferred examples in the receipt. Only a separately verified
+            // consumer covering every changed file can complete the turn below.
+            if (review.sampleOnly) receipt = result.content
           }
           if (candidate && (state.contractFailure || candidate.witness))
             result.content += checks.suggestion(signal, candidate)

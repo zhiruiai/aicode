@@ -519,10 +519,10 @@ async function loop(
         steer(update)
         continue
       }
-      // Only confirmed reads may precede the first write. A failed check
-      // can authorize a new handoff only on its immediately following revision.
+      // A confirmed read does not invalidate a repair. The next write
+      // must still replace the exact revision that failed verification.
       if (step !== deliveryStep) continue
-      if (!repairRevision && results.every(confirmedRead)) {
+      if (results.every(confirmedRead)) {
         deliveryStep++
         continue
       }

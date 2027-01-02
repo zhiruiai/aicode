@@ -138,16 +138,8 @@ export function visibleVersions(ctx: Context, root: string) {
     ) {
       const source = capture(call)
       const { versions } = state(signal)
-      for (const proof of group.proofs) {
-        const previous = versions.get(key(proof.file))
-        if (
-          previous?.initial &&
-          previous.identity === proof.identity &&
-          previous.version === proof.version
-        )
-          continue
+      for (const proof of group.proofs)
         versions.set(key(proof.file), { ...proof, source, output: result.content })
-      }
       return
     }
     const pending = signal && tasks.get(signal)
@@ -318,8 +310,20 @@ export function visibleVersions(ctx: Context, root: string) {
           matches.get(path) !== proof.identity + ':' + proof.version
         )
           return
-        proofs.push(proof)
-        bodies.push(path + ' (full)\n' + proof.output.slice(proof.output.indexOf('\n') + 1))
+        const prior = tasks.get(context.signal)?.versions.get(key(proof.file))
+        if (
+          prior?.initial &&
+          prior.file === proof.file &&
+          prior.identity === proof.identity &&
+          prior.version === proof.version &&
+          prior.visible?.()
+        ) {
+          // A reference never grants a fresh whole-file edit if the attachment is evicted.
+          bodies.push(path + ' (see attachment)')
+        } else {
+          proofs.push(proof)
+          bodies.push(path + ' (full)\n' + proof.output.slice(proof.output.indexOf('\n') + 1))
+        }
       }
       const content = bodies.join('\n')
       if (results.length !== paths.length || content.length > 8192) return

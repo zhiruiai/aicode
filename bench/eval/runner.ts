@@ -51,6 +51,7 @@ export async function runCase(
     model,
     contracts: contracts ? [examples] : undefined,
     write: true,
+    selectTool: (name) => name !== 'write',
     checkCode: true,
     codeLib,
     testFirst,
