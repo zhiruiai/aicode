@@ -24,7 +24,13 @@
 
 用 [Acpira 启动器](../extensions/acpira/README.md) 打开 AICode，在“按授权执行”模式下试试“同一批并行分工，一人核对订单金额，一人审查库存，最后汇总”。主模型调用 `delegate` 后，展开各子任务查看分工、工具状态和报告。实现任务修改私有副本，主任务负责审查和应用。停止主任务会取消整批。
 
-ACP 客户端在初始化时声明 `clientCapabilities.subagents: {}`，AICode 需启用 `--team`。主会话发送 `subagent_spawned` 和 `subagent_state_update`，子会话 ID 承载工具进度和报告。Acpira 保存子任务记录。继续工作时在主会话发消息。
+- **单独取消**。在运行中的子任务详情点取消。依赖它的后续任务会跳过，同批独立任务继续工作。已发生的调用仍计入预算。
+- **从主窗口追问**。发送 `/worker` 查看本会话可续聊的子任务。发送 `/worker 1 请复核刚才的结论` 直达对应编号。编号在同一主会话内递增，与每批从 1 开始的 `after` 不同。Acpira 会显示本次问答，AICode 只将它写入对应的子会话。
+- **独立窗口续聊**。在同一项目中导入 AICode 的原生会话，按编号和任务标题选择，例如“调研 1”。已导入的会话可直接从会话列表打开。任务详情用于查看过程，独立会话的输入框用于追问。
+
+续聊需要 `--team --acp-history` 和允许委派的权限模式。仅新版本成功保存的子任务支持文本续聊。子代理沿用角色、文件范围和已有问答，每轮从当前工作区重新生成私有副本。旧草稿、工具原始输出和主会话的其他消息不会自动带入。需要采纳建议时由主任务复核写入。子会话不能派生。
+
+ACP 客户端在初始化时声明 `clientCapabilities.subagents: {}`。主会话接收 `subagent_spawned` 和 `subagent_state_update`，子会话 ID 承载工具进度和报告。主机会向子会话 ID 发送 `session/cancel`，通过 `session/list` 与 `session/load` 恢复子会话。
 
 ## 在 CodexHost 查看子任务
 

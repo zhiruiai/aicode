@@ -5,12 +5,15 @@ import { z } from 'zod'
 import type { AudioAttachment, ImageAttachment, ToolCall, Usage } from '../../contracts.ts'
 import type { ObserveRequest } from '../../meter.ts'
 import { clip, toolArgs } from '../../shared.ts'
+import type { AgentEvent, Result } from '../agent.ts'
 import { commandSchema } from '../command.ts'
 import { fileScope, type Grants } from '../grants.ts'
 import { historyMask, redactor } from '../redaction.ts'
 import { steeringQueue } from '../rpc.ts'
-import { operationPath } from '../sessions/records.ts'
+import type { WorkerScope } from '../team.ts'
+import { operationPath, recording } from '../sessions/records.ts'
 import { maxBytes } from '../stdio.ts'
+import type { history } from './history.ts'
 
 const selection = z.object({
   outcome: z.object({ outcome: z.literal('selected'), optionId: z.string() }),
@@ -161,7 +164,12 @@ export function turn(
   cwd: string,
   grants?: Grants,
   activateModel?: () => string,
-  team?: { progress: boolean; subagents: boolean },
+  team?: {
+    worker?: WorkerScope
+    progress: boolean
+    subagents: boolean
+    saved?: ReturnType<typeof history>
+  },
   observeProgress = false,
   turnId?: string,
 ) {
@@ -194,6 +202,22 @@ export function turn(
   }
   function update(update: object) {
     if (!signal.aborted) notify(sessionId, update)
+  }
+  const cancellations = new Map<string, () => void>()
+  const workerIds = new WeakMap<ToolCall, string>()
+  function workerTool(target: string, call: ToolCall, ok?: boolean) {
+    if (signal.aborted) return
+    if (ok === undefined) {
+      const id = randomUUID()
+      workerIds.set(call, id)
+      notify(
+        target,
+        toolStart(id, filter.mask(call.name), progressPath(call, historyMask(filter.mask))),
+      )
+    } else {
+      const id = workerIds.get(call)
+      if (id) notify(target, toolEnd(id, ok))
+    }
   }
   function output(chunk?: string) {
     const text = filter.chunk(chunk)
@@ -235,6 +259,7 @@ export function turn(
     signal,
     update,
     cancel: () => controller.abort(),
+    cancelChild: (id: string) => cancellations.get(id)?.(),
     steer(target: string, prompt: string) {
       if (signal.aborted || target !== turnId) return false
       return queue?.offer(prompt) ?? false
@@ -392,15 +417,78 @@ export function turn(
       audio?: AudioAttachment,
       commands = false,
     ) {
+      let streamed = false
+      const progress = observeProgress ? requestProgress(update, filter.mask) : undefined
+      function onEvent(event: AgentEvent) {
+        if (event.type === 'step') {
+          if (event.split) {
+            if (streamed) output()
+            progress?.status('达到单次输出上限，已丢弃未完成的调用，正在分步继续。\n')
+          }
+          streamed = false
+          if (!signal.aborted) queue?.confirm()
+        }
+        if (event.type === 'tools') output()
+        if (event.type === 'text' && event.text) {
+          if (!streamed) progress?.text()
+          streamed = true
+          output(event.text)
+        }
+      }
       // A command must never advance the revision that owns an interrupted task.
-      function ephemeral(message: string, usage?: Usage) {
-        output(message)
+      function respond(message: string, usage?: Usage, temporary = true) {
+        if (!streamed) output(message)
         output()
         return {
           stopReason: 'end_turn',
-          _meta: { 'aicode/ephemeral': true },
+          ...(temporary && { _meta: { 'aicode/ephemeral': true } }),
           usage: usage && tokenUsage(usage),
         }
+      }
+      const saved = team?.saved
+      const independent = team?.worker
+      const command = team?.subagents && /^\/worker(?:\s|$)/.test(prompt.trimStart())
+      if (independent || command) {
+        if (!saved || !ctx.tools.has('delegate') || grants?.mode === 'read-only')
+          return respond('独立续聊需要开启 --team、--acp-history，并允许委派。')
+        if (images || audio) return respond('子代理续聊仅支持文本。')
+        let target = sessionId
+        let question = prompt
+        let scope = independent
+        if (!scope) {
+          const match = /^\/worker\s+(\d+)\s+([\s\S]+)$/.exec(prompt.trim())
+          const rows = saved.workers(sessionId)
+          const row = match && rows.find((r) => Number(r.slot) === Number(match[1]))
+          if (!row)
+            return respond(
+              [
+                '用 /worker 编号 问题 继续指定子代理的对话。',
+                ...rows.map((r) => r.slot + ' · ' + r.title),
+              ].join('\n') + (rows.length ? '' : '\n当前会话还没有可续聊的子代理。'),
+            )
+          target = String(row.id)
+          scope = saved.worker(target)
+          question = match[2]!
+        }
+        if (!scope || !ctx.get('resumeWorker')) throw Error('Worker unavailable')
+        const mask = historyMask(filter.mask)
+        const record = recording(mask, activateModel?.())
+        const result = await ctx.sessions.turn<Result>(
+          target,
+          mask(question),
+          async (history, guard) => {
+            const reply = await ctx.resumeWorker(scope, history, question, guard, {
+              onEvent,
+              observeRequest: progress?.observe,
+              onTool: (call, ok) => workerTool(sessionId, call, ok),
+            })
+            return { ...reply, answer: mask(reply.answer) }
+          },
+          signal,
+          undefined,
+          record.finish,
+        )
+        return respond(result.answer, result.estimated ? undefined : result.usage, !independent)
       }
       if (commands && /^\/compact(?:\s|$)/.test(prompt)) {
         activateModel?.()
@@ -409,7 +497,7 @@ export function turn(
           mask: filter.mask,
           signal,
         })
-        return ephemeral(
+        return respond(
           result.method === 'model' ? '已压缩上下文。' : '已使用本地摘要压缩上下文。',
           result.estimated ? undefined : result.usage,
         )
@@ -418,7 +506,7 @@ export function turn(
         grants && !images && !audio && /^\/permissions(?: (reset|session))?$/.exec(prompt.trim())
       if (grants && manage) {
         const action = (guard: AbortSignal) => grants.manage(manage[1] ?? '', guard)
-        if (commands) return ephemeral(await action(signal))
+        if (commands) return respond(await action(signal))
         const usage = { input: 0, output: 0, cached: 0, estimated: false }
         const result = await ctx.sessions.turn(
           sessionId,
@@ -428,12 +516,8 @@ export function turn(
           undefined,
           () => ({ usage }),
         )
-        output(result.answer)
-        output()
-        return { stopReason: 'end_turn', usage: tokenUsage(usage) }
+        return respond(result.answer, usage, false)
       }
-      let streamed = false
-      const progress = observeProgress ? requestProgress(update, filter.mask) : undefined
       const release = [
         ctx.on('task/plan', (plan, session) => {
           if (session === sessionId)
@@ -448,21 +532,7 @@ export function turn(
             })
         }),
         ctx.on('agent/event', (event, session) => {
-          if (session !== sessionId) return
-          if (event.type === 'step') {
-            if (event.split) {
-              if (streamed) output()
-              progress?.status('达到单次输出上限，已丢弃未完成的调用，正在分步继续。\n')
-            }
-            streamed = false
-            if (!signal.aborted) queue?.confirm()
-          }
-          if (event.type === 'tools') output()
-          if (event.type === 'text' && event.text) {
-            if (!streamed) progress?.text()
-            streamed = true
-            output(event.text)
-          }
+          if (session === sessionId) onEvent(event)
         }),
         ctx.on('tool/start', (call) => {
           const toolCallId = randomUUID()
@@ -525,51 +595,67 @@ export function turn(
         )
       if (team?.subagents) {
         const mask = historyMask(filter.mask)
-        const ids = new WeakMap<ToolCall, string>()
-        const child = (index: number, id?: string) => {
+        const running = new Map<string, { id: string; name: string; saved: boolean }>()
+        const key = (index: number, id?: string) => {
           const parent = id && calls.get(id)
-          if (!parent || parent.call.name !== 'delegate') return
-          return parent.toolCallId + '-' + (index + 1)
+          if (parent && parent.call.name === 'delegate') return parent.toolCallId + '-' + index
+          return ''
         }
         release.push(
           ctx.on('team/progress', (index, role, status, id, detail) => {
-            const subagentSessionId = child(index, id)
-            if (!subagentSessionId) return
-            const name = { research: '调研', implement: '实现', review: '审查' }[role] ?? role
-            const info = { subagentSessionId, name: name + ' ' + (index + 1) }
-            if (status === 'running') {
+            const token = key(index, id)
+            if (!token || !detail) return
+            if (status === 'running' && detail.scope && detail.cancel) {
+              const child = randomUUID()
+              let slot
+              try {
+                if (detail.scope.paths.every((p) => mask(p) === p))
+                  slot = team.saved?.reserveWorker(sessionId, child, detail.scope)
+              } catch {
+                ctx.logger.warn('Could not reserve worker history')
+              }
+              const title = { research: '调研', implement: '实现', review: '审查' }[role] ?? role
+              const name = title + ' ' + (slot ?? index + 1)
+              running.set(token, { id: child, name, saved: slot !== undefined })
+              cancellations.set(child, detail.cancel)
               update({
                 sessionUpdate: 'subagent_spawned',
-                ...info,
-                task: mask(detail?.task ?? ''),
+                subagentSessionId: child,
+                name,
+                task: mask(detail.task),
                 state: 'running',
-                capabilities: {},
+                capabilities: { cancel: true },
               })
               return
             }
-            // The client seals the child transcript on its terminal state.
-            if (detail?.answer && !signal.aborted)
-              notify(subagentSessionId, {
+            const child = running.get(token)
+            if (!child) return
+            running.delete(token)
+            cancellations.delete(child.id)
+            const cancelled = signal.aborted || detail.cancelled
+            // Acpira seals the child transcript on its terminal state.
+            if (detail.answer && !cancelled) {
+              const text = mask(detail.answer)
+              notify(child.id, {
                 sessionUpdate: 'agent_message_chunk',
-                content: { type: 'text', text: mask(detail.answer) },
+                content: { type: 'text', text },
               })
+              try {
+                if (child.saved)
+                  team.saved?.saveWorker(child.id, child.name, mask(detail.task), text)
+              } catch {
+                ctx.logger.warn('Could not save worker history')
+              }
+            }
             notify(sessionId, {
               sessionUpdate: 'subagent_state_update',
-              ...info,
-              state: signal.aborted ? 'cancelled' : status === 'done' ? 'completed' : 'failed',
+              subagentSessionId: child.id,
+              state: cancelled ? 'cancelled' : status === 'done' ? 'completed' : 'failed',
             })
           }),
           ctx.on('team/tool', (index, id, call, ok) => {
-            const target = child(index, id)
-            if (!target || signal.aborted) return
-            if (ok === undefined) {
-              const key = randomUUID()
-              ids.set(call, key)
-              notify(target, toolStart(key, mask(call.name), progressPath(call, mask)))
-            } else {
-              const key = ids.get(call)
-              if (key) notify(target, toolEnd(key, ok))
-            }
+            const child = running.get(key(index, id))
+            if (child) workerTool(child.id, call, ok)
           }),
         )
       }
@@ -595,12 +681,7 @@ export function turn(
           images,
           audio,
         })
-        if (!streamed) output(result.answer)
-        output()
-        return {
-          stopReason: 'end_turn',
-          usage: result.estimated ? undefined : tokenUsage(result.usage),
-        }
+        return respond(result.answer, result.estimated ? undefined : result.usage, false)
       } finally {
         queue?.clear(true)
         queue = undefined

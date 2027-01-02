@@ -24,6 +24,11 @@ export function workspaceFork(ref: string) {
     const source = db.prepare('SELECT cwd FROM acp_sessions WHERE id=?').get(sessionId)
     if (typeof source?.cwd !== 'string' || workspaceId(source.cwd) !== workspace)
       throw Error('Unknown ACP source')
+    if (
+      db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='acp_workers'").get() &&
+      db.prepare('SELECT 1 FROM acp_workers WHERE id=?').get(sessionId)
+    )
+      throw Error('Cannot fork a worker session')
     const rows = db.prepare(
       'SELECT revision,prompt,answer FROM exchanges WHERE session=? AND revision<=? ORDER BY revision',
     )

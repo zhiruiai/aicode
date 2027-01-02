@@ -2,6 +2,7 @@ import { once } from 'node:events'
 import type { Writable } from 'node:stream'
 import { setImmediate } from 'node:timers/promises'
 import type { Context } from 'cordis'
+import { workerScope, type WorkerScope } from '../team.ts'
 import { pageEnd } from '../../shared.ts'
 import { historyMask, redactor } from '../redaction.ts'
 import { recordedPath } from '../sessions/records.ts'
@@ -15,6 +16,12 @@ export function history(ctx: Context, cwd: string) {
   db.exec(`CREATE TABLE IF NOT EXISTS acp_sessions(
     id TEXT PRIMARY KEY, cwd TEXT NOT NULL, title TEXT
   ) STRICT`)
+  db.exec(`CREATE TABLE IF NOT EXISTS acp_workers(
+    id TEXT PRIMARY KEY, parent TEXT NOT NULL, slot INTEGER NOT NULL, scope TEXT NOT NULL,
+    UNIQUE(parent,slot)
+  ) STRICT`)
+  const reserve = db.prepare(`INSERT INTO acp_workers(id,parent,slot,scope)
+    SELECT ?,?,coalesce(max(slot),0)+1,? FROM acp_workers WHERE parent=? RETURNING slot`)
   const lookup = db.prepare('SELECT rowid FROM acp_sessions WHERE cwd=? AND id=?')
   const create = db.prepare('INSERT INTO acp_sessions(id,cwd) VALUES(?,?)')
   const rename = db.prepare('UPDATE acp_sessions SET title=? WHERE cwd=? AND id=?')
@@ -25,6 +32,27 @@ export function history(ctx: Context, cwd: string) {
   return {
     create(id: string) {
       create.run(id, cwd)
+    },
+    reserveWorker(parent: string, id: string, scope: WorkerScope) {
+      return Number(reserve.get(id, parent, JSON.stringify(scope), parent)!.slot)
+    },
+    saveWorker(id: string, name: string, task: string, answer: string) {
+      ctx.sessions.import(id, [{ prompt: task, answer }], undefined, () => {
+        create.run(id, cwd)
+        rename.run(name + ' · ' + task.replace(/\s+/g, ' ').slice(0, 54), cwd, id)
+      })
+    },
+    worker(id: string) {
+      const row = db.prepare('SELECT scope FROM acp_workers WHERE id=?').get(id)
+      return row && workerScope.parse(JSON.parse(String(row.scope)))
+    },
+    workers(parent: string) {
+      return db
+        .prepare(
+          `SELECT w.id,w.slot,s.title FROM acp_workers w
+        JOIN acp_sessions s ON s.id=w.id WHERE w.parent=? AND s.cwd=? ORDER BY w.slot`,
+        )
+        .all(parent, cwd)
     },
     fork(source: string, target: string, revision?: number, beforeLastTurn = false) {
       const latest = ctx.sessions.revision(source)

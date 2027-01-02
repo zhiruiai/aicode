@@ -14,6 +14,7 @@ import type { Exchange } from '../context.ts'
 import { rpcError, rpcId, rpcImage, serveJsonRpc } from '../rpc.ts'
 import type { ToolApproval } from '../tools.ts'
 import { permissionModes, type Grants } from '../grants.ts'
+import type { WorkerScope } from '../team.ts'
 import { history } from './history.ts'
 import type { AcpModels } from './models.ts'
 import { toolEnd, toolStart, turn } from './turn.ts'
@@ -217,7 +218,11 @@ export function acp({
       throw Error('ACP terminal requires exec and this bridge’s executeCommand')
     const saved = persistent ? history(ctx, workspace) : undefined
     serving = true
-    type Session = { grants?: Grants; model?: ReturnType<AcpModels['session']> }
+    type Session = {
+      worker?: WorkerScope
+      grants?: Grants
+      model?: ReturnType<AcpModels['session']>
+    }
     const sessions = new Map<string, Session>()
     // Loading a session can advertise an interruption, never execute it. The
     // journal rechecks ownership and revision when a user submits the draft.
@@ -251,17 +256,17 @@ export function acp({
         })
       return options
     }
-    function attach(sessionId: string) {
+    function attach(sessionId: string, worker?: WorkerScope) {
       const grants = ctx.get('grants')?.()
       const model = models?.session()
-      sessions.set(sessionId, { grants, model })
+      sessions.set(sessionId, { grants, model, worker })
       return {
         ...(grants && { modes: permissionModes }),
         ...((grants || model) && { configOptions: configOptions({ grants, model }) }),
       }
     }
     using registrations = new DisposableStack()
-    const team = { progress: false, subagents: false }
+    const team = { progress: false, subagents: false, saved }
     const jobs = ctx.get('processes')?.session
     let observeJobs = false
     let observeProgress = false
@@ -448,9 +453,13 @@ export function acp({
             if (transfer && method !== 'session/fork') return invalid()
             if ((method === 'session/fork' || !sessions.has(sessionId)) && sessions.size >= 128)
               return rpcError(id, -32602, 'Close an existing session first')
+            const worker =
+              !transfer && method !== 'session/new' ? saved?.worker(sessionId) : undefined
             let metadata
             if (method === 'session/new') saved?.create(sessionId)
             else if (!saved || (!transfer && !saved.has(sessionId))) return missing(sessionId)
+            else if (worker && (!ctx.tools.has('delegate') || method === 'session/fork'))
+              return rpcError(id, -32600, 'Worker sessions require --team and cannot be forked')
             else if (active && (method === 'session/load' || active.sessionId === sessionId))
               return rpcError(id, -32600, 'Prompt or load in progress')
             else if (method === 'session/fork') {
@@ -485,7 +494,25 @@ export function acp({
                 active = undefined
               }
             }
-            const settings = attach(sessionId)
+            const settings = attach(sessionId, worker)
+            if (team.subagents && saved && !worker && ctx.tools.has('delegate'))
+              send({
+                jsonrpc: '2.0',
+                method: 'session/update',
+                params: {
+                  sessionId,
+                  update: {
+                    sessionUpdate: 'available_commands_update',
+                    availableCommands: [
+                      {
+                        name: 'worker',
+                        description: '列出本会话子代理，或按编号独立续聊',
+                        input: { hint: '编号 问题' },
+                      },
+                    ],
+                  },
+                },
+              })
             return reply(
               method === 'session/new'
                 ? { sessionId, ...settings }
@@ -506,6 +533,7 @@ export function acp({
           if (!parsed.success) return invalid()
           const { sessionId } = parsed.data
           if (active?.sessionId === sessionId) active.cancel()
+          else if (method === 'session/cancel') active?.cancelChild(sessionId)
           if (method === 'session/close' && sessions.delete(sessionId)) await jobs?.stop(sessionId)
           return reply({})
         }
@@ -542,8 +570,10 @@ export function acp({
           task = task.trimStart()
         const resume = /^\/resume-task(?:\s|$)/.test(task)
         if (
-          resume ||
-          (plain && /^(?:请?继续(?:上次的?任务)?吧?|continue|resume)[。.!！]?$/i.test(task.trim()))
+          !current.worker &&
+          (resume ||
+            (plain &&
+              /^(?:请?继续(?:上次的?任务)?吧?|continue|resume)[。.!！]?$/i.test(task.trim())))
         ) {
           const prior = draft(sessionId)
           if (prior === null)
@@ -568,7 +598,7 @@ export function acp({
           workspace,
           current.grants,
           current.model?.activate,
-          team,
+          { ...team, worker: current.worker },
           observeProgress,
           allowSteer ? parsed.data._meta?.['aicode/turnId'] : undefined,
         )
