@@ -111,7 +111,8 @@ const checkpointNote = z.strictObject({ note: z.string().trim().min(1).max(2000)
 const checkpointSpec = {
   name: 'checkpoint',
   directOnly: true,
-  description: 'Replace tool history with a progress summary. Call alone.',
+  description:
+    'Near context limit only: discard prior sources and tool results, retaining a summary. Call alone.',
   access: 'read' as const,
   run: ({ note }: { note: string }) => note,
 }

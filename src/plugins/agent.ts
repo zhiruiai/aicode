@@ -279,7 +279,7 @@ async function loop(
   let repeats = 0
   let emptyAt = 0
   const splitHint =
-    '\n[Harness: An earlier response hit the output limit. Its calls did not run. Keep the original scope. Skip preambles. If editing, make one small complete change at a time.]'
+    '\n[Harness: Incomplete response. No calls from it ran. Keep the original scope. Skip preambles. Send smaller, complete JSON tool calls.]'
   let recovery:
     { before?: number; split?: boolean; error: IncompleteResponse; step: number } | undefined
   function correction() {
@@ -431,13 +431,16 @@ async function loop(
       if (!(error instanceof IncompleteResponse)) throw error
       const length = error.reason === 'length' || error.reason === 'max_tokens'
       const capped = length && error.usage && error.usage.output >= maxTokens
+      // A gateway can stop a tool batch below our cap or omit the usage trailer.
+      const truncatedCall =
+        error.endedInTool && (length || error.reason === 'invalid_tool_arguments')
       if (capped && maxTokens < cap) throw new TokenBudgetError('limited model output', meter)
       if (recovery || finalAnswerOnly || (blocked && end - meter.steps < 2)) throw error
       // A preamble can precede a truncated tool batch. Never retry a visible
       // answer or a dropped stream, or execute any part of the aborted batch.
-      if (streamed && !(capped && error.endedInTool)) throw error
+      if (streamed && !truncatedCall) throw error
       const interrupted = error.reason === 'interrupted' && task.retry?.enabled !== false
-      if (interrupted || capped) {
+      if (interrupted || capped || truncatedCall) {
         // Only the uncommitted model step may be retried. Neither a disconnect
         // nor a full completion budget warrants deleting confirmed tool history.
         if (end - meter.steps < 2 || meter.remaining < tokens + maxTokens) throw error
@@ -491,10 +494,10 @@ async function loop(
       ctx.emit('agent/calls', signal, reply)
       emit({ type: 'tools', names: reply.calls.map((c) => c.name) })
       const results = await ctx.tools.batch(reply.calls, signal, meter)
-      // Only a confirmed write earns another split. Reads and denials cannot
+      // Only a confirmed write renews recovery. Reads and denials cannot
       // keep a failed generation alive, and the run meter never resets.
       const wrote = results.some((r) => r.ok && r.access === 'write')
-      if (wrote && recovery?.split) recovery = undefined
+      if (wrote) recovery = undefined
       changed ||= wrote || results.some((r) => r.access === 'exec')
       if (results.every((r) => r.ok && r.access === 'read')) {
         const value = hash('sha256', JSON.stringify(results.map((r) => r.content)))

@@ -151,13 +151,14 @@ async function readReply(
   if (!finished && (result.calls.length || isStream(response)))
     throw new Error('Missing finish reason')
   // OpenAI may send usage after the terminal choice, including a length stop.
-  // Some gateways label a cut-off JSON batch as tool_calls at the exact cap.
-  if (
-    finished === 'tool_calls' &&
-    result.usage?.output === maxTokens &&
-    result.calls.some((call) => !toolArgs(call))
-  )
-    finished = 'length'
+  // Even a tool_calls stop can end mid-argument. Reject the whole batch before
+  // another call in it can mutate the workspace. Only report a known cap.
+  if (finished === 'tool_calls' && result.calls.some((call) => !toolArgs(call)))
+    throw new IncompleteResponse(
+      result.usage?.output === maxTokens ? 'length' : 'invalid_tool_arguments',
+      result.usage,
+      endedInTool,
+    )
   if (finished && finished !== 'stop' && finished !== 'tool_calls') {
     const known = [
       'length',

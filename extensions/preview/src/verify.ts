@@ -643,11 +643,12 @@ function pageError(error: Error, sources: Map<string, string>, record: (issue: s
   return message
 }
 
-function parseStep(raw: string) {
+function parseStep(raw: string, cli = false) {
   const match =
-    /^([\p{L}\p{N}_:.-]{1,80}(?:@[1-9]\d?,[1-9]\d?)?|\+[1-9]\d{0,6})(?:=([\p{L}\p{N}_:.-]{1,80})(?:=([^\p{Cc}\p{Zl}\p{Zp}]{1,160}))?)?$/u.exec(
+    /^([\p{L}\p{N}_:.-]{1,80}(?:@[1-9]\d?,[1-9]\d?)?|\+[1-9]\d{0,6}|@reload(?==))(?:=([\p{L}\p{N}_:.-]{1,80})(?:=([^\p{Cc}\p{Zl}\p{Zp}]{1,160}))?)?$/u.exec(
       raw,
     )
+  if (!cli && match?.[1] === '@reload') throw Error('Reload requires a trusted CLI preview')
   if (!match || (raw.startsWith('+') && Number(match[1]) > 3600000) || match[3]?.trim() === '')
     throw Error('Expected (buttonId|id@x,y|+ms)[=outputId[=expected text]]')
   return { action: match[1]!, output: match[2], expected: match[3]?.trim() }
@@ -668,12 +669,14 @@ function observeText({ output, expected }: Step) {
       return el.innerText.trim()
     return
   }
-  if (expected !== undefined) return () => read() === expected
-  const before = read()
+  const before = expected ?? read()
   if (before === undefined) throw Error('Output unavailable')
-  return () => {
-    const after = read()
-    return after !== undefined && after !== before
+  return {
+    before,
+    matches() {
+      const after = read()
+      return expected !== undefined ? after === expected : after !== undefined && after !== before
+    },
   }
 }
 
@@ -756,23 +759,33 @@ async function interact(
   session: CDPSession,
   step: Step,
   touch: boolean,
+  reload: () => Promise<void>,
   early = false,
 ) {
   const { action, output, expected } = step
-  const check =
-    output &&
-    (await page.evaluateHandle(observeText, step).catch(() => {
+  const observe = (input: Step) =>
+    page.evaluateHandle(observeText, input).catch(() => {
       throw new StepError('Expected a unique visible output')
-    }))
+    })
+  let check = output && (await observe(step))
   try {
-    if (action.startsWith('+')) await advance(session, Number(action))
+    if (action === '@reload' && check) {
+      // A handle belongs to its document. Carry only the assertion across the reload.
+      const target = expected ?? (await check.evaluate((state) => state.before))
+      await reload()
+      check = await observe({ ...step, expected: target })
+    } else if (action.startsWith('+')) await advance(session, Number(action))
     else await press(page, action, touch, early)
     if (check) {
       await page
-        .waitForFunction((matches) => matches(), check, { timeout: early ? 250 : 2000 })
+        .waitForFunction((state) => state.matches(), check, { timeout: early ? 250 : 2000 })
         .catch(() => {
           const issue =
-            expected === undefined ? 'No visible text change' : 'Expected text not observed'
+            action === '@reload'
+              ? 'Expected text not restored after reload'
+              : expected === undefined
+                ? 'No visible text change'
+                : 'Expected text not observed'
           throw new StepError(issue + (early ? ' after 250ms (provisional)' : ' within 2s'))
         })
     }
@@ -895,10 +908,11 @@ async function checkRanges(page: Page, undoId: string, fail: (issue: string) => 
   const undo = page.locator(`button[id="${undoId}"]`)
   const ranges = page.locator('input[type=range]:visible:enabled')
   const count = Math.min(4, await ranges.count())
-  const missingUndo = (await undo.count()) !== 1 || !(await undo.isVisible())
+  const unique = (await undo.count()) === 1
+  const visible = unique && (await undo.isVisible())
   if (!count) fail('Keyboard undo needs a visible, enabled slider')
-  if (missingUndo) fail('Keyboard undo needs one visible undo button')
-  if (!count || missingUndo) return 0
+  if (!visible) fail('Keyboard undo needs one visible undo button')
+  if (!count || !unique) return 0
   const options = { timeout: 1000 }
   for (let i = 0; i < count; i++) {
     const slider = ranges.nth(i)
@@ -921,6 +935,8 @@ async function checkRanges(page: Page, undoId: string, fail: (issue: string) => 
           fail(label + 'input.value changed but undo is disabled')
           break
         }
+        // Even a hidden button exposes whether input recorded history. Never activate it.
+        if (!visible) break
         await undo.press('Enter', options)
         if ((await slider.inputValue(options)) !== original) {
           fail(label + 'undo was enabled and pressed but input.value was not restored')
@@ -959,11 +975,11 @@ async function check(
   const errors = new Set<string>()
   const findings = new Set<string>()
   let geometry = ''
-  let defect: string | undefined
+  const defects = new Set<string>()
   function record(issue: string, required = true) {
     if (phase === 'After tap · ') issue = phase + issue
-    if (required) defect ??= issue
-    if (findings.size < 6) findings.add(issue)
+    const target = required ? defects : findings
+    if (target.size < 6) target.add(issue)
   }
   const colors = new Set<string>()
   const advice = new Set<string>()
@@ -1071,15 +1087,22 @@ async function check(
       record(`Script error at line ${e.lineNumber + 1}, column ${e.columnNumber + 1}`)
     })
     await session.send('Runtime.enable')
+    let expectingDocument = true
     if (clicks.length || sample) {
       // Unlike URL comparisons this catches reloads and permits same-document hash changes.
       await session.send('Page.enable')
-      let initial = true
       session.on('Page.frameNavigated', ({ frame }) => {
         if (frame.parentId) return
-        if (!initial || frame.url !== url) report('Main document changed during preview')
-        initial = false
+        if (!expectingDocument || frame.url !== url) report('Main document changed during preview')
+        expectingDocument = false
       })
+    }
+    async function reload() {
+      if (sample || errors.size || page.url().split('#')[0] !== url)
+        throw new StepError('Cannot reload outside the trusted entry page')
+      expectingDocument = true
+      await page.reload({ timeout: 8000 })
+      if (expectingDocument || errors.size) throw new StepError('Reload failed')
     }
     await page.goto(url, { timeout: 8000 })
     const tap = sample?.interact && width === 320
@@ -1099,14 +1122,14 @@ async function check(
         if (errors.size) break
         const current = clicks[step - 1]!
         const { action, output } = current
-        phase = `Step ${step} ${action.startsWith('+') ? '' : '#'}${action}${output ? '=' + output : ''} · `
+        phase = `Step ${step} ${/^[+@]/.test(action) ? '' : '#'}${action}${output ? '=' + output : ''} · `
         try {
           const change =
             width === 1280 && sample?.desktopChange?.step === step
               ? sample.desktopChange
               : undefined
           const before = change && (await region(page, change.id))
-          await interact(page, session, current, width === 320, sample?.preflight)
+          await interact(page, session, current, width === 320, reload, sample?.preflight)
           if (change && before) {
             const n = await changedRegions(page, change, [before, await region(page, change.id)])
             if (n < 0) throw new Error('Desktop region resized during comparison')
@@ -1254,21 +1277,24 @@ async function check(
       }
     }
     const undo = width === 1280 && sample?.rangeUndo
-    if (undo && errors.size)
+    if (undo && errors.size && !sample?.preflight)
       geometry +=
         ' · Not run: slider ↑/↓ or Home/End → ' +
         undo +
         ' → original input.value. Check both history capture and control values on redraw.'
     else if (undo) {
       try {
+        // A pre-edit layout failure must not mask independent keyboard defects.
+        let failed = false
         const checked = await checkRanges(page, undo, (issue) => {
+          failed = true
           report(issue)
           record(issue)
         })
-        if (!errors.size) geometry += ' · keyboard undo on ' + checked + ' sliders'
+        if (!failed) geometry += ' · keyboard undo on ' + checked + ' sliders'
         else if (checked)
           geometry +=
-            ' · Capture prior state on first input regardless of key or pointer. Sync each input.value from restored state on redraw.'
+            ' · Capture state before the first input mutates it, once per key or drag. On undo/redo redraw the view AND set each input.value from restored state.'
       } catch {
         report('Slider check incomplete')
         record('Slider check incomplete', false)
@@ -1289,7 +1315,7 @@ async function check(
     'px · ' +
     (errors.size
       ? sample
-        ? [...findings].join(', ') || 'Browser check failed'
+        ? [...defects, ...findings].slice(0, 6).join(', ') || 'Browser check failed'
         : [...errors].join('\n').slice(0, 1200)
       : ok)
   return {
@@ -1301,7 +1327,7 @@ async function check(
     width,
     images,
     failed: !!errors.size,
-    defect,
+    defect: !!defects.size,
     tapped: !!phase && !clicks.length,
   }
 }
@@ -1314,9 +1340,9 @@ async function main([entry, channel = 'chrome', option, ...steps]: string[]) {
     steps.length > 4
   )
     throw Error(
-      'Usage: node verify.ts index.html [chrome|msedge [--click (buttonId|id@x,y|+ms)[=outputId[=expected text]] ...]]',
+      'Usage: node verify.ts index.html [chrome|msedge [--click (buttonId|id@x,y|+ms)[=outputId[=expected text]] | @reload=outputId[=expected text] ...]]',
     )
-  const clicks = steps.map(parseStep)
+  const clicks = steps.map((raw) => parseStep(raw, true))
   const page = await inspectPage(process.cwd(), entry, AbortSignal.timeout(2000))
   if (page?.missing.length) {
     console.log('Missing local files · ' + page.missing.join(', ') + ' · browser not started')
@@ -1407,7 +1433,7 @@ export function browserReview(
 ): Plugin {
   const steps = typeof interact === 'object' ? interact : []
   if (steps.length > 4) throw Error('Expected up to four preview steps')
-  const clicks = steps.map(parseStep)
+  const clicks = steps.map((raw) => parseStep(raw))
   const actions = clicks.map((step) => step.action).join(' → ')
   const deliver = requireRepair && !screenshots && clicks.some((step) => step.output)
   if (rangeUndo !== undefined && !/^[\p{L}\p{N}_:.-]{1,80}$/u.test(rangeUndo))
@@ -1567,17 +1593,21 @@ export function browserReview(
             },
             signal,
           )
-          const states = reports.map(
-            (r) => r.reportText + (r.tapped ? ' (initial and after first enabled button tap)' : ''),
-          )
+          const states = reports
+            .map(
+              (r) =>
+                r.reportText + (r.tapped ? ' (initial and after first enabled button tap)' : ''),
+            )
+            .join(' · ')
           const frames = reports.flatMap((r) => r.images)
           const failed = reports.some((r) => r.failed)
           // Only confirmed defects use the agent's existing bounded repair loop.
-          const defect = requireRepair && reports.find((r) => r.defect)?.defect
-          if (defect && !before) failures.set(signal, defect)
+          const defect = requireRepair && reports.some((r) => r.defect)
+          // Keep the full bounded report for repair, even if the tool receipt is evicted.
+          if (defect && !before) failures.set(signal, states)
           else if (!failed) failures.delete(signal)
           const note = [
-            'Offline browser · ' + states.join(' · '),
+            'Offline browser · ' + states,
             actions && (!failed ? 'Actions: ' + actions : before && 'Planned actions: ' + actions),
             frames.length && 'Captured views: ' + frames.map((f) => f.state).join(', '),
             !defect && previewNotes(diagnostics),
@@ -1622,7 +1652,7 @@ export function browserReview(
 }
 
 if (import.meta.main)
-  main(process.argv.slice(2)).catch((error) => {
+  await main(process.argv.slice(2)).catch((error) => {
     console.error(error.message)
     process.exitCode = 2
   })

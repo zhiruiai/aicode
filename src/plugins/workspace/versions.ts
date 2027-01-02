@@ -332,7 +332,7 @@ export function visibleVersions(ctx: Context, root: string) {
         (cap) =>
           content.length <= cap ? content : clip('Matches only:\n' + paths.join('\n'), cap),
         (result) => {
-          confirmGroup(result, results, paths)
+          confirmGroup(result, results, paths, proofs)
           groups.set(result, { proofs, content })
         },
       )

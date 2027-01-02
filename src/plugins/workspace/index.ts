@@ -45,6 +45,15 @@ const checkedEdit = edit.safeExtend({
 // approvals, version checks and the batch verifier all stay on the usual path.
 const editors = new WeakMap<object, typeof edit | typeof checkedEdit>()
 export function batchEdits(): Plugin {
+  // Refinements are invisible in JSON Schema. Advertise the two complete forms
+  // while the parser still accepts older exact replacements and per-file checks.
+  const { version, edits, new: text } = edit.shape
+  const advertised = editList(
+    z.union([
+      z.strictObject({ path, whole: z.literal(true), new: text.unwrap(), version }),
+      z.strictObject({ path, edits: edits.unwrap(), version }),
+    ]),
+  )
   const batch = z.strictObject({ files: editList(edit) })
   const checkedBatch = batch.extend({
     probe: probe.describe(
@@ -67,8 +76,8 @@ export function batchEdits(): Plugin {
         const spec = {
           name: editor.name,
           description:
-            'Submit related files together as a JSON array. Each saves independently. Use {path,whole:true,new} for short complete files or unique, non-overlapping edits:[{old,new}].',
-          parameters: toolParameters(input),
+            'Submit related files together. Each saves independently. Use whole:true only for complete visible files. Match unique, non-overlapping original text.',
+          parameters: toolParameters(input.extend({ files: advertised })),
         }
         return {
           tools: tools.map((t) => (t === editor ? spec : t)),

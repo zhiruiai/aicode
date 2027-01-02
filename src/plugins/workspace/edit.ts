@@ -10,7 +10,7 @@ const hunk = z.strictObject({
 
 // Like Pi's prepareEditArguments, unwrap a serialized list or a singleton
 // before validation. Never guess missing fields or relax the item schema.
-export function editList<T extends z.ZodObject>(item: T) {
+export function editList<T extends z.ZodType>(item: T) {
   return z.preprocess((value, ctx) => {
     if (typeof value === 'string') {
       try {

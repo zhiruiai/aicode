@@ -71,7 +71,7 @@ export function confirmExcerpt(result: Outcome, file: string, version: string, s
   const output = result.content
   excerpts.set(result, { file, version, start, output, lines: () => output.split('\n') })
 }
-type Source = { content: string; paths: string[] }
+type Source = { content: string; paths: string[]; files?: Read[] }
 const groups = new WeakMap<Outcome, Source>()
 const sources = new WeakMap<Message, Source>()
 
@@ -84,14 +84,23 @@ export function confirmedRead(result: Outcome) {
   )
 }
 
-export function confirmGroup(result: Outcome, results: Outcome[], paths: string[]) {
+export function confirmGroup(
+  result: Outcome,
+  results: Outcome[],
+  paths: string[],
+  published: readonly { file: string }[] = [],
+) {
   if (
     !paths.length ||
     results.length !== paths.length ||
     results.some((r) => !r.ok || r.transformed || confirmed.get(r)?.output !== r.content)
   )
     return
-  groups.set(result, { content: result.content, paths })
+  // Only whole files actually included in this receipt may replace older rows.
+  const files = results
+    .map((r) => confirmed.get(r)!)
+    .filter((r) => published.some((p) => p.file === r.file))
+  groups.set(result, { content: result.content, paths, files })
 }
 
 export function confirmVersion(
@@ -118,38 +127,36 @@ export function retainedReads(results: readonly Outcome[], messages: readonly Me
     const read = confirmed.get(result) ?? excerpts.get(result)
     const message = messages[index + 1]
     if (!result.ok || message?.role !== 'tool' || message.content !== result.content) continue
-    if (!read) {
-      const group = groups.get(result)
-      if (group?.content === message.content) sources.set(message, group)
-      continue
-    }
-    const edit = read.edit
-    // Edit receipts may have TS diagnostics appended. Keep all of them.
+    const group = groups.get(result)
+    const edit = read?.edit
     const output = message.content
-    if (output !== read.output && !(edit && output.startsWith(read.output + '\n'))) continue
     const assistant = messages[0]!
-    if (!edit && assistant.role === 'assistant') {
+    if (group) {
+      if (result.transformed || group.content !== output) continue
+      sources.set(message, group)
+    } else if (
+      !read ||
+      (output !== read.output && !(edit && output.startsWith(read.output + '\n')))
+    )
+      continue
+    else if (!edit && assistant.role === 'assistant') {
       const call = assistant.calls[index]
       const path = call?.name === 'read' && toolArgs(call)?.path
       if (typeof path === 'string') sources.set(message, { content: output, paths: [path] })
     }
-    reads.push({
-      ...read,
-      output,
-      message,
-      intact: (view) => {
-        if (!view) return !edit || edit(messages, index)
-        const start = view.indexOf(assistant)
-        if (start < 0) return false
-        const receipt = view[start + index + 1]
-        return (
-          receipt?.role === 'tool' &&
-          receipt.id === message.id &&
-          (!edit || edit(view.slice(start, start + index + 2), index)) &&
-          (receipt.content === output || receipt.content.startsWith(output + '\n'))
-        )
-      },
-    })
+    const intact: Retained['intact'] = (view) => {
+      if (!view) return !edit || edit(messages, index)
+      const start = view.indexOf(assistant)
+      if (start < 0) return false
+      const receipt = view[start + index + 1]
+      return (
+        receipt?.role === 'tool' &&
+        receipt.id === message.id &&
+        (!edit || edit(view.slice(start, start + index + 2), index)) &&
+        (receipt.content === output || receipt.content.startsWith(output + '\n'))
+      )
+    }
+    for (const file of group?.files ?? [read!]) reads.push({ ...file, output, message, intact })
   }
   return reads
 }
@@ -261,6 +268,8 @@ export function olderReads(blocks: readonly Block[]) {
     }
     if (!block.reads?.length) continue
     for (const previous of block.reads) {
+      // A grouped search owns several files. Never replace it with one member.
+      if ((sources.get(previous.message)?.paths.length ?? 0) > 1) continue
       const current = latest.get(previous.file)
       if (previous.start) pages.push(previous)
       else if (current && !previous.edit && previous.output.length >= minSharedOutput)
@@ -288,15 +297,19 @@ export function olderReads(blocks: readonly Block[]) {
       !current.intact()
     )
       continue
-    const old = previous.lines()
+    const old = sources.get(previous.message)?.files
+      ? previous.output.split('\n')
+      : previous.lines()
     const lines = current.lines()
     const offset = (previous.start ?? 1) - 1
     const tail = previous.start ? undefined : shiftedTail(old, lines)
     const kept = old.filter(
       (line, n) => !n || ((!tail || n < tail.start) && line !== lines[n + offset]),
     )
-    const target = current.edit ? 'edit.new ' : ''
-    const label = `[Omitted lines match ${target}${current.version} by line number${tail?.range ?? ''}]`
+    const target = sources.get(current.message)?.files
+      ? 'search result'
+      : (current.edit ? 'edit.new ' : '') + current.version
+    const label = `[Omitted lines match ${target} by line number${tail?.range ?? ''}]`
     kept.splice(1, 0, label)
     const text = kept.join('\n')
     // Replacing whole lines with one ASCII label saves at least as many JSON bytes.
