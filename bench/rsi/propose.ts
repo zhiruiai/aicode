@@ -43,17 +43,22 @@ export async function propose(
     maxOutput: 4096,
   })
   try {
+    const budget = target.maxRequests ?? limit
     const request = [
       'Improve the current harness. Return only one JSON object with focus, progress, omit, prompt and program. Change the behavior implicated by the last rejection.',
       'Write 1-3 ordered rules. First match per tool turn wins. A rule has a when array of 1-4 AND conditions [counter,operator,integer 0..1000], operators = >= <=. Put actions alongside when.',
       ...(schema ? [] : ['Rule syntax: {"when":[["editErrors",">=",1]],"prefer":"read"}']),
       'Counters: step, left (requests), focused (all named files attached on step 1, else 0), files (TS/JS files edited), editErrors (last batch), errors (active compiler errors), probes, isolated, verified (explicit probes, no workspace loaded, passed workspace assertions respectively, since last edit).',
-      'Actions: prefer moves edit, code (map, impact, rename preview, probe), read or search (literal across files) to the front. deferProbe:true pauses probes for one turn only after a full batch of reusable workspace assertions, retaining navigation, the last tool turn and automatic checks. hint is optional one-line advice <=200 characters. Include at least one tool action.',
-      'focus preloads named files. progress reports repeated experiments. omit can hide write (create only), list or search. Only existing files may be edited. prompt is optional advice up to 480 characters, use "" if unnecessary. No solutions, names, paths or code.',
-      `Three attempts per task, ${target.maxRequests ?? limit} requests each. ! means tool error. rules maps steps to zero-based rule indices. firstEdit and finalCode grade the first changed batch and final files. repeatedProbes counts extra explicit probes without intervening edits.`,
+      'Actions: prefer moves edit, code (map, impact, rename preview, probe), read or search (literal across files) to the front. hint is optional one-line advice <=200 characters. Include at least one tool action.',
+      budget >= 5
+        ? 'deferProbe:true pauses probes for one turn after a full batch of reusable workspace assertions, with >2 requests remaining and no errors.'
+        : 'Use prefer, not deferProbe, at this budget.',
+      'focus preloads named files. progress reports repeated experiments. Copy omit unchanged. Only existing files may be edited. prompt is optional advice up to 480 characters, use "" if unnecessary. No solutions, names, paths or code.',
+      `${training.runs[0]!.length} attempt(s) per task, ${budget} requests each. ! means tool error. rules maps steps to zero-based rule indices. firstEdit and finalCode grade the first changed batch and final files. repeatedProbes counts extra explicit probes without intervening edits.`,
+      'firstMutationOk includes rejected proposals. earlyRule requires a tool change by the first attempted edit. When context suffices, combine related files in edit.files. Use search with read:true to inspect matches. Preserve necessary discovery.',
       'standalone counts probe-only requests after edits. confirmed counts fresh reusable workspace checks since the last edit. Fold positive consumer assertions with independent expected types into the last related edit via edit.probe. Keep necessary negative checks.',
       'finalReply measures the last answered request. textChars counts visible text. Output tokens may include reasoning. Keep reports concise without skipping checks or requested details.',
-      'Preserve delivery, final code passes, checks and target metrics per task. On at least two tasks trigger a tool change on an improved attempt: raise delivery or first-edit passes, reduce repeated probes or replace standalone checks with confirmed checks in fewer requests. Reduce tokens and time per pass including failures. Avoid rejected candidates.',
+      'Preserve delivery, final code passes, checks and target metrics per task. On at least two tasks trigger a tool change on an improved attempt: raise delivery or clean first edits, reach a correct edit in fewer requests with fewer total requests, reduce rereads or repeated probes or replace standalone checks with confirmed checks in fewer requests. Reduce tokens and time per pass including failures. Avoid rejected candidates.',
       JSON.stringify({ policy, training: training.runs, decisions }),
     ].join('\n')
     const result = await app.agent

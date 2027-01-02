@@ -232,7 +232,7 @@ try {
 | 命令 | 结果及适用范围 |
 | --- | --- |
 | `npm.cmd run check` | 完整类型检查、ESLint、Prettier、Node 测试和构建。CI 配置覆盖 Windows、Ubuntu 与 macOS |
-| `npm.cmd run rsi` | 显示[递归自我改进实验](docs/rsi.md)的题组指纹和预算。用 `--local MODEL` 运行本机模型或 `--live` 访问网关。训练器只在实验内继承策略，冻结后与 Pi 对照 |
+| `npm.cmd run rsi` | 显示[递归自我改进实验](docs/rsi.md)的题组指纹和预算。用 `--local MODEL` 运行本机模型或 `--live` 访问网关。`--lineage DIR` 让下次实验自动继承通过独立复核的策略 |
 | `npm.cmd run bench` | 模拟 16 次延迟读取，预热后比较五轮中位数。比较 17 次完整历史与有限窗口的累计输入，测量释放聚焦快照的输入开销。对同一个六文件工程实测批量编辑和语义重命名，逐字节核对最终文件 |
 | `npm.cmd run release` | 离线检查、基准、临时消费者安装和 SDK 验收。输出标准包、离线包及各自的 SHA-256，不上传 |
 | `npm run eval` | 使用配置的真实模型，在独立临时目录中修复递归类型并完成跨文件 API 修改。开启增量诊断，每题最多 12 次 HTTP 请求，重试计入上限，可能产生费用。用隐藏类型断言和虚拟文件系统判分，关闭命令执行 |

@@ -1,10 +1,11 @@
-import { rsi, type Plugin, type RsiRevision } from '../../src/index.ts'
+import { batchEdits, rsi, type Plugin, type RsiRevision } from '../../src/index.ts'
 import { verifiedProbe } from '../../src/plugins/code/examples.ts'
 import { codeOperation } from '../../src/plugins/code/tools.ts'
 import { toolArgs } from '../../src/shared.ts'
 import type { Target } from '../compare/broker.ts'
 import { trial } from '../compare/trial.ts'
 import type { Task } from '../eval/cases.ts'
+import { taskFingerprint } from './split.ts'
 
 export async function attempt(
   task: Task,
@@ -16,6 +17,7 @@ export async function attempt(
   const steps: string[][] = []
   let isolated = 0
   let confirmed = 0
+  let earlyRule: boolean | undefined
   const trace: Plugin = {
     name: 'trajectory',
     inject: ['tools'],
@@ -33,6 +35,8 @@ export async function attempt(
         if (call.name === 'code' && result.ok && result.content === verifiedProbe) confirmed++
       })
       ctx.on('agent/batch', (_, _step, calls, results) => {
+        if (calls.some((c) => ['edit', 'write', 'rename'].includes(c.name)))
+          earlyRule ??= Object.keys(rules).length > 0
         steps.push(
           calls.map((call, i) => {
             const name = ctx.tools.has(call.name) ? call.name : 'other'
@@ -46,7 +50,10 @@ export async function attempt(
   }
 
   const row = policy
-    ? await trial('focus', task, target, send, [rsi(policy), trace], { pluginFocus: true })
+    ? await trial('focus', task, target, send, [batchEdits(), rsi(policy), trace], {
+        pluginFocus: !policy.focus,
+        sharedFocus: policy.focus,
+      })
     : await trial('pi', task, target, send, undefined, { observePiFirstEdit: true })
   const {
     status,
@@ -63,8 +70,9 @@ export async function attempt(
     output,
     ms,
   } = row
-  // Only this projection can reach the proposer. Exclude task IDs, arguments, grader details and sources.
+  // The trainer strips the matching key before proposing. Never include arguments or sources.
   const sample = {
+    taskHash: taskFingerprint(task),
     status,
     finalCode: row.finalCode,
     unmetered: row.unmetered,
@@ -80,6 +88,7 @@ export async function attempt(
     changed,
     ...(policy && {
       steps,
+      earlyRule: earlyRule ?? false,
       rules,
       isolated,
       confirmed,

@@ -14,6 +14,11 @@ export interface RsiSample {
   status: string
   finalCode?: string | null
   firstEdit?: string | null
+  firstMutationOk?: boolean | null
+  firstEditRequest?: number | null
+  earlyRule?: boolean
+  rereads?: number
+  taskHash?: string
   repeatedProbes?: number
   confirmed?: number
   standalone?: number
@@ -29,9 +34,19 @@ export interface RsiSample {
 function consistentEvidence(samples: RsiSample[]) {
   const code = samples.some((s) => s.finalCode !== undefined)
   const probes = samples.some((s) => s.standalone !== undefined || s.confirmed !== undefined)
+  const edits = samples.some((s) => s.firstMutationOk !== undefined || s.earlyRule !== undefined)
+  const reads = samples.some((s) => s.rereads !== undefined)
   return samples.every(
     (s) =>
       (!code || s.finalCode != null) &&
+      (!reads || (Number.isSafeInteger(s.rereads) && s.rereads! >= 0)) &&
+      (!edits ||
+        (typeof s.earlyRule === 'boolean' &&
+          (s.firstMutationOk === null || typeof s.firstMutationOk === 'boolean') &&
+          (s.firstEditRequest === null ||
+            (Number.isSafeInteger(s.firstEditRequest) &&
+              s.firstEditRequest! > 0 &&
+              s.firstEditRequest! <= s.requests)))) &&
       (!probes ||
         [s.confirmed, s.standalone].every(
           (n) => n !== undefined && Number.isSafeInteger(n) && n >= 0,
@@ -46,13 +61,15 @@ function objectives(samples: RsiSample[]) {
     ? samples.filter((r) => r.finalCode === 'passed').length
     : null
   // Pi and older SDK callers may not supply probe evidence.
-  const count = (key: 'repeatedProbes' | 'confirmed' | 'standalone') =>
+  const count = (key: 'repeatedProbes' | 'confirmed' | 'standalone' | 'rereads') =>
     samples.every((r) => r[key] !== undefined) ? samples.reduce((n, r) => n + r[key]!, 0) : null
   const confirmed = count('confirmed')
   const checked = confirmed === null ? null : samples.filter((r) => r.confirmed).length
   return {
     requests,
     first,
+    clean: samples.filter(cleanEdit).length,
+    rereads: count('rereads'),
     code,
     repeats: count('repeatedProbes'),
     confirmed,
@@ -91,10 +108,17 @@ function canFold(sample: RsiSample) {
   return !!sample.standalone && sample.requests > 2
 }
 
+function cleanEdit(sample: RsiSample) {
+  return sample.firstEdit === 'passed' && sample.firstMutationOk === true
+}
+
 function canImprove(sample: RsiSample) {
   return (
     sample.status !== 'passed' ||
     sample.firstEdit !== 'passed' ||
+    sample.firstMutationOk === false ||
+    !!sample.rereads ||
+    (sample.firstEditRequest ?? 0) > 1 ||
     !!sample.repeatedProbes ||
     canFold(sample)
   )
@@ -110,7 +134,11 @@ function costIssue(before: Evaluation, after: Evaluation, remaining = 0) {
   if (after.tokens * before.passed > before.tokens * best) return 'more-tokens'
   if (after.ms * before.passed > before.ms * best) return 'slower'
   if (remaining) return
-  if (after.passed === before.passed && after.tokens === before.tokens && after.ms === before.ms)
+  if (
+    before.passed &&
+    after.tokens * before.passed === before.tokens * best &&
+    after.ms * before.passed === before.ms * best
+  )
     return 'no-gain'
   return undefined
 }
@@ -133,6 +161,7 @@ function assess(before: Evaluation, after: Evaluation, stage: 'train' | 'held-ou
   let gains = 0
   for (const [i, row] of after.runs.entries()) {
     const prior = before.runs[i]!
+    if (row.some((r) => r.taskHash !== prior[0]?.taskHash)) throw Error('Unmatched RSI tasks')
     const left = prior.length - row.length
     if (after.scores[i]! + left < before.scores[i]!) return 'regression'
     const a = objectives(prior)
@@ -140,6 +169,8 @@ function assess(before: Evaluation, after: Evaluation, stage: 'train' | 'held-ou
     if (a.repeats === null || b.repeats === null) return 'unmeasured'
     if (a.code !== null && b.code !== null && b.code + left < a.code) return 'code-regression'
     if (b.first + left < a.first) return 'first-edit-regression'
+    if (b.clean + left < a.clean) return 'proposal-regression'
+    if ((b.rereads ?? 0) > (a.rereads ?? 0)) return 'more-rereads'
     if (b.repeats > a.repeats) return 'more-repeated-probes'
     if (
       (b.checked ?? 0) + left < (a.checked ?? 0) ||
@@ -159,8 +190,20 @@ function assess(before: Evaluation, after: Evaluation, stage: 'train' | 'held-ou
       if (!active(current) || current.status !== 'passed' || !canImprove(old)) return false
       if (old.standalone && !current.standalone && !current.confirmed) return false
       if (after.scores[i]! > before.scores[i]! && old.status !== 'passed') return true
-      if (b.first > a.first && old.firstEdit !== 'passed' && current.firstEdit === 'passed')
-        return true
+      if (current.earlyRule === true && current.firstEdit === 'passed') {
+        if (b.first > a.first && old.firstEdit !== 'passed') return true
+        if (b.clean > a.clean && !cleanEdit(old) && cleanEdit(current)) return true
+        if (
+          cleanEdit(current) &&
+          current.firstEditRequest &&
+          old.firstEditRequest &&
+          current.firstEditRequest < old.firstEditRequest &&
+          current.requests < old.requests &&
+          b.requests < a.requests
+        )
+          return true
+      }
+      if (b.rereads! < a.rereads! && current.rereads! < old.rereads!) return true
       if (b.repeats! < a.repeats! && current.repeatedProbes! < old.repeatedProbes!) return true
       return (
         saved > 0 &&
@@ -204,16 +247,19 @@ interface Training {
     stop?: (runs: RsiSample[][]) => boolean,
   ): Promise<RsiSample[][]>
   propose(policy: RsiRevision, training: Evaluation, feedback: object[]): Promise<unknown>
+  /** Independently remeasure the original and frozen challenger, in that order. */
+  holdout?(initial: RsiRevision, candidate: RsiRevision): Promise<[RsiSample[][], RsiSample[][]]>
   log?(entry: object): void
 }
 const digest = (revision: unknown) => hash('sha256', JSON.stringify(revision))
 
-/** An opt-in trainer with no access to the holdout, application model or workspace. */
+/** The proposer sees only training records. The optional selection stage runs once after freezing. */
 export function rsiTrainer({
   initial,
   generations,
   measure,
   propose,
+  holdout,
   log = () => {},
 }: Training): Plugin {
   if (!Number.isInteger(generations) || generations < 1 || generations > 5)
@@ -225,10 +271,17 @@ export function rsiTrainer({
       runs.some(
         (row) =>
           (!partial && !row.length) ||
+          row.some((s) => s.taskHash !== row[0]?.taskHash) ||
           row.some(
             (s) =>
               s.unmetered !== 0 ||
               s.firstEdit === undefined ||
+              (holdout &&
+                (!s.taskHash ||
+                  !s.finalCode ||
+                  s.earlyRule === undefined ||
+                  s.confirmed === undefined ||
+                  s.rereads === undefined)) ||
               ![s.input, s.output, s.ms, s.requests, s.repeatedProbes].every(
                 (n) => n !== undefined && Number.isFinite(n) && n >= 0,
               ) ||
@@ -240,8 +293,11 @@ export function rsiTrainer({
     return evaluate(runs)
   }
   return provide('trainRsi', async () => {
-    let policy = rsiRevision.parse(initial)
+    const incumbent = rsiRevision.parse(initial)
+    let policy = incumbent
     let training = score(await measure(structuredClone(policy), 0))
+    const ids = new Set(training.runs.map((row) => row[0]!.taskHash))
+    if (holdout && ids.size !== training.runs.length) throw Error('Invalid RSI training split')
     const decisions: object[] = []
     const seen = new Set([digest(policy)])
     log({ stage: 'train', generation: 0, policy, training })
@@ -251,16 +307,22 @@ export function rsiTrainer({
         log({
           stage: 'stop',
           improvable: improvable.length,
-          reason: 'fewer than two tasks with room for delivery, first-edit or probe gains',
+          reason: 'fewer than two tasks with measurable room for improvement',
         })
         break
       }
       const proposed = await propose(
         structuredClone(policy),
-        structuredClone(training),
+        structuredClone({
+          ...training,
+          runs: training.runs.map((row) => row.map(({ taskHash: _, ...sample }) => sample)),
+        }),
         structuredClone(decisions),
       )
-      const candidate = proposalRevision.safeParse(proposed).data
+      const parsed = proposalRevision.safeParse(proposed).data
+      // Tool availability is a host decision. A task where creation is forbidden
+      // cannot tell us whether hiding write is safe in a general workspace.
+      const candidate = parsed && digest(parsed.omit) === digest(policy.omit) ? parsed : undefined
       let stopped: string | undefined
       let next: Evaluation | undefined
       let partialAttempts: number | undefined
@@ -277,7 +339,7 @@ export function rsiTrainer({
           return !!stopped
         })
         if (stopped) partialAttempts = runs.flat().length
-        else next = score(runs)
+        next = score(runs, !!stopped)
       }
       const verdict =
         stopped ?? (next ? decision(training, next, 'train') : candidate ? 'duplicate' : 'invalid')
@@ -291,6 +353,8 @@ export function rsiTrainer({
         actions: candidate?.program.map((r) => [r.when, r.prefer, !!r.deferProbe]),
         scores: next?.scores,
         first: next?.first,
+        clean: next?.clean,
+        rereads: next?.rereads,
         repeats: next?.repeats,
         code: next?.code,
         confirmed: next?.confirmed,
@@ -305,6 +369,26 @@ export function rsiTrainer({
       }
     }
 
-    return policy
+    if (!holdout || policy === incumbent) return policy
+    const [prior, frozen] = await holdout(structuredClone(incumbent), structuredClone(policy))
+    const before = score(prior)
+    const after = score(frozen)
+    for (const row of prior) {
+      const id = row[0]!.taskHash
+      if (!id || ids.has(id)) throw Error('Overlapping RSI holdout')
+      ids.add(id)
+    }
+    const verdict = decision(before, after, 'held-out')
+    const selected = verdict === 'review' ? policy : incumbent
+    log({
+      stage: 'selection',
+      verdict,
+      incumbent: digest(incumbent),
+      candidate: digest(policy),
+      selected: digest(selected),
+      before,
+      after,
+    })
+    return selected
   })
 }

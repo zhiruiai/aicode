@@ -37,12 +37,13 @@ export const holdout: Task[] = [...pilot, ...projects, ...contracts, ...pool].fi
 )
 
 const tasks = [...train, ...refactor, ...holdout]
-const inputs = tasks.map(({ prompt, files }) => {
+export function taskFingerprint({ prompt, files }: Task) {
   const sorted = Object.keys(files)
     .sort()
     .map((path) => [path, files[path]])
   return hash('sha256', JSON.stringify([prompt, sorted]))
-})
+}
+const inputs = tasks.map(taskFingerprint)
 if (pilot.length !== 6 || holdout.length !== 30) throw Error('Unexpected RSI split size')
 if (
   new Set(tasks.map((t) => t.name)).size !== tasks.length ||

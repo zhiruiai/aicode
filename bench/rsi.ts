@@ -1,5 +1,6 @@
 import { hash, randomUUID } from 'node:crypto'
-import { access, writeFile } from 'node:fs/promises'
+import { access, mkdir, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { parseArgs } from 'node:util'
 import { boot, rsiTrainer, rsiRevision, type RsiRevision } from '../src/index.ts'
 import { effort, wireProvider } from '../src/plugins/model/thinking.ts'
@@ -8,7 +9,8 @@ import type { Task } from './eval/cases.ts'
 import { limit, limitedFetch } from './eval/runner.ts'
 import { summarize } from './paired.ts'
 import { propose } from './rsi/propose.ts'
-import { decision, evaluate } from '../src/plugins/rsi/training.ts'
+import { evaluate, type Evaluation } from '../src/plugins/rsi/training.ts'
+import { optional, read } from '../src/plugins/workspace/settings.ts'
 import { attempt, type Sample } from './rsi/scoring.ts'
 import { holdout, refactor, train as types } from './rsi/split.ts'
 
@@ -19,6 +21,7 @@ const { values } = parseArgs({
     full: { type: 'boolean' },
     refactor: { type: 'boolean' },
     out: { type: 'string' },
+    lineage: { type: 'string' },
     generations: { type: 'string', default: '2' },
     requests: { type: 'string' },
     serial: { type: 'boolean' },
@@ -36,12 +39,26 @@ const test = values.full ? holdout : holdout.slice(0, 6)
 const rounds = values.full ? 3 : 1
 const jobs = values.local || values.serial ? 1 : 3
 const requestsPerAttempt = requestLimit.parse(Number(values.requests ?? limit))
-const initial = rsiRevision.parse({ focus: true, progress: false, prompt: '' })
+let initial = rsiRevision.parse({ focus: true, progress: false, prompt: '' })
 const attempts = repeats * (generations + 1) * train.length + 3 * rounds * test.length
 const cap = attempts * requestsPerAttempt + generations
 const digest = (data: unknown) => hash('sha256', JSON.stringify(data))
+// One immutable successor per parent. No mutable pointer or global configuration.
+const ancestors = new Set<string>()
+const successor = (dir: string) => join(dir, digest(initial) + '.json')
+if (values.lineage) {
+  for (;;) {
+    const text = await optional(() => read(successor(values.lineage!)))
+    if (text === undefined) break
+    ancestors.add(digest(initial))
+    initial = rsiRevision.parse(JSON.parse(text))
+    if (ancestors.has(digest(initial))) throw Error('Cyclic RSI lineage')
+  }
+}
 const log = (entry: object) => console.log(JSON.stringify(entry))
 const plan = {
+  initial: digest(initial),
+  parents: ancestors.size,
   split: digest([train, test]),
   training: values.refactor ? 'refactor' : 'types',
   train: train.length,
@@ -109,12 +126,7 @@ async function run(target: Target, budget: ReturnType<typeof limitedFetch>) {
               runs[j]![i]!.push(sample)
               if (stop?.(runs[j]!)) stopped = true
               if (generation === 'frozen' && j >= policies.length - 2) {
-                // Keep Pi disk observations separate from SDK-only metadata in paired reports.
-                paired.push(
-                  policy
-                    ? record
-                    : { ...record, firstEdit: undefined, firstEditRequest: undefined },
-                )
+                paired.push(record)
               }
             }
           }
@@ -128,6 +140,7 @@ async function run(target: Target, budget: ReturnType<typeof limitedFetch>) {
     for (const lane of lanes) if (lane.status === 'rejected') throw lane.reason
     return runs
   }
+  let held: { frozen: string; before: Evaluation; after: Evaluation; pi: Evaluation } | undefined
   const trainer = await boot([
     rsiTrainer({
       initial,
@@ -137,15 +150,20 @@ async function run(target: Target, budget: ReturnType<typeof limitedFetch>) {
         (await score(train, repeats, generation, [policy], stop))[0]!,
       propose: (policy, training, feedback) =>
         propose(proposer, budget.fetch, policy, training, feedback, log),
+      async holdout(parent, policy) {
+        const frozen = digest(policy)
+        log({ stage: 'frozen', policy, frozen, changed: true, requests: budget.count })
+        const [a, b, opponent] = await score(test, rounds, 'frozen', [parent, policy, undefined])
+        if (digest(policy) !== frozen) throw Error('Frozen revision changed')
+        held = { frozen, before: evaluate(a!), after: evaluate(b!), pi: evaluate(opponent!) }
+        return [a!, b!]
+      },
     }),
   ])
   const policy = await trainer.trainRsi().finally(() => trainer.fiber.dispose())
 
-  // Irreversible phase boundary. Neither Pi nor a held-out score is ever sent to propose().
-  const frozen = digest(policy)
-  const changed = frozen !== digest(initial)
-  log({ stage: 'frozen', policy, frozen, changed, requests: budget.count })
-  if (!changed) {
+  if (!held) {
+    log({ stage: 'frozen', policy, frozen: digest(policy), changed: false, requests: budget.count })
     log({
       stage: 'held-out',
       verdict: 'unchanged',
@@ -155,13 +173,9 @@ async function run(target: Target, budget: ReturnType<typeof limitedFetch>) {
     })
     return
   }
-  const held = (await score(test, rounds, 'frozen', [initial, policy, undefined])).map(evaluate)
-  if (digest(policy) !== frozen) throw Error('Frozen revision changed')
-  const before = held[0]!,
-    after = held.at(-2)!,
-    pi = held.at(-1)!
+  const { frozen, before, after, pi } = held
   const comparison = summarize(paired)
-  const verdict = decision(before, after, 'held-out')
+  const verdict = digest(policy) === frozen ? 'review' : 'rejected'
   const beatsPi =
     verdict === 'review' &&
     'developmentGate' in comparison &&
@@ -180,8 +194,14 @@ async function run(target: Target, budget: ReturnType<typeof limitedFetch>) {
     beatsPi,
     requests: budget.count,
   })
-  if (values.out && verdict === 'review')
-    await writeFile(values.out, JSON.stringify(policy, null, 2) + '\n', { flag: 'wx' })
+  if (verdict !== 'review') return
+  const json = JSON.stringify(policy, null, 2) + '\n'
+  if (values.lineage) {
+    if (ancestors.has(frozen)) throw Error('Cyclic RSI lineage')
+    await mkdir(values.lineage, { recursive: true, mode: 0o700 })
+    await writeFile(successor(values.lineage), json, { flag: 'wx', mode: 0o600 })
+  }
+  if (values.out) await writeFile(values.out, json, { flag: 'wx' })
 }
 
 async function endpoint(): Promise<Target> {
