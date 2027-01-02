@@ -258,6 +258,13 @@ function visible(blocks: readonly Round[]) {
     let changed = false
     const start = messages.length
     for (const message of block.messages) {
+      const revision = revisions?.get(message)
+      if (revision) {
+        if (message.role === 'tool') ordinal++
+        messages.push(revision)
+        changed = true
+        continue
+      }
       if (message.role === 'tool') {
         ordinal++
         // Even short complete reads can be worth folding. Keep short errors verbatim.
@@ -266,12 +273,10 @@ function visible(blocks: readonly Round[]) {
           block.reads?.some((r) => !r.edit && r.message === message)
         ) {
           const owner = references.get(message.content)
-          const replacement =
-            revisions?.get(message) ??
-            (owner && {
-              ...message,
-              content: outputReference(owner.id, owner.ordinal, message.content),
-            })
+          const replacement = owner && {
+            ...message,
+            content: outputReference(owner.id, owner.ordinal, message.content),
+          }
           if (
             replacement &&
             (message.content.length >= minSharedOutput ||

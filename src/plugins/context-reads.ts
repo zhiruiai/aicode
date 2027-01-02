@@ -34,22 +34,43 @@ export const checkedWrites = new WeakMap<
 >()
 // Only the tool that verified the receipt can shorten its model-facing call.
 export const replayCalls = new WeakMap<Outcome, (call: ToolCall, budget?: number) => ToolCall>()
-export const savedWrites = new WeakMap<ToolCall, { path: string; raw: string; receipt: string }>()
+interface SavedWrite {
+  path: string
+  file: string
+  version: string
+  raw: string
+  receipt: string
+}
+export const savedWrites = new WeakMap<ToolCall, SavedWrite>()
 // A projected call can certify its individual edits only against this exact group receipt.
 export const replayGroups = new WeakMap<ToolCall, (receipt: Outcome, parts: Outcome[]) => void>()
 
-// Only with matching screenshots. A new call object cannot authorize a whole-file edit.
-export function reviewedWrite(reply: Message | undefined, preview: Preview) {
-  if (reply?.role !== 'assistant' || reply.calls.length !== 1 || !preview.scripts?.length) return
+// A projected call cannot authorize a whole-file edit. Keep the original transaction intact.
+function projectWrite(
+  reply: Message | undefined,
+  receipt: string | undefined,
+  select: (saved: SavedWrite) => string | undefined,
+) {
+  if (reply?.role !== 'assistant' || reply.calls.length !== 1) return
   const call = reply.calls[0]!
-  const saved = savedWrites.get(call)
-  if (!saved || saved.raw !== call.arguments || saved.receipt !== preview.content) return
-  const content =
-    '[Saved page, inline scripts only]\n' + preview.scripts.map((s) => s.text).join('\n')
+  const saved = call.name === 'write' && savedWrites.get(call)
+  if (!saved || saved.raw !== call.arguments || saved.receipt !== receipt) return
+  const content = select(saved)
+  if (!content) return
   const compact = { ...call, arguments: JSON.stringify({ path: saved.path, content }) }
   const savings = estimate(call) - estimate(compact)
   if (savings <= 0) return
   return { message: { ...reply, calls: [compact] }, savings }
+}
+
+export function reviewedWrite(reply: Message | undefined, preview: Preview) {
+  const { scripts } = preview
+  if (!scripts?.length) return
+  return projectWrite(
+    reply,
+    preview.content,
+    () => '[Saved page, inline scripts only]\n' + scripts.map((s) => s.text).join('\n'),
+  )
 }
 
 interface Read {
@@ -219,21 +240,11 @@ export function supersededSources(edits: readonly ToolCall[], results: readonly 
     if (reply?.role !== 'assistant') return
     if (boundary) {
       // Retire a saved body only after a confirmed exact edit of that same file.
-      const call = reply.calls[0]
-      if (reply.calls.length !== 1 || call?.name !== 'write') return
-      const saved = savedWrites.get(call)
-      if (
-        !saved ||
-        saved.raw !== call.arguments ||
-        saved.receipt !== receipts[0]?.content ||
-        !paths.get(relative(saved.path))
+      const compact = projectWrite(reply, receipts[0]?.content, ({ path }) =>
+        paths.get(relative(path)) ? '[Original content omitted after edit]' : undefined,
       )
-        return
-      const args = JSON.stringify({
-        path: saved.path,
-        content: '[Original content omitted after edit]',
-      })
-      messages[0] = { ...reply, calls: [{ ...call, arguments: args }] }
+      if (!compact) return
+      messages[0] = compact.message
       return 'trim'
     }
     if (finishing && !reply.content && !reply.reasoning && receipts.every(covered)) return 'drop'
@@ -273,6 +284,7 @@ export function olderReads(blocks: readonly Block[]) {
   if (blocks.length < 2) return
   const latest = new Map<string, Retained>()
   const pairs = new Map<Retained, Retained>()
+  const changes = new Map<Message, Message>()
   const pages: Retained[] = []
   for (let i = blocks.length - 1; i >= -1; i--) {
     const block = blocks[i]
@@ -284,6 +296,18 @@ export function olderReads(blocks: readonly Block[]) {
       pages.length = 0
       latest.clear()
       continue
+    }
+    // A full read can replace the model's copy of the same saved version. Recompute
+    // on eviction so a partial read or a missing receipt never hides the original.
+    const [reply, receipt] = block.messages
+    if (latest.size && reply?.role === 'assistant' && receipt?.role === 'tool') {
+      const compact = projectWrite(reply, receipt.content, ({ file, version }) => {
+        const read = latest.get(file)
+        if (!read || read.edit || read.version !== version || read.message.content !== read.output)
+          return
+        return '[Saved content omitted after full read]'
+      })
+      if (compact) changes.set(reply, compact.message)
     }
     if (!block.reads?.length) continue
     for (const previous of block.reads) {
@@ -300,7 +324,7 @@ export function olderReads(blocks: readonly Block[]) {
       if (!read.start && !latest.has(read.file)) latest.set(read.file, read)
     }
   }
-  if (!pairs.size) return
+  if (!pairs.size) return changes.size ? changes : undefined
   // Repeated outputs belong to the exact-reference mechanism. Require both
   // original messages to still carry their own complete, unmodified bytes.
   const unique = new Map<string, Message | undefined>()
@@ -308,7 +332,6 @@ export function olderReads(blocks: readonly Block[]) {
     for (const m of block.messages)
       if (m.role === 'tool') unique.set(m.content, unique.has(m.content) ? undefined : m)
   }
-  const changes = new Map<Message, Message>()
   for (const [previous, current] of pairs) {
     if (
       unique.get(previous.output) !== previous.message ||

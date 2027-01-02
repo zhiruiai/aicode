@@ -206,7 +206,13 @@ export function visibleVersions(ctx: Context, root: string) {
             const content = `[Saved ${bytes} bytes, prefix omitted]\n${submitted.slice(start)}`
             replay = { ...c, arguments: JSON.stringify({ path, content }) }
           }
-          savedWrites.set(replay, { path, raw: replay.arguments, receipt: result.content })
+          savedWrites.set(replay, {
+            path,
+            file,
+            version: evidence.version,
+            raw: replay.arguments,
+            receipt: result.content,
+          })
           return replay
         })
       }
