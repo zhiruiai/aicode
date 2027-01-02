@@ -106,6 +106,7 @@ node dist/cli.js --root D:\project --json --budget 60000 --steps 12 "检查未�
 | `--model-summary` | 长会话默认在本地摘取摘要。开启后，完成问答时可用本轮剩余预算请求一次模型摘要。跨分支接续见[按需回看](docs/terminal.md#按需回看) |
 | `--task-notes` | 包含 `--tasks`。草稿额外保留脱敏后的检查点笔记和最近一次检查失败摘要。配合 `--session` 会明文落盘，恢复首轮可能发给模型 |
 | `--recall` | 按需[回看当前分支的工具明细和使用量](docs/terminal.md#按需回看)。配合持久会话会明文保存参数和输出，开启前请确认项目允许 |
+| `--engram EXE` | 可选的[跨会话项目记忆](docs/memory.md)。在交互终端或 ACP 中明确保存，按工作区分库存放，相关记录会随提问发给模型 |
 | `--acp-history`、`--acp-terminal` | 在 [ACP 模式](docs/acp.md)下分别开启跨进程会话和编辑器终端。后者还需要 `--exec` |
 | `--acp-files`、`--acp-audio` | 在 [编辑器](docs/acp.md#vs-code-接入)中按需开启缓冲区读写和兼容模型的音频输入 |
 | `--team` | 在私有副本中[并行分工与交接草稿](docs/team.md)，由主任务决定如何应用修改 |

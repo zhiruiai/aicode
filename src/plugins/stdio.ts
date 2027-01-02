@@ -71,12 +71,13 @@ export function reverse(method: string, id?: string | number | null, receive?: S
 export function stdioRpc(
   { program, args = [], root, timeoutMs = 30000 }: z.infer<typeof stdioConfig> & { root: string },
   protocol: Protocol,
+  env = environment(),
 ) {
   const { label } = protocol
   const script = nodeScript(program)
   const child = spawn(script ? process.execPath : program, script ? [script, ...args] : args, {
     cwd: root,
-    env: environment(),
+    env,
     stdio: ['pipe', 'pipe', 'ignore'],
     windowsHide: true,
     detached: process.platform !== 'win32',

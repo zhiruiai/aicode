@@ -94,6 +94,7 @@ const text = z.string().refine((value) => value.isWellFormed())
 const rename = session.extend({ title: text.max(1024) })
 const turnId = text.min(1).max(256)
 const steer = session.extend({ turnId, prompt: text.max(32768).refine((s) => !!s.trim()) }).strict()
+const memoryCommand = /^\s*\/memory(?:\s+([\s\S]*))?$/
 const prompt = session.extend({
   _meta: z
     .object({
@@ -381,7 +382,7 @@ export function acp({
         if (method === '$/ping') return reply({})
         if (allowSteer && method === '_aicode/steer') {
           const parsed = steer.safeParse(params)
-          if (!parsed.success) return invalid()
+          if (!parsed.success || memoryCommand.test(parsed.data.prompt)) return invalid()
           const { sessionId, turnId, prompt } = parsed.data
           return reply({
             accepted: active?.sessionId === sessionId && (await active.steer(turnId, prompt)),
@@ -495,7 +496,20 @@ export function acp({
               }
             }
             const settings = attach(sessionId, worker)
+            const availableCommands = []
             if (team.subagents && saved && !worker && ctx.tools.has('delegate'))
+              availableCommands.push({
+                name: 'worker',
+                description: '列出本会话子代理，或按编号独立续聊',
+                input: { hint: '编号 问题' },
+              })
+            if (!worker && ctx.get('projectMemory'))
+              availableCommands.push({
+                name: 'memory',
+                description: '管理本项目的跨会话记忆',
+                input: { hint: 'save 主题 内容 · search 关键词 · list · forget 编号' },
+              })
+            if (availableCommands.length)
               send({
                 jsonrpc: '2.0',
                 method: 'session/update',
@@ -503,13 +517,7 @@ export function acp({
                   sessionId,
                   update: {
                     sessionUpdate: 'available_commands_update',
-                    availableCommands: [
-                      {
-                        name: 'worker',
-                        description: '列出本会话子代理，或按编号独立续聊',
-                        input: { hint: '编号 问题' },
-                      },
-                    ],
+                    availableCommands,
                   },
                 },
               })
@@ -562,6 +570,9 @@ export function acp({
         }
         if (!task.trim() && !images.length && !clip) return invalid()
         const plain = parsed.data.prompt.length === 1 && parsed.data.prompt[0]?.type === 'text'
+        // Never interpret embedded resources, resumed drafts or worker prompts as memory writes.
+        const memory = memoryCommand.exec(task)
+        if (memory && (!plain || current.worker)) return invalid()
         if (
           commands &&
           plain &&
@@ -603,12 +614,15 @@ export function acp({
           allowSteer ? parsed.data._meta?.['aicode/turnId'] : undefined,
         )
         try {
-          const result = await active.run(
-            task,
-            images.length ? images : undefined,
-            clip,
-            commands && plain,
-          )
+          const result = await active.run(task, {
+            images: images.length ? images : undefined,
+            audio: clip,
+            inlineResources: parsed.data.prompt.some(
+              ({ type }) => type === 'resource' || type === 'resource_link',
+            ),
+            commands: commands && plain,
+            memory: memory ? (memory[1] ?? '') : undefined,
+          })
           return reply(
             '_meta' in result ? { ...result, _meta: withDraft(sessionId, result._meta) } : result,
           )

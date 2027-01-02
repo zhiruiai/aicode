@@ -126,13 +126,20 @@ function readOutput(value: unknown) {
   return output || 'MCP tool completed without text output'
 }
 
+/** Private client for fixed tools. Never expose discovery, workspace roots or model tools. */
+export async function privateTools(client: Client, signal?: AbortSignal) {
+  const { capabilities } = await initialize(client, false, signal)
+  if (!capabilities.tools) throw Error('Server does not offer MCP tools')
+  return async (name: string, args: object, signal?: AbortSignal) =>
+    readOutput(await client.request('tools/call', { name, arguments: args }, signal))
+}
+
 /** Make a single anonymous MCP call after approval, without discovering tools or sharing roots. */
 export async function callPublicTool(url: string, name: string, args: object, signal: AbortSignal) {
   const client = streamable(httpConfig.parse({ url }))
   try {
-    const { capabilities } = await initialize(client, false, signal)
-    if (!capabilities.tools) throw Error('Server does not offer MCP tools')
-    return readOutput(await client.request('tools/call', { name, arguments: args }, signal))
+    const call = await privateTools(client, signal)
+    return await call(name, args, signal)
   } finally {
     await client.close()
   }

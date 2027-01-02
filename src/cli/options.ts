@@ -50,6 +50,7 @@ export const help = `aicode [options] [task]    Omit task for interactive use or
   --tasks             Enable task plans and recovery drafts (--session persists drafts)
   --task-notes        Include redacted checkpoints and failed checks in drafts (implies --tasks)
   --recall            Retain and recall masked tool details in this session (plaintext)
+  --engram EXE        Enable project memory with a trusted absolute Engram path (plaintext)
   --team              Enable parallel workers in disposable workspace copies
   -t, --tools LIST    Allow names or * patterns, or adjust defaults with +name,-name
   -xt, --exclude-tools LIST  Remove matching tools after selection
@@ -163,6 +164,7 @@ export function parse() {
       tasks: flag,
       'task-notes': flag,
       recall: flag,
+      engram: value,
       write: flag,
       team: flag,
       tools: { ...value, short: 't' },

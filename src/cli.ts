@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { dirname } from 'node:path'
+import { dirname, join } from 'node:path'
 import { once } from 'node:events'
 import { piped } from './cli/input.ts'
 import {
@@ -15,6 +15,7 @@ import {
 } from './cli/options.ts'
 import { manage } from './cli/manage.ts'
 import { printable, terminal } from './plugins/terminal.ts'
+import { redactor } from './plugins/redaction.ts'
 import { errorText, terminalContext } from './shared.ts'
 import { version } from './version.ts'
 
@@ -96,6 +97,7 @@ async function main() {
     v.verify ? '自动验证' : '',
     v['test-first'] ? '先测后改' : '',
     rsi ? 'RSI' : '',
+    v.engram ? '项目记忆' : '',
   ]
     .filter(Boolean)
     .join(' + ')
@@ -163,6 +165,14 @@ async function main() {
       ? [dialog, local?.plugin ?? ui?.plugin ?? basic.plugin]
       : [basic.plugin]
   if (rsi) plugins.push(rsi)
+  if (v.engram !== undefined)
+    plugins.push(
+      (await import('./plugins/engram.ts')).engram(
+        v.engram,
+        join(dirname(path), 'memory', id),
+        selector?.filter().mask ?? redactor(modelEnv).mask,
+      ),
+    )
   if (screen || v['acp-grants']) {
     const { approvalGrants } = await import('./plugins/grants.ts')
     plugins.push(await approvalGrants(root, dirname(path), allow))

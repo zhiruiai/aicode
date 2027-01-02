@@ -2,10 +2,10 @@ import { randomUUID } from 'node:crypto'
 import { addAbortListener } from 'node:events'
 import type { Context } from 'cordis'
 import { z } from 'zod'
-import type { AudioAttachment, ImageAttachment, ToolCall, Usage } from '../../contracts.ts'
+import type { ToolCall, Usage } from '../../contracts.ts'
 import type { ObserveRequest } from '../../meter.ts'
 import { clip, toolArgs } from '../../shared.ts'
-import type { AgentEvent, Result } from '../agent.ts'
+import type { AgentEvent, Result, RunOptions } from '../agent.ts'
 import { commandSchema } from '../command.ts'
 import { fileScope, type Grants } from '../grants.ts'
 import { historyMask, redactor } from '../redaction.ts'
@@ -152,6 +152,10 @@ export function toolEnd(toolCallId: string, ok: boolean, summary?: string) {
 const created = z.object({ terminalId: z.string().min(1).max(256) })
 const exited = z.object({ exitCode: z.int().nullish(), signal: z.string().nullish() })
 const captured = z.object({ output: z.string(), truncated: z.boolean() })
+type TurnInput = Pick<RunOptions, 'images' | 'audio' | 'inlineResources'> & {
+  commands: boolean
+  memory?: string
+}
 
 /** Only the active prompt owns listeners and permission tickets. */
 export function turn(
@@ -411,12 +415,7 @@ export function turn(
         )
       }
     },
-    async run(
-      prompt: string,
-      images?: readonly ImageAttachment[],
-      audio?: AudioAttachment,
-      commands = false,
-    ) {
+    async run(prompt: string, { images, audio, commands, memory, inlineResources }: TurnInput) {
       let streamed = false
       const progress = observeProgress ? requestProgress(update, filter.mask) : undefined
       function onEvent(event: AgentEvent) {
@@ -444,6 +443,10 @@ export function turn(
           ...(temporary && { _meta: { 'aicode/ephemeral': true } }),
           usage: usage && tokenUsage(usage),
         }
+      }
+      if (memory !== undefined) {
+        const run = ctx.get('projectMemory')
+        return respond(run ? await run(memory, signal) : '项目记忆未启用。请配置 --engram。')
       }
       const saved = team?.saved
       const independent = team?.worker
@@ -678,6 +681,7 @@ export function turn(
           observeRequest: progress?.observe,
           steer: queue?.take,
           signal,
+          inlineResources,
           images,
           audio,
         })

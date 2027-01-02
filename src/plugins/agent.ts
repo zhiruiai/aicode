@@ -57,6 +57,8 @@ export interface RunOptions {
   recoveryPrompt?: string
   /** Optional reference files for this turn only. Excluded from saved prompts. */
   references?: readonly string[]
+  /** The prompt itself includes external content, e.g. embedded editor resources. */
+  inlineResources?: boolean
   /** Model identity at dispatch, used only for local session accounting. */
   modelName?: string
   signal?: AbortSignal
@@ -251,6 +253,7 @@ async function loop(
     prompt: task.recoveryPrompt ?? task.prompt,
     mask: task.mask,
     attachments:
+      !!task.inlineResources ||
       !!task.references?.length ||
       !!task.images?.length ||
       !!task.audio ||
