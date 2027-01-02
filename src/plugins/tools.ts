@@ -1,4 +1,4 @@
-import { confirm, type Approval } from './approval.ts'
+import { ApprovalDenied, confirm, type Approval } from './approval.ts'
 import type { Context } from 'cordis'
 import {
   prepareTool,
@@ -17,6 +17,7 @@ export interface Outcome {
   ok: boolean
   access?: Tool['access']
   transformed?: true
+  denied?: true
 }
 
 // Bind metadata to the actual receipt, never a model-supplied call ID.
@@ -203,6 +204,7 @@ export function toolkit(
         } catch (error) {
           result = { id, ok: false, content: 'Error: ' + clip(errorText(error), 6000) }
           if (dispatched) result.access = tool.access
+          if (error instanceof ApprovalDenied) result.denied = true
         } finally {
           outer.delete(context)
         }

@@ -37,7 +37,7 @@ export function codeIntelligence(
     contracts = [],
     codeLib,
   }: {
-    verify?: boolean
+    verify?: boolean | 'isolated'
     repoMap?: boolean
     testFirst?: boolean
     contracts?: readonly string[]
@@ -62,11 +62,11 @@ export function codeIntelligence(
       let active: Project | undefined
       function getProject() {
         ctx.fiber.assertRunning()
-        return (active ??= project(require(compiler), base, pinned, codeLib))
+        return (active ??= project(require(compiler), base, pinned, codeLib, verify === 'isolated'))
       }
       ctx.effect(() => () => active?.service.dispose())
       const { registerTools } = await import('./tools.ts')
-      const checking = testFirst || verify || pinned.size > 0
+      const checking = testFirst || !!verify || pinned.size > 0
       const workspace = { root: base, contracts: pinned, getProject }
       await registerTools(ctx, workspace, { repoMap, checking, testFirst })
     },

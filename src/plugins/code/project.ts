@@ -153,6 +153,7 @@ export function project(
   root: string,
   contracts: ReadonlyMap<string, string> = new Map(),
   codeLib?: string,
+  isolated = false,
 ) {
   const nameOf = (file: string) => virtual(root, file)
   async function sourceName(path: string, signal: AbortSignal) {
@@ -185,7 +186,7 @@ export function project(
     module: ts.ModuleKind.ESNext,
     moduleResolution: ts.ModuleResolutionKind.Bundler,
     jsx: ts.JsxEmit.Preserve,
-    allowImportingTsExtensions: true,
+    allowImportingTsExtensions: !isolated,
     skipDefaultLibCheck: true,
     types: [],
     noEmit: true,
@@ -231,14 +232,17 @@ export function project(
   // Share parsing within one project. Virtual revisions must never collide
   // with disk versions or with another preview of the same path.
   let serial = 0
-  function overlay(signal: AbortSignal, roots = host.getScriptFileNames) {
+  function overlay(signal: AbortSignal, roots?: () => string[]) {
+    // Synthetic consumer examples can name the exact virtual source, including its suffix.
+    const settings = roots ? { ...options, allowImportingTsExtensions: true } : options
     const changes: Files = new Map()
     let version = ''
     const service = ts.createLanguageService(
       {
         ...host,
         getProjectVersion: () => version,
-        getScriptFileNames: roots,
+        getCompilationSettings: () => settings,
+        getScriptFileNames: roots ?? host.getScriptFileNames,
         getScriptVersion: (name) => changes.get(name)?.version ?? host.getScriptVersion(name),
         getScriptSnapshot: (name) => changes.get(name)?.snapshot ?? host.getScriptSnapshot(name),
         // Leave fileExists unchanged so synthetic roots cannot satisfy real imports.
@@ -556,6 +560,8 @@ export function project(
       if (previous) await Promise.allSettled([previous])
       signal.throwIfAborted()
       await scan(signal, priority, focus)
+      if (isolated && (partial || linked))
+        throw Error('Isolated TypeScript check needs a complete index')
     })().finally(() => {
       if (pending?.task === task) pending = undefined
     })
@@ -566,6 +572,7 @@ export function project(
     ts,
     contracts,
     codeLib,
+    isolated,
     service,
     host,
     nameOf,

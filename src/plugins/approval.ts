@@ -1,5 +1,7 @@
 import { addAbortListener } from 'node:events'
 
+export class ApprovalDenied extends Error {}
+
 export type Approval<T> = (request: T, signal: AbortSignal) => Promise<boolean>
 
 /** Reject on cancellation even when a terminal or SDK confirmation never resolves. */
@@ -17,5 +19,5 @@ export async function confirm<T>(
     Promise.resolve().then(() => approve(request, signal)),
   ])
   signal.throwIfAborted()
-  if (accepted !== true) throw Error(denied)
+  if (accepted !== true) throw new ApprovalDenied(denied)
 }

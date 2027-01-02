@@ -15,6 +15,7 @@ export interface ReferenceOptions {
   allowCreate?: boolean
   repoMap?: boolean
   codeLib?: string
+  isolated?: boolean
   sharedFocus?: boolean
   /** Actual SDK delivery. Tool-call arguments alone are not an answer. */
   onAnswer?: (answer: string) => void

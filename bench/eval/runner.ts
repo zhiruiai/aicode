@@ -52,7 +52,7 @@ export async function runCase(
     contracts: contracts ? [examples] : undefined,
     write: true,
     selectTool: (name) => name !== 'write',
-    checkCode: true,
+    checkCode: 'isolated',
     codeLib,
     testFirst,
     learn: false,

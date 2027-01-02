@@ -268,6 +268,7 @@ async function loop(
   task.prompt = request.archived ?? request.prompt
   const repairs = new Set<string>()
   let changed = false
+  let declined = false
   let reportOnly = false
   const instruction =
     '\n[Harness: Verification failed. Repair the cause with tools. Preserve checks.]'
@@ -295,6 +296,7 @@ async function loop(
     view.steer(update, answer)
     ctx.emit('agent/steer', signal, update)
     task.prompt += '\n\n' + update
+    declined = false
     previous = ''
     observations.clear()
     stale = 0
@@ -508,6 +510,7 @@ async function loop(
       // keep a failed generation alive, and the run meter never resets.
       const wrote = results.some((r) => r.ok && r.access === 'write')
       if (wrote) recovery = undefined
+      declined ||= results.some((r) => r.denied)
       changed ||= wrote || results.some((r) => r.access === 'exec')
       if (results.every((r) => r.ok && r.access === 'read')) {
         const value = hash('sha256', JSON.stringify(results.map((r) => r.content)))
@@ -571,6 +574,7 @@ async function loop(
       // answer, and never reset the call/token limits or retry the same failure.
       if (
         !changed ||
+        declined || // A check must never force an automatic retry after a refusal.
         repairs.has(blocked) ||
         repairs.size >= 2 ||
         end - meter.steps < 2 ||

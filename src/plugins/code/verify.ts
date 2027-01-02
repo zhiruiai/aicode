@@ -39,7 +39,7 @@ declare module 'cordis' {
     'code/preview-edits'(
       files: ReadonlyMap<string, string>,
       signal: AbortSignal,
-    ): Promise<string | undefined>
+    ): Promise<true | string | undefined>
   }
 }
 
@@ -203,12 +203,19 @@ async function compare(
   const rows: string[] = []
   let explainedIndex = false
   const targets = new Set(p.contracts.keys())
-  if (state.files.size) for (const file of await affected(p, state.files, signal)) targets.add(file)
+  // Only the host can assert that bundled lib + workspace is the full environment.
+  // In that case also cover implicit global consumers outside the import graph.
+  if (state.files.size) {
+    const scope = p.isolated
+      ? [...state.files, ...p.files.keys()]
+      : await affected(p, state.files, signal)
+    for (const file of scope) targets.add(file)
+  }
   for (const file of targets) {
     await setImmediate(undefined, { signal })
     const contract = p.contracts.has(file)
     const source = current?.getSourceFile(file)
-    if (!source && (contract || state.files.has(file)))
+    if (!source && (p.isolated || contract || state.files.has(file)))
       throw new Error('File unavailable in bounded TypeScript index: ' + display(file))
     if (!source || !current) continue
     state.checked++
@@ -223,7 +230,7 @@ async function compare(
         return syntax
       }
       const issues = program.getSemanticDiagnostics(src, cancellation)
-      if (contract) return issues
+      if (contract || p.isolated) return issues
       const missing = issues.some((d) => d.code === 2307 || d.code === 2688)
       let known: ReturnType<typeof resolvedBindings> | undefined
       return issues.filter((d) => {
@@ -259,9 +266,9 @@ async function compare(
     }
     // Keep even non-blocking diagnostics when locating a misplaced directive.
     const issues = diagnostics(current)
-    const after = contract ? issues.filter(contractIssue) : issues
+    const after = contract && !p.isolated ? issues.filter(contractIssue) : issues
     if (!after.length) continue
-    const before = contract ? [] : diagnostics(state.before)
+    const before = contract || p.isolated ? [] : diagnostics(state.before)
     state.diagnostics += after.length
     // A single parse error can cascade. Locate the first *new* error per edited
     // file, leaving space for problems in other files in the same batch.
@@ -348,7 +355,7 @@ export function verifyEdits(
   const protectedFiles = new Set(Array.from(pinned.keys(), identity))
   ctx.on('code/preview-edits', async (files, signal) => {
     if (
-      files.size < 2 ||
+      !files.size ||
       states.has(signal) ||
       pinned.size ||
       ctx.get('workspaceEdits')?.root !== root
@@ -376,10 +383,13 @@ export function verifyEdits(
       if (!before || !candidate) return
       const state = { files: names, before }
       const rows = await compare(p, state, signal, names, checks.visible, candidate)
-      if (rows.length && revision === p.revision)
-        return 'Batch not written. Fix and resubmit together:\n' + clip(rows.join('\n'), 1024)
-    } catch {
+      if (revision !== p.revision) return
+      return rows.length
+        ? 'Batch not written. Fix and resubmit together:\n' + clip(rows.join('\n'), 1024)
+        : true
+    } catch (error) {
       signal.throwIfAborted()
+      if (p.isolated) throw error
     }
     return undefined
   })
@@ -661,12 +671,11 @@ export function verifyEdits(
       const contracts = pinned.size ? 'TypeScript contracts passed. ' : ''
       const existing = state.diagnostics ? ' Existing: ' + state.diagnostics + '.' : ''
       const project = getProject()
-      const scope = `${state.checked}/${project.files.size} indexed${project.complete ? '' : ', partial'}`
+      const scope = project.isolated
+        ? `isolated TS/JS, ${state.checked} checked`
+        : `TS/JS edits + importers, ${state.checked}/${project.files.size} indexed${project.complete ? '' : ', partial'}`
       result.content +=
-        '\n' +
-        (failure ??
-          contracts +
-            (state.warning ?? `No new errors (TS/JS edits + importers, ${scope}).` + existing))
+        '\n' + (failure ?? contracts + (state.warning ?? `No new errors (${scope}).` + existing))
     }
     if (summary) result.content += '\n' + summary
     let receipt = result.content

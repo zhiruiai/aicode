@@ -1,4 +1,5 @@
 import { realpathSync } from 'node:fs'
+import { posix } from 'node:path'
 import type { Context } from 'cordis'
 import { z } from 'zod'
 import { defineTool, toolParameters, type Tool, type ToolContext } from '../../contracts.ts'
@@ -52,7 +53,7 @@ const editors = new WeakMap<
       files: z.output<typeof edit>[],
       signal: AbortSignal,
       draft: Draft,
-    ): Promise<string | undefined>
+    ): Promise<true | string | undefined>
   }
 >()
 export function batchEdits(): Plugin {
@@ -86,13 +87,33 @@ export function batchEdits(): Plugin {
     inject: ['tools'],
     apply(ctx) {
       const drafts = new WeakMap<AbortSignal, Draft>()
+      // Draft text expires on the next call. Unwritten targets survive reads and
+      // only a confirmed workspace edit, a new instruction or task end retires them.
+      const pending = new WeakMap<AbortSignal, Set<string>>()
+      const key = (path: string) => {
+        const name = posix.normalize(path.replaceAll('\\', '/'))
+        return process.platform === 'win32' ? name.toLowerCase() : name
+      }
       const clear = (signal: AbortSignal) => {
         drafts.delete(signal)
+        pending.delete(signal)
       }
       ctx.on('agent/steer', clear)
       ctx.on('agent/finish', clear)
-      ctx.on('agent/batch', (signal, _, calls) => {
-        if (calls.length !== 1) clear(signal)
+      ctx.on('agent/block', (signal) => {
+        const missing = pending.get(signal)
+        return missing?.size ? 'Unwritten edits: ' + JSON.stringify([...missing]) : undefined
+      })
+      ctx.on('agent/batch', (signal, _, calls, results) => {
+        if (calls.length !== 1) drafts.delete(signal)
+        const missing = pending.get(signal)
+        if (!missing?.size) return
+        for (const [i, call] of calls.entries()) {
+          const result = results[i]
+          if (call.name !== 'edit' || !result?.ok || result.access !== 'write') continue
+          const path = toolArgs(call)?.path
+          if (typeof path === 'string') missing.delete(key(path))
+        }
       })
       ctx.on('agent/toolset', (tools) => {
         const editor = tools.find((t) => t.name === 'edit')
@@ -140,24 +161,36 @@ export function batchEdits(): Plugin {
             if (paths) {
               if (!prior || files.length + paths.length > 32)
                 return reject('Resubmit a complete batch of at most 32 files.')
-              const members = new Set(files.map((f) => f.path))
               for (const path of paths) {
                 const item = prior.get(path)
-                if (!item || members.has(path))
-                  return reject('Unknown or duplicate retry path: ' + path)
-                members.add(path)
+                if (!item) return reject('Unknown retry path: ' + path)
                 files.push(item)
               }
-              for (const path of prior.keys())
-                if (!members.has(path)) return reject('Retry missing: ' + path)
             }
-            if (signal && checked && files.length > 1 && (preview?.canRepair || paths)) {
+            const members = new Set(files.map((f) => key(f.path)))
+            if (members.size !== files.length) return reject('Use one edit per file.')
+            if (paths && prior && signal) {
+              for (const path of prior.keys()) {
+                if (members.has(key(path))) continue
+                drafts.set(signal, prior)
+                return reject('Nothing written. Include missing path in files or reuse: ' + path)
+              }
+            }
+            if (signal && checked && (files.length > 1 || pending.get(signal)?.size)) {
               const draft: Draft = new Map()
-              const failure = await ctx.tools.enqueue(signal, () =>
+              const verdict = await ctx.tools.enqueue(signal, () =>
                 workspace.preview(files, signal, draft),
               )
-              if (paths && draft.size !== files.length)
-                return reject(failure ?? 'Batch changed or no longer visible. Read and resubmit.')
+              if (paths && !verdict)
+                return reject('Batch changed or no longer visible. Read and resubmit.')
+              const failure = typeof verdict === 'string' && verdict
+              if (verdict && draft.size === files.length) {
+                // A fully checked replacement may leave a former target untouched.
+                const missing = pending.get(signal)
+                if (!missing || [...members].some((path) => missing.has(path))) {
+                  if (failure || missing?.size) pending.set(signal, members)
+                } else if (failure) for (const path of members) missing.add(path)
+              }
               if (failure) {
                 if (preview?.canRepair && draft.size === files.length) {
                   drafts.set(signal, draft)
@@ -367,7 +400,7 @@ export function workspaceTools(
               path: args.path,
               whole: true,
               new: text,
-              version: revision.before.version,
+              version: 'read',
             })
           } catch (error) {
             return `No edits applied. Fix ${args.path} and resubmit the batch. ${String(error)}`

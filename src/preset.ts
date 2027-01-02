@@ -44,7 +44,8 @@ export interface HarnessOptions extends Limits, CommandOptions {
   /** Session-local recall, with masked tool arguments and output. */
   recall?: boolean
   code?: boolean
-  checkCode?: boolean
+  /** 'isolated' checks all compiler errors in a self-contained strict TS workspace. */
+  checkCode?: boolean | 'isolated'
   /** Bundled TypeScript standard library for code tools, e.g. es5 or es2022. */
   codeLib?: string
   /** Attach named sources. 'shared' lets one file use the entire 8 KiB allowance. */

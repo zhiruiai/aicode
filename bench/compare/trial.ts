@@ -91,7 +91,7 @@ export async function execute(
     learn: false,
     steps: opts.maxRequests ?? limit,
     maxOutput,
-    checkCode: !opts.svg,
+    checkCode: opts.isolated && sdk === local ? 'isolated' : !opts.svg,
     codeLib: opts.codeLib,
     focus: pluginFocus ? undefined : agent === 'focus' && opts.sharedFocus ? 'shared' : focus,
     plugins,
@@ -215,6 +215,7 @@ export async function trial(
       answer = text
     },
     codeLib,
+    isolated: true,
     prompt: taskPrompt(task),
     model: target.model,
     maxRequests: service.maxRequests,
