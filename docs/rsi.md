@@ -36,7 +36,7 @@ node dist/cli.js --no-rsi --tui
 
 ### 空目录生成
 
-开启代码检查后，可用下面的示例策略限制创建请求。它不会自动生效。已有项目仍使用原来的编辑流程。
+开启代码检查后，可用下面的实验策略限制创建请求。这是模型在观察到整页生成截断后提出的分阶段候选，仅供复核，尚未通过多题晋升。已有项目仍使用原来的编辑流程。
 
 ```json
 {
@@ -47,8 +47,8 @@ node dist/cli.js --no-rsi --tui
   "program": [
     {
       "when": [["creating", "=", 1]],
-      "generate": { "mode": "direct", "maxTokens": 7168, "planTokens": 256 },
-      "hint": "For a single page start write immediately. Aim for 2800 code tokens. Use small drawing helpers, CSS for texture and a single render function. Keep every requested interaction and original art."
+      "generate": { "mode": "staged", "maxTokens": 5120, "planTokens": 128 },
+      "hint": "Save a polished runnable core in about 3000 tokens. Use shared helpers for original art and all requested interactions. Check every flow, then refine only remaining gaps."
     }
   ]
 }
