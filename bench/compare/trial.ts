@@ -17,6 +17,7 @@ import { metrics } from './metrics.ts'
 import { pi } from './pi.ts'
 import { maxOutput, svgName, type ReferenceOptions } from './options.ts'
 
+const timeoutMs = 240000
 export const agents = [
   'baseline',
   'baseline-focus',
@@ -90,6 +91,7 @@ export async function execute(
     selectTool: opts.svg || opts.allowCreate ? undefined : (name) => name !== 'write',
     learn: false,
     steps: opts.maxRequests ?? limit,
+    timeoutMs,
     maxOutput,
     checkCode: opts.isolated && sdk === local ? 'isolated' : !opts.svg,
     codeLib: opts.codeLib,
@@ -185,7 +187,7 @@ export async function trial(
   const paths = Object.keys(task.files)
   await populate(root, task.files)
   if (!(await grade(task, root))) throw Error('Unmodified task must fail: ' + task.name)
-  const signal = AbortSignal.timeout(240000)
+  const signal = AbortSignal.timeout(timeoutMs)
   const watchPi = agent === 'pi' && options.observePiFirstEdit
   const first: { request: number | null; snapshot?: Snapshot } = { request: null }
   async function capture(request: number, state?: Snapshot) {

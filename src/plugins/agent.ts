@@ -111,7 +111,14 @@ declare module 'cordis' {
     ): void
     'agent/steer'(signal: AbortSignal, update: string): void
     'agent/calls'(signal: AbortSignal, reply: Readonly<Reply>): void
-    'agent/hints'(signal: AbortSignal, hints: string[], stepsLeft: number): void
+    'agent/hints'(
+      signal: AbortSignal,
+      hints: string[],
+      stepsLeft: number,
+      pace?: { elapsed: number; remaining: number; output: number },
+    ): void
+    /** A plugin can narrow this request or require a follow-up before inline delivery. */
+    'agent/output'(tools: readonly ToolSpec[]): { ceiling?: number; staged?: boolean } | undefined
     'agent/start'(
       signal: AbortSignal,
       notes: string[],
@@ -211,6 +218,7 @@ async function loop(
   limits: Required<Limits> & { splitOutput: number },
   task: RunOptions & {
     prompt: string
+    started: number
     signal: AbortSignal
     mask: (text: string) => string
     record?: ReturnType<typeof recording>
@@ -220,6 +228,7 @@ async function loop(
   summary?: string,
 ): Promise<Result> {
   const { signal, session, meter } = task
+  const initialOutput = meter.usage.output
   const emit = (event: AgentEvent) => ctx.emit('agent/event', event, session)
   const steps = Math.min(limits.steps, meter.stepsLeft)
   const end = meter.steps + steps
@@ -334,10 +343,17 @@ async function loop(
     if (emptyAt === step - 1 && emptyAt)
       hints.push('\n[Harness: Last response was empty. Prior tool results are retained.]')
     if (retry) hints.push(instruction)
-    ctx.emit('agent/hints', signal, hints, left)
+    const elapsed = performance.now() - task.started
+    ctx.emit('agent/hints', signal, hints, left, {
+      elapsed,
+      remaining: limits.timeoutMs - elapsed,
+      output: meter.usage.output - initialOutput,
+    })
     const budget = {
       signal,
       step,
+      split: !!splitting,
+      maxOutput: limits.maxOutput,
       steps: left,
       remaining: meter.remaining,
       input: meter.usage.input,
@@ -399,7 +415,9 @@ async function loop(
       meter.remaining >= 2 * (tokens + limits.splitOutput) + 512
         ? limits.splitOutput
         : limits.maxOutput
-    const maxTokens = Math.min(cap, meter.remaining - tokens)
+    const generation = finalAnswerOnly ? undefined : ctx.bail('agent/output', available)
+    const output = Math.min(cap, generation?.ceiling ?? cap)
+    const maxTokens = Math.min(output, meter.remaining - tokens)
     try {
       reply = await meter.complete(
         ctx.model,
@@ -439,7 +457,7 @@ async function loop(
       // A gateway can stop a tool batch below our cap or omit the usage trailer.
       const truncatedCall =
         error.endedInTool && (length || error.reason === 'invalid_tool_arguments')
-      if (capped && maxTokens < cap) throw new TokenBudgetError('limited model output', meter)
+      if (capped && maxTokens < output) throw new TokenBudgetError('limited model output', meter)
       if (recovery || finalAnswerOnly || (blocked && end - meter.steps < 2)) throw error
       // A preamble can precede a truncated tool batch. Never retry a visible
       // answer or a dropped stream, or execute any part of the aborted batch.
@@ -458,6 +476,7 @@ async function loop(
       }
       const update = correction()
       if (update) steer(update)
+      else if (generation && step === deliveryStep && recovery.split) deliveryStep++
       retry = blocked
       continue
     }
@@ -537,7 +556,7 @@ async function loop(
       }
       // A confirmed read does not invalidate a repair. The next write
       // must still replace the exact revision that failed verification.
-      if (step !== deliveryStep) continue
+      if (step !== deliveryStep || generation?.staged) continue
       if (results.every(confirmedRead)) {
         deliveryStep++
         continue
@@ -644,6 +663,7 @@ export function agent(options: Limits = {}, defaultModel?: string): Plugin {
             modelName = defaultModel,
             mask: hide = redactor().mask,
           } = options
+          const started = performance.now()
           const combined = taskSignal(signal)
           if (options.images) validateImages(options.images)
           const images = options.images?.map(({ mimeType, data }) => ({ mimeType, data }))
@@ -668,6 +688,7 @@ export function agent(options: Limits = {}, defaultModel?: string): Plugin {
             options.parentMeter ?? new RunMeter(limits.budget, limits.steps, options.observeRequest)
           const input = {
             ...options,
+            started,
             modelName,
             prompt,
             signal: combined,

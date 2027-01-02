@@ -435,6 +435,7 @@ export function verifyEdits(
       if (count !== undefined)
         initial.push({
           transient: true,
+          empty: count === 0,
           defer:
             count === 0
               ? ['list', 'search', 'read', 'edit', 'rename', 'checkpoint', 'code']

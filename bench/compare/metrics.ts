@@ -45,6 +45,7 @@ function reason(error: unknown, modelFailed: boolean) {
   if (message.startsWith('Loop stopped')) return 'loop'
   if (message.startsWith('Token budget')) return 'tokens'
   if (message.startsWith('Fix new TypeScript')) return 'verification'
+  if (message === 'Incomplete model response (max_tokens)') return 'length'
   for (const stop of ['length', 'content_filter', 'insufficient_system_resource'])
     if (message === 'Incomplete model response (' + stop + ')') return stop
   return modelFailed ? 'model' : 'agent'
@@ -90,6 +91,7 @@ export function metrics(
   let wrote = false
   let probed = false
   let emptyResponse = false
+  let truncations = 0
   let modelFailed = false
   let attached = false
   return {
@@ -116,12 +118,15 @@ export function metrics(
             }
             initial = undefined
             const reply = await model.complete(request)
+            modelFailed = false
             calls = reply.calls
             lastCall = calls.length === 1 ? calls[0] : undefined
             if (!calls.length && !reply.content.trim()) emptyResponse = true
             return reply
           } catch (error) {
             modelFailed = true
+            // Includes malformed tool arguments ending exactly at the output cap.
+            if (reason(error, true) === 'length') truncations++
             if (error instanceof Error && error.message === 'Empty model response')
               emptyResponse = true
             throw error
@@ -254,6 +259,7 @@ export function metrics(
         focusedFiles: focused.size,
         focusReadsBeforeWrite,
         emptyResponse,
+        ...(truncations && { truncations }),
         incomplete,
         probes: checks.passedProbes + checks.failedProbes,
         caseRuns: checks.caseBaselines + checks.caseRechecks + checks.caseRevisions,

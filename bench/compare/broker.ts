@@ -29,6 +29,7 @@ export const requestUsage = z
     probeOnlyAfterEdit: z.literal(true).optional(),
     textChars: tokens.optional(),
     reasoningTokens: tokens.optional(),
+    truncated: z.literal(true).optional(),
   })
   .refine((u) => u.reasoningTokens === undefined || u.reasoningTokens <= u.output)
   .refine(
@@ -168,6 +169,7 @@ export async function broker(
       let firstDeltaMs
       let firstToolMs
       let stop = false
+      let truncated = false
       let content = ''
       for await (const data of frames(response, signal)) {
         // A role-only frame proves the stream has started, not that the user has an answer.
@@ -176,6 +178,8 @@ export async function broker(
         usage = item.usage ?? usage
         const choice = item.choices[0]
         if (choice?.finish_reason === 'stop') stop = true
+        if (choice?.finish_reason === 'length' || choice?.finish_reason === 'max_tokens')
+          truncated = true
         const delta = choice?.message ?? choice?.delta
         if (delta?.tool_calls?.some((t) => t.function?.name?.trim()))
           firstToolMs ??= Math.round(performance.now() - started)
@@ -195,6 +199,7 @@ export async function broker(
         usageByRequest[index] = {
           input: usage.prompt_tokens,
           output: usage.completion_tokens,
+          ...(truncated && { truncated: true as const }),
           ms,
           headersMs,
           firstFrameMs,

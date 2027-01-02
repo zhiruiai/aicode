@@ -7,7 +7,7 @@ export const proposalRevision = rsiRevision
   .extend({
     program: rsiRevision.shape.program.removeDefault().min(1).max(3),
   })
-  .refine(({ program }) => program.some((rule) => rule.prefer || rule.deferProbe))
+  .refine(({ program }) => program.some((rule) => rule.prefer || rule.deferProbe || rule.generate))
 
 /** Host-supplied, independently graded attempts. Preserve task and repeat order. */
 export interface RsiSample {
@@ -20,6 +20,12 @@ export interface RsiSample {
   rereads?: number
   savedReads?: number
   taskHash?: string
+  /** The host grades the saved artifact independently of the model's reply. */
+  creation?: {
+    firstWriteMs: number | null
+    truncations: number
+    reasoningTokens?: number
+  }
   repeatedProbes?: number
   confirmed?: number
   standalone?: number
@@ -42,6 +48,7 @@ function consistentEvidence(samples: RsiSample[]) {
   return samples.every(
     (s) =>
       (!code || s.finalCode != null) &&
+      (s.creation === undefined || validCreation(s)) &&
       reads.every((k) => Number.isSafeInteger(s[k]) && s[k]! >= 0) &&
       (!edits ||
         (typeof s.earlyRule === 'boolean' &&
@@ -54,6 +61,26 @@ function consistentEvidence(samples: RsiSample[]) {
         [s.confirmed, s.standalone].every(
           (n) => n !== undefined && Number.isSafeInteger(n) && n >= 0,
         )),
+  )
+}
+
+function validCreation(s: RsiSample) {
+  if (!s.creation) return false
+  const { firstWriteMs, truncations, reasoningTokens } = s.creation
+  return (
+    Number.isSafeInteger(truncations) &&
+    truncations >= 0 &&
+    truncations <= s.requests &&
+    (reasoningTokens === undefined ||
+      (Number.isSafeInteger(reasoningTokens) &&
+        reasoningTokens >= 0 &&
+        reasoningTokens <= s.output)) &&
+    (firstWriteMs === null
+      ? s.firstEdit === null && s.status !== 'passed'
+      : s.firstEdit != null &&
+        Number.isFinite(firstWriteMs) &&
+        firstWriteMs >= 0 &&
+        firstWriteMs <= s.ms)
   )
 }
 
@@ -74,6 +101,8 @@ function objectives(samples: RsiSample[]) {
     clean: samples.filter(cleanEdit).length,
     rereads: count('rereads'),
     savedReads: count('savedReads'),
+    truncations: samples.reduce((n, s) => n + (s.creation?.truncations ?? 0), 0),
+    writeMs: samples.reduce((n, s) => n + (s.creation?.firstWriteMs ?? 0), 0),
     code,
     repeats: count('repeatedProbes'),
     confirmed,
@@ -118,6 +147,7 @@ function cleanEdit(sample: RsiSample) {
 
 function canImprove(sample: RsiSample) {
   return (
+    !!sample.creation ||
     sample.status !== 'passed' ||
     sample.firstEdit !== 'passed' ||
     sample.firstMutationOk === false ||
@@ -166,6 +196,7 @@ function assess(before: Evaluation, after: Evaluation, stage: 'train' | 'held-ou
   let gains = 0
   for (const [i, row] of after.runs.entries()) {
     const prior = before.runs[i]!
+    if ([...prior, ...row].some((r) => !!r.creation !== !!prior[0]?.creation)) return 'unmeasured'
     if (row.some((r) => r.taskHash !== prior[0]?.taskHash)) throw Error('Unmatched RSI tasks')
     const left = prior.length - row.length
     if (after.scores[i]! + left < before.scores[i]!) return 'regression'
@@ -175,6 +206,7 @@ function assess(before: Evaluation, after: Evaluation, stage: 'train' | 'held-ou
     if (a.code !== null && b.code !== null && b.code + left < a.code) return 'code-regression'
     if (b.first + left < a.first) return 'first-edit-regression'
     if (b.clean + left < a.clean) return 'proposal-regression'
+    if (b.truncations > a.truncations) return 'more-truncations'
     if ((b.rereads ?? 0) > (a.rereads ?? 0)) return 'more-rereads'
     if (b.repeats > a.repeats) return 'more-repeated-probes'
     if (
@@ -199,6 +231,20 @@ function assess(before: Evaluation, after: Evaluation, stage: 'train' | 'held-ou
       if (current.earlyRule === true && current.firstEdit === 'passed') {
         if (b.first > a.first && old.firstEdit !== 'passed') return true
         if (b.clean > a.clean && !cleanEdit(old) && cleanEdit(current)) return true
+        // A quick draft only earns credit if it also ships sooner using fewer tokens.
+        if (
+          cleanEdit(current) &&
+          current.creation &&
+          old.creation &&
+          ((b.truncations < a.truncations &&
+            current.creation.truncations < old.creation.truncations) ||
+            (b.writeMs < a.writeMs &&
+              old.creation.firstWriteMs !== null &&
+              current.creation.firstWriteMs! < old.creation.firstWriteMs &&
+              current.ms < old.ms &&
+              current.input + current.output < old.input + old.output))
+        )
+          return true
         if (
           cleanEdit(current) &&
           current.firstEditRequest &&
@@ -279,7 +325,7 @@ export function rsiTrainer({
       runs.some(
         (row) =>
           (!partial && !row.length) ||
-          row.some((s) => s.taskHash !== row[0]?.taskHash) ||
+          row.some((s) => s.taskHash !== row[0]?.taskHash || !!s.creation !== !!row[0]?.creation) ||
           row.some(
             (s) =>
               s.unmetered !== 0 ||
@@ -330,7 +376,18 @@ export function rsiTrainer({
       const parsed = proposalRevision.safeParse(proposed).data
       // Tool availability is a host decision. A task where creation is forbidden
       // cannot tell us whether hiding write is safe in a general workspace.
-      const candidate = parsed && digest(parsed.omit) === digest(policy.omit) ? parsed : undefined
+      let candidate = parsed && digest(parsed.omit) === digest(policy.omit) ? parsed : undefined
+      // Creation-only evidence cannot justify replacing the refactoring policy.
+      if (candidate && training.runs.every((row) => row[0]?.creation)) {
+        const creationRules = candidate.program.filter((rule) => rule.generate)
+        const retained = policy.program.filter((rule) => !rule.generate)
+        candidate = creationRules.length
+          ? rsiRevision.safeParse({
+              ...policy,
+              program: [...creationRules, ...retained],
+            }).data
+          : undefined
+      }
       let stopped: string | undefined
       let next: Evaluation | undefined
       let partialAttempts: number | undefined
@@ -358,12 +415,13 @@ export function rsiTrainer({
         verdict,
         partialAttempts,
         // Describe rejected actions without putting a complete rejected answer back in context.
-        actions: candidate?.program.map((r) => [r.when, r.prefer, !!r.deferProbe]),
+        actions: candidate?.program.map((r) => [r.when, r.prefer, !!r.deferProbe, r.generate]),
         scores: next?.scores,
         first: next?.first,
         clean: next?.clean,
         rereads: next?.rereads,
         savedReads: next?.savedReads,
+        truncations: next?.truncations,
         repeats: next?.repeats,
         code: next?.code,
         confirmed: next?.confirmed,

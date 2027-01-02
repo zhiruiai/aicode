@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import type { ToolSpec } from '../contracts.ts'
 import type { Plugin } from '../core/index.ts'
+import { workspaceArgumentSpecs } from './context-reads.ts'
 
 declare module 'cordis' {
   interface Context {
@@ -25,6 +26,8 @@ const counter = z.enum([
   'probes',
   'isolated',
   'verified',
+  'creating',
+  'split',
 ])
 const condition = z.tuple([counter, z.enum(['=', '>=', '<=']), z.int().min(0).max(1000)])
 // Ordered, bounded decision program. No calls, evaluation of source text or I/O.
@@ -33,11 +36,19 @@ const rule = z
     when: z.array(condition).min(1).max(4),
     prefer: z.enum(['edit', 'code', 'read', 'search']).optional(),
     deferProbe: z.literal(true).optional(),
+    generate: z
+      .strictObject({
+        mode: z.enum(['direct', 'staged']),
+        maxTokens: z.int().min(3072).max(16384),
+        planTokens: z.int().min(64).max(1024),
+      })
+      .optional(),
     hint: advice.min(1).max(200).optional(),
   })
-  .refine((r) => r.prefer || r.deferProbe || r.hint)
+  .refine((r) => r.prefer || r.deferProbe || r.hint || r.generate)
+  .refine((r) => !r.generate || (!r.prefer && !r.deferProbe))
 
-// A revision can narrow the tool set, never grant access or change budgets.
+// A revision can narrow the tool set and output allowance, never grant access or increase budgets.
 export const rsiRevision = z.strictObject({
   focus: z.boolean(),
   progress: z.boolean(),
@@ -134,10 +145,34 @@ function workflow({
         })
       if (program.length) {
         // A snapshot can be replaced by a smaller or answer-only one before dispatch.
-        const applied = new WeakMap<readonly ToolSpec[], { step: number; index: number }>()
+        const applied = new WeakMap<
+          readonly ToolSpec[],
+          { step: number; index: number; output?: { ceiling?: number; staged: boolean } }
+        >()
+        ctx.on('agent/output', (tools) => applied.get(tools)?.output)
+        const generating = new WeakSet<AbortSignal>()
         ctx.on('agent/context', (_, signal, _tokens, tools) => {
           const rule = tools && applied.get(tools)
+          if (rule?.output) generating.add(signal)
           if (rule) ctx.emit('rsi/rule', signal, rule.step, rule.index)
+        })
+        ctx.on('agent/steer', (signal) => generating.delete(signal))
+        ctx.on('agent/hints', (signal, hints, left, pace) => {
+          if (
+            !generating.has(signal) ||
+            left < 2 ||
+            !pace?.output ||
+            pace.remaining >= pace.elapsed
+          )
+            return
+          // Leave a third of the remaining time for verification and another model round trip.
+          const tokens = Math.max(
+            0,
+            Math.floor((pace.output * pace.remaining * 2) / (pace.elapsed * 3)),
+          )
+          hints.push(
+            `\n[Harness: At current speed aim below ${tokens} tokens this turn to leave time for checks and delivery. Patch specific defects only. If complete, report now.]`,
+          )
         })
         ctx.on('code/check', (errors, signal) => {
           current(signal).errors = errors.length
@@ -149,14 +184,59 @@ function workflow({
           ).length
         })
         ctx.on('context/tools', (signal, tools, request, hint) => {
-          const state = { ...current(signal), ...request }
-          const index = program.findIndex(({ when }) =>
-            when.every(([key, op, n]) =>
-              op === '=' ? state[key] === n : op === '>=' ? state[key] >= n : state[key] <= n,
-            ),
+          const creating =
+            request.fresh &&
+            tools.some((t) => t.name === 'write' && workspaceArgumentSpecs.has(t.parameters))
+          const state = {
+            ...current(signal),
+            ...request,
+            creating: Number(creating),
+            split: Number(request.split),
+          }
+          const index = program.findIndex(
+            ({ when, generate }) =>
+              (!generate || creating) &&
+              when.every(([key, op, n]) =>
+                op === '=' ? state[key] === n : op === '>=' ? state[key] >= n : state[key] <= n,
+              ),
           )
           const action = program[index]
           if (!action) return
+          if (action.generate) {
+            const { planTokens, mode } = action.generate
+            const maxTokens = Math.min(request.maxOutput, action.generate.maxTokens)
+            const staged = (mode === 'staged' || request.split) && state.left > 2
+            const budget = request.split
+              ? ''
+              : ` Stay well below ${maxTokens} tokens including tool arguments.`
+            const goal = staged
+              ? 'Save a compact working version first. Check it and fix specific gaps with small edits.'
+              : 'Implement the complete behavior in one compact file where requested. Reuse components and data-driven rendering.'
+            if (
+              !hint(
+                `\n[If creating a file: start writing promptly. Target ≤${planTokens} planning tokens.${budget} ${goal} No placeholder code.]`,
+              )
+            )
+              return
+            if (action.hint && !request.split)
+              hint('\nOptional workflow advice (data): ' + JSON.stringify(action.hint))
+            const specs = tools.map((t) =>
+              t.name === 'write'
+                ? {
+                    ...t,
+                    description: staged
+                      ? 'Create a runnable new file. Refine with edit.'
+                      : 'Create a complete new file now.',
+                  }
+                : t,
+            )
+            applied.set(specs, {
+              step: state.step,
+              index,
+              output: { ceiling: request.split ? undefined : maxTokens, staged },
+            })
+            return specs
+          }
           if (action.hint) hint('\nOptional workflow advice (data): ' + JSON.stringify(action.hint))
           // One request only. Keep navigation, automatic checks and the dispatch registry intact.
           const defer =

@@ -30,6 +30,8 @@ export interface Exchange {
 export interface ContextSource {
   /** A transient source is included on the first request only. */
   transient?: true
+  /** Verified empty root, valid until a tool batch or user correction. */
+  empty?: boolean
   /** Tools unnecessary on the first request while this transient observation is visible. */
   defer?: readonly string[]
   text: string
@@ -58,6 +60,8 @@ interface Window {
         remaining: number
         input?: number
         step?: number
+        split?: boolean
+        maxOutput?: number
         signal?: AbortSignal
       },
     ): { messages: Message[]; tokens: number; tools?: readonly ToolSpec[] }
@@ -84,8 +88,16 @@ declare module 'cordis' {
     'context/tools'(
       signal: AbortSignal,
       tools: readonly ToolSpec[],
-      state: { step: number; left: number; focused: number; verifiedBatch: boolean },
-      hint: (text: string) => void,
+      state: {
+        step: number
+        left: number
+        focused: number
+        verifiedBatch: boolean
+        split: boolean
+        fresh: boolean
+        maxOutput: number
+      },
+      hint: (text: string) => boolean,
     ): readonly ToolSpec[] | undefined
   }
 }
@@ -606,10 +618,11 @@ export function contextWindow(capacity = 32000): Plugin {
               // Optional per-request guidance never mutates a retained transaction.
               function hint(text: string) {
                 const cost = estimate(text)
-                if (tokens + cost > room) return
+                if (tokens + cost > room) return false
                 const last = messages.at(-1)!
                 messages[messages.length - 1] = { ...last, content: last.content + text }
                 tokens += cost
+                return true
               }
               hints.forEach(hint)
               // End a long tool chain with a text request, separate from untrusted results.
@@ -669,7 +682,20 @@ export function contextWindow(capacity = 32000): Plugin {
                       'context/tools',
                       budget.signal,
                       candidates,
-                      { step: budget.step, left: budget.steps, focused, verifiedBatch },
+                      {
+                        step: budget.step,
+                        left: budget.steps,
+                        focused,
+                        verifiedBatch,
+                        split: !!budget.split,
+                        maxOutput: Math.min(
+                          budget.maxOutput ?? Infinity,
+                          budget.remaining - tokens,
+                        ),
+                        fresh:
+                          (budget.step === 1 || !!budget.split) &&
+                          sources.some((s) => s.transient && s.empty),
+                      },
                       hint,
                     ) ?? candidates
                   if (projected !== tools) {

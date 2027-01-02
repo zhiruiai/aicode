@@ -2,10 +2,24 @@ import { batchEdits, rsi, type Plugin, type RsiRevision } from '../../src/index.
 import { verifiedProbe } from '../../src/plugins/code/examples.ts'
 import { codeOperation } from '../../src/plugins/code/tools.ts'
 import { toolArgs } from '../../src/shared.ts'
-import type { Target } from '../compare/broker.ts'
+import type { broker, Target } from '../compare/broker.ts'
 import { trial } from '../compare/trial.ts'
 import type { Task } from '../eval/cases.ts'
 import { taskFingerprint } from './split.ts'
+
+/** Pair the first saved artifact with broker receipts, never an SSE header or an estimate. */
+export function creationEvidence(
+  firstWriteMs: number | null,
+  usage: Awaited<ReturnType<typeof broker>>['usageByRequest'],
+  truncations = 0,
+) {
+  if (!usage.length || usage.includes(null)) throw Error('Incomplete creation usage')
+  return {
+    firstWriteMs,
+    truncations: Math.max(truncations, usage.filter((u) => u?.truncated).length),
+    reasoningTokens: usage[0]?.reasoningTokens,
+  }
+}
 
 export async function attempt(
   task: Task,
