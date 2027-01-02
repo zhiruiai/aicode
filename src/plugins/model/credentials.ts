@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { lstatSync, mkdirSync } from 'node:fs'
 import { readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -45,13 +45,17 @@ function protect(action: 'Protect' | 'Unprotect', provider: string, data: Buffer
 
 export function windowsCredentials(
   root = process.env.LOCALAPPDATA,
-  kind: 'provider' | 'mcp' = 'provider',
+  kind: 'provider' | 'mcp' | 'gateway' = 'provider',
 ) {
-  // MCP stores a base64url-encoded refresh grant. Keep the two namespaces disjoint.
+  // MCP stores a base64url-encoded refresh grant. Keep each namespace disjoint.
   const valid = kind === 'mcp' ? /^[\w-]{1,8192}$/ : /^[!-~]{1,4096}$/
+  const matches =
+    kind === 'provider'
+      ? official
+      : (id: string) =>
+          id.startsWith(kind + '-') && /^[a-f0-9]{64}$/.test(id.slice(kind.length + 1))
   function locate(id: string, create = false) {
-    if (kind === 'mcp' ? !/^mcp-[a-f0-9]{64}$/.test(id) : !official(id))
-      throw Error('无效的凭据标识')
+    if (!matches(id)) throw Error('无效的凭据标识')
     if (process.platform !== 'win32' || !root || !/^[a-z]:[\\/]/i.test(root))
       throw Error('持久保存需要 Windows DPAPI，仍可使用内存登录')
     const directory = join(root, 'aicode-harness')
@@ -91,12 +95,26 @@ export function windowsCredentials(
   }
 }
 
+export function gatewayId(base: string) {
+  const url = new URL(base)
+  if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash)
+    throw Error('网关凭据需要 HTTPS 基址')
+  return 'gateway-' + createHash('sha256').update(url.href).digest('hex')
+}
+
 /** Restore only the explicitly selected provider. Environment keys always win. */
 export async function withStoredCredential(
   env: NodeJS.ProcessEnv,
   read = windowsCredentials().read,
 ) {
   const id = env.AICODE_PROVIDER
+  if (id === 'custom' && env.AICODE_CREDENTIALS === 'windows-gateway' && !env.AICODE_API_KEY) {
+    const key = await windowsCredentials(undefined, 'gateway').read(
+      gatewayId(env.AICODE_BASE_URL ?? ''),
+    )
+    if (!key) throw Error('当前 Windows 用户未配置该网关凭据')
+    return { ...env, AICODE_API_KEY: key }
+  }
   if (env.AICODE_CREDENTIALS !== 'windows' || !id || !official(id)) return env
   const field = id.toUpperCase() + '_API_KEY'
   if (env[field]) return env

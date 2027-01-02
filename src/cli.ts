@@ -71,17 +71,18 @@ async function main() {
   if (v.session !== undefined && !v.session.trim()) throw Error('Expected a non-empty session name')
   const rsi = await rsiPlugin(v)
   const { createHarness } = await import('./preset.ts')
-  const { modelInfo, modelFromEnv, switchableModelFromEnv } =
+  const { modelInfo, modelFromEnv, switchableModelFromEnv, withStoredCredential } =
     await import('./plugins/model/index.ts')
   const selector = screen
     ? await (await import('./cli/setup.ts')).terminalModel(v.setup)
     : undefined
   const selection = selector ?? (v.rpc ? switchableModelFromEnv() : undefined)
+  const modelEnv = v.acp ? await withStoredCredential(process.env) : process.env
   const editorModels = v['acp-models']
-    ? (await import('./plugins/acp/models.ts')).acpModels()
+    ? (await import('./plugins/acp/models.ts')).acpModels(modelEnv)
     : undefined
-  const model = editorModels?.model ?? selection?.model ?? modelFromEnv()
-  const fixed = selection ? undefined : modelInfo()
+  const model = editorModels?.model ?? selection?.model ?? modelFromEnv(modelEnv)
+  const fixed = selection ? undefined : modelInfo(modelEnv)
   const learn = !v['no-learn'] && !!(v.exec || v.verify || v.sandbox || v.allow)
   const mcp = await Promise.all(
     (v.mcp ?? []).map(async (file) => {
